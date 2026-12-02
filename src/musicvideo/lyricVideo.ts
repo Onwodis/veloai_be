@@ -87,6 +87,8 @@ export const lyricVideoPlanSchema = z.strictObject({
     .optional(),
   /** Widescreen bars (2.2:1) on landscape videos (default on). */
   bars: z.boolean().optional(),
+  /** The part of the song to export (mix seconds); null = the whole video. */
+  range: z.strictObject({ start: z.number().min(0).max(3600), end: z.number().min(0).max(3600) }).nullable().optional(),
 });
 export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
 
@@ -321,7 +323,8 @@ export async function finalizeLyricVideo(auth: AuthContext, workspaceId: string,
       '-ss', Math.max(0, input.start).toFixed(3), '-i', song,
       '-map', '0:v:0', '-map', '1:a:0',
       '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000',
-      '-af', 'afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
+      // A short fade in (an excerpt may start mid-phrase) and out (it may end mid-song).
+      '-af', 'afade=t=in:st=0:d=0.15,afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
       '-shortest', '-movflags', '+faststart', out,
     ]);
     const thumb = join(dir, 'thumb.jpg');
