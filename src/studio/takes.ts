@@ -595,7 +595,11 @@ export async function runTake(takeId: string): Promise<void> {
     /** Set when the take's final file is already on disk (lip-synced + muxed). */
     let finalFile: string | null = null;
     const trustNative = nativeVocal && !extended && (await getVideoModelSettings()).nativeLipSync === 'native';
-    if (spec.lipSync && spec.music && trustNative) {
+    if (performed) {
+      // Sung from the vocal already, over the master mix: the lip sync is in the performance itself.
+      finalFile = performed;
+      lipSynced = true;
+    } else if (spec.lipSync && spec.music && trustNative) {
       // The video model already sang to the vocal (Seedance @Audio1) and the admin trusts it:
       // no lip-sync pass, just the mastered mix under the picture.
       await enter('LIPSYNC');
@@ -643,10 +647,11 @@ export async function runTake(takeId: string): Promise<void> {
     const thumb = join(workDir, 'thumb.jpg');
     if (!finalFile) await downloadUrl(videoUrl, video);
     const media = await probe(video);
-    // Groove shots (dance, vibe, instrument) that aren't lip-synced: start the scene where the clip's
-    // movement lands on the song's beats (a trim-in of up to 0.6 s; nothing changes unless clearly better).
+    // Every music-video shot that isn't lip-synced (dance, instruments, story, camera moves): start the
+    // scene where the clip's movement lands on the song's beats (a trim-in of up to 0.6 s; nothing
+    // changes unless clearly better), so motion and cuts ride the music.
     const align =
-      !lipSynced && !spec.edit && spec.musicVideo && (spec.rhythm?.hits?.length ?? 0) >= 3 && grooveKind(spec.prompt || spec.description)
+      !lipSynced && !spec.edit && spec.musicVideo && (spec.rhythm?.hits?.length ?? 0) >= 3
         ? await beatAlign({ video, sceneSeconds: spec.durationSec, beats: spec.rhythm!.hits!, downbeats: spec.rhythm?.bars })
         : null;
     if (align) {

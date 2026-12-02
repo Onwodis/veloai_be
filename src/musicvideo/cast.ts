@@ -112,10 +112,22 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
     const cast = scene.characterIds.map((id) => byId.get(id)).filter((item): item is CharacterRow => Boolean(item));
     if (cast.length === 0) continue;
     const perCharacter = Math.max(1, Math.floor(MAX_REFERENCES / cast.length));
-    const anchors = cast.length === 1 ? [anchorFor(cast[0]!.id, scene.id, scene.costume)].filter((key): key is string => Boolean(key)) : [];
-    // Photos first (identity), the continuity still last (it replaces the 5th photo when all slots are taken).
-    const photos = cast.flatMap((character) => character.referenceKeys.slice(0, perCharacter));
-    const referenceKeys = [...photos.slice(0, MAX_REFERENCES - anchors.length), ...anchors].slice(0, MAX_REFERENCES);
+    // Each person's continuity anchor: their earliest approved solo frame in this wardrobe.
+    const anchorOf = new Map(cast.map((character) => [character.id, anchorFor(character.id, scene.id, scene.costume)]));
+    const anchors = cast.length === 1 ? [anchorOf.get(cast[0]!.id)].filter((key): key is string => Boolean(key)) : [];
+    let referenceKeys: string[];
+    if (cast.length === 2) {
+      // A duo: per person, their best photo then their anchor (or a second photo), grouped by person.
+      referenceKeys = cast.flatMap((character) => {
+        const anchor = anchorOf.get(character.id);
+        return anchor ? [...character.referenceKeys.slice(0, 1), anchor] : character.referenceKeys.slice(0, perCharacter);
+      });
+    } else {
+      // Photos first (identity), the continuity still last (it replaces the 5th photo when all slots are taken).
+      const photos = cast.flatMap((character) => character.referenceKeys.slice(0, perCharacter));
+      referenceKeys = [...photos.slice(0, MAX_REFERENCES - anchors.length), ...anchors].slice(0, MAX_REFERENCES);
+    }
+    const duoAnchored = cast.length === 2 && cast.some((character) => anchorOf.get(character.id));
     const profile = cast
       .map((character, index) => {
         const description = character.prompt || character.profile || '';
@@ -129,9 +141,18 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
         'The same person in every scene of this video: age, skin tone, hair length, colour and style, facial hair, height and body build never change between shots; only the wardrobe the scene asks for changes.',
       ])
       .concat(anchors.length ? ['The last reference is a frame from an earlier approved scene of this video: match that face, hair and build exactly.'] : [])
+      .concat(duoAnchored ? ['Where a person has two references, the second is a frame from an earlier approved scene of this video: match that face, hair and build exactly.'] : [])
       .concat(cast.length > 1 ? ['Reference photos are given in the same order as the people above; keep every person distinct and recognisable.'] : [])
       .join('\n');
-    const elements = cast.filter((character) => character.referenceKeys.length > 0).map((character) => ({ name: character.name, keys: character.referenceKeys.slice(0, 4) }));
+    // The video model's identity elements carry the anchor too (second, after the frontal photo), so
+    // the face holds in motion as it does in the first frame.
+    const elements = cast
+      .filter((character) => character.referenceKeys.length > 0)
+      .map((character) => {
+        const anchor = anchorOf.get(character.id);
+        const [best, ...rest] = character.referenceKeys;
+        return { name: character.name, keys: (anchor ? [best!, anchor, ...rest] : character.referenceKeys).slice(0, 4) };
+      });
     const missing = cast.filter((character) => character.referenceKeys.length === 0).map((character) => character.name);
     out.set(scene.id, { referenceKeys, elements, profile, ...(missing.length ? { missing } : {}) });
   }

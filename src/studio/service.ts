@@ -22,7 +22,7 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { ENGINE_NAME, hideEngine } from '../utils/engineName.js';
 import { sceneStarts } from './assemble.js';
-import { clampText, grooveKind, LOOKS } from './cinema.js';
+import { clampText, grooveKind, lipSafeShot, LOOKS, SHOTS } from './cinema.js';
 import { parseEdits, type ClipEdits } from './clipEdits.js';
 import { analyzeIdentity as runIdentity, planScenes } from './director.js';
 import * as fal from './fal.js';
@@ -754,6 +754,38 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     );
   }
 
+  // Scene continuity, the place: a scene at a location already seen in a picked shot (same time of day)
+  // rebuilds that place from its first frame, so the set, light and colours don't change between shots.
+  const placeRows =
+    project.kind === 'MUSIC_VIDEO'
+      ? await sql<{ sceneId: string; location: string | null; timeOfDay: string | null; keyframeKey: string }[]>`
+          SELECT s.id AS scene_id, s.location, s.time_of_day, t.keyframe_key FROM studio_scenes s
+          JOIN studio_takes t ON t.id = s.selected_take_id AND t.status = 'READY' AND t.keyframe_key IS NOT NULL
+          WHERE s.project_id = ${projectId} AND s.location IS NOT NULL
+          ORDER BY (s.shot_approved_at IS NULL), (s.approved_at IS NULL), s.position`
+      : [];
+  const placeName = (value: string | null | undefined): string => (value ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const placeKeyFor = (scene: SceneRow): string | undefined => {
+    const where = placeName(scene.location);
+    if (!where) return undefined;
+    const when = placeName(scene.timeOfDay);
+    return placeRows.find((row) => row.sceneId !== scene.id && placeName(row.location) === where && (!when || !row.timeOfDay || placeName(row.timeOfDay) === when))?.keyframeKey;
+  };
+  // Movement flows through the cuts: each shot knows the camera moves either side of it.
+  const moveOf = (item: SceneRow | undefined): string | null => {
+    if (!item) return null;
+    const text = SHOTS[item.lipSync ? lipSafeShot(item.shot) : item.shot].replace(/\.$/, '');
+    return clampText(text.charAt(0).toLowerCase() + text.slice(1), 120);
+  };
+  const flowFor = (scene: SceneRow): TakeSpec['flow'] => {
+    const at = all.indexOf(scene);
+    const before = moveOf(all[at - 1]);
+    const after = moveOf(all[at + 1]);
+    return before || after ? { before, after } : undefined;
+  };
+  // Lip-synced performances: sung from the vocal (default) or filmed then synced (Production options).
+  const performanceEngine = mvOptions ? parseDirection(mvOptions.direction).performance : 'sung';
+
   const specs = wanted.map((scene) => {
     const cast = casts.get(scene.id);
     if (cast) {
@@ -798,6 +830,15 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2 } : undefined,
         ...(modelPicks ? { modelPicks } : {}),
         ...(look === 'glossy' ? { look } : {}),
+        performanceEngine,
+        ...(() => {
+          const placeKey = sceneKey ? undefined : placeKeyFor(scene);
+          return placeKey ? { placeKey } : {};
+        })(),
+        ...(() => {
+          const flow = flowFor(scene);
+          return flow ? { flow } : {};
+        })(),
         ...(() => {
           const family = familyOf({ lipSync: scene.lipSync && cast.referenceKeys.length > 0, shot: scene.shot });
           const lessons = learned ? (family === 'performance' ? learned.performance : family === 'kinetic' ? learned.kinetic : learned.story) : [];
