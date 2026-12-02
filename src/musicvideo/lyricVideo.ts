@@ -85,6 +85,8 @@ export const lyricVideoPlanSchema = z.strictObject({
     .record(z.string().max(40), z.strictObject({ in: z.number().min(-16).max(16), out: z.number().min(-16).max(16) }))
     .refine((value) => Object.keys(value).length <= 600, 'Too many card adjustments.')
     .optional(),
+  /** Widescreen bars (2.2:1) on landscape videos (default on). */
+  bars: z.boolean().optional(),
 });
 export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
 
