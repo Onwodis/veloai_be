@@ -61,6 +61,8 @@ export interface CharacterRow {
   approvedAt: Date | null;
   /** This character is that user: their saved likeness drives the shots. */
   likenessUserId: string | null;
+  /** Pasted from a shared character ID (mv_character_shares, mig 055). */
+  sharedFrom?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }

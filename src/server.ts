@@ -14,6 +14,7 @@ import { recoverStudio, startStudioWorker, stopStudio } from './studio/queue.js'
 import { closeSql } from './studio/sql.js';
 import { BIN_DAYS, purgeExpiredBin } from './studio/service.js';
 import { runStorageLifecycle } from './storage/lifecycle.js';
+import { sweepOffers } from './handover/service.js';
 import { expireTrials } from './billing/trial.js';
 import { recoverPrologues } from './musicvideo/prologue.js';
 import { runSchedule as runYoutubeSchedule } from './youtube/service.js';
@@ -164,6 +165,13 @@ async function main(): Promise<void> {
     intervalMs: 5 * MINUTE,
     runOnBoot: true,
     run: runYoutubeSchedule,
+  });
+  scheduleJob({
+    name: 'project-handovers',
+    description: 'Project copies, transfers and duplicates: expires unanswered offers (7 days), runs accepted ones once the project is idle, restarts a copy a restart cut off',
+    intervalMs: 2 * MINUTE,
+    runOnBoot: true,
+    run: sweepOffers,
   });
   scheduleJob({
     name: 'storage-lifecycle',

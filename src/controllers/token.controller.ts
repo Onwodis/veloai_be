@@ -22,6 +22,7 @@ import { getTokenSettings, updateTokenSettings } from '../services/settings.serv
 import * as tokens from '../services/token.service.js';
 import { getStudioSettings } from '../studio/settings.js';
 import { getLowBalanceAlert } from '../billing/lowBalanceAlert.js';
+import { announceTokenChange } from '../notices/tokens.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 
@@ -133,7 +134,10 @@ export async function adminPayments(_req: Request, res: Response): Promise<void>
 
 export async function adminGrant(req: Request, res: Response): Promise<void> {
   const { workspaceId, amount, note } = validBody(req, grantSchema);
-  res.json({ wallet: await tokens.grant(requireAuth(req).userId, workspaceId, amount, note) });
+  const wallet = await tokens.grant(requireAuth(req).userId, workspaceId, amount, note);
+  // The owner(s) get an email and an in-app alert; the admin sees who was told.
+  const announced = await announceTokenChange({ workspaceId, amount, note, balance: wallet.balance });
+  res.json({ wallet, announced });
 }
 
 export async function adminWorkspaces(_req: Request, res: Response): Promise<void> {

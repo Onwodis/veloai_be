@@ -3,6 +3,7 @@
  * /api/v1/me/share-links               my default lifetime, expire every link I made
  * /api/v1/public/share/:token          the public side (no sign-in): info, stream, download
  */
+import type { Readable } from 'node:stream';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { authenticate, requireAuth } from '../middleware/authenticate.js';
@@ -16,7 +17,7 @@ const send = (handler: Handler) => async (req: Request, res: Response) => {
 };
 
 const days = z.number().int().min(1).max(365).nullable();
-const kind = z.enum(['PROJECT_OUTPUT', 'TAKE', 'AD_VERSION', 'ASSET']);
+const kind = z.enum(['PROJECT_OUTPUT', 'TAKE', 'AD_VERSION', 'ASSET', 'SHOWCASE']);
 
 export const shareLinksRouter: Router = Router({ mergeParams: true });
 shareLinksRouter.use(authenticate);
@@ -82,6 +83,28 @@ publicShareRouter.get('/:token/stream', validate({ params: tokenParams }), async
     res.destroy();
   });
   stream.body.pipe(res);
+});
+
+/** Pipes a stream to the response; a seek drops the connection, so stop reading from storage quietly. */
+function pipeStream(req: Request, res: Response, stream: { body: Readable; status: number; headers: Record<string, string> }): void {
+  res.status(stream.status);
+  for (const [name, value] of Object.entries(stream.headers)) res.setHeader(name, value);
+  res.setHeader('X-Robots-Tag', 'noindex');
+  req.on('close', () => stream.body.destroy());
+  stream.body.on('error', (error) => {
+    logger.debug({ err: error }, 'share stream ended');
+    res.destroy();
+  });
+  stream.body.pipe(res);
+}
+const sceneParams = tokenParams.extend({ index: z.coerce.number().int().min(0).max(500) });
+/* Showcase links: each filmed scene, and the song under them (Range requests, like the film stream). */
+publicShareRouter.get('/:token/scene/:index', validate({ params: sceneParams }), async (req: Request, res: Response) => {
+  const { token, index } = validParams(res, sceneParams);
+  pipeStream(req, res, await sharing.publicShowcaseScene(token, index, typeof req.headers.range === 'string' ? req.headers.range : undefined));
+});
+publicShareRouter.get('/:token/audio', validate({ params: tokenParams }), async (req: Request, res: Response) => {
+  pipeStream(req, res, await sharing.publicShowcaseAudio(validParams(res, tokenParams).token, typeof req.headers.range === 'string' ? req.headers.range : undefined));
 });
 
 publicShareRouter.get('/:token/download', validate({ params: tokenParams }), async (_req: Request, res: Response) => {

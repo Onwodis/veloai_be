@@ -230,9 +230,56 @@ export const videoModelSettingsSchema = z.strictObject({
    * best identity / lip-sync model.
    */
   kineticModel: z.string().max(60).nullable(),
+  /**
+   * Users may choose the video models of their own projects (a banner explains each model for their
+   * project). Off = every project uses the defaults above, and their own choices are ignored.
+   */
+  userChoice: z.boolean().default(true),
+  /** Each model's token price against the standard rate (videoPerSecond × factor); missing = from its fal price. */
+  priceFactors: z.record(z.string().max(60), z.number().min(0.2).max(20)).default({}),
 });
 export type VideoModelSettings = z.infer<typeof videoModelSettingsSchema>;
-const DEFAULTS: VideoModelSettings = { available: VIDEO_MODELS.map((model) => model.id), nativeLipSync: 'refine', kineticModel: null };
+const DEFAULTS: VideoModelSettings = { available: VIDEO_MODELS.map((model) => model.id), nativeLipSync: 'refine', kineticModel: null, userChoice: true, priceFactors: {} };
+
+/** The standard rate's model (Kling 2.1 Master, $0.28/s): factors are measured against it. */
+const BASE_USD_PER_SECOND = 0.28;
+/** A model's price factor: the admin's, else its published fal price against the standard one, else 1. */
+export function priceFactorOf(modelId: string | null | undefined, settings: Pick<VideoModelSettings, 'priceFactors'>): number {
+  if (!modelId) return 1;
+  const set = settings.priceFactors[modelId];
+  if (set) return set;
+  const usd = modelById(modelId)?.usdPerSecond;
+  return usd ? Math.max(1, Math.round((usd / BASE_USD_PER_SECOND) * 100) / 100) : 1;
+}
+
+/** A project's own model per job (catalog ids); missing jobs use the platform default. */
+export type ModelPicks = Partial<Record<VideoJob, string>>;
+/** A job's model as a take uses it: the settings' entry plus what one second costs against the standard rate. */
+export type PricedModel = StudioModel & { priceFactor?: number; modelId?: string | null };
+
+/**
+ * The studio settings a project's takes run with: its own picks applied (when the super admin
+ * allows user choice and the model is switched on and can do the job), and every video job's model
+ * carrying its price factor. Pure: the caller passes both settings in.
+ */
+export function withModelPicks<T extends { models: Record<VideoJob, StudioModel> }>(settings: T, picks: ModelPicks | null | undefined, vms: VideoModelSettings): T {
+  const models = { ...settings.models } as Record<VideoJob, PricedModel>;
+  for (const job of VIDEO_JOBS) {
+    const pick = vms.userChoice ? picks?.[job] : undefined;
+    const chosen = pick && vms.available.includes(pick) ? modelById(pick) : undefined;
+    const spec = chosen?.jobs[job];
+    const base: StudioModel = spec ? { endpoint: spec.endpoint, durations: [...spec.durations], extra: { ...spec.extra }, enabled: true } : settings.models[job];
+    const modelId = spec ? chosen!.id : (modelByEndpoint(base.endpoint)?.id ?? null);
+    models[job] = { ...base, modelId, priceFactor: priceFactorOf(modelId, vms) };
+  }
+  return { ...settings, models };
+}
+
+/** Super admin: every project back on the default models (their own choices are cleared). */
+export async function resetAllModelPicks(): Promise<number> {
+  const rows = await sql`UPDATE studio_projects SET model_picks = '{}'::jsonb WHERE model_picks <> '{}'::jsonb RETURNING id`;
+  return rows.length;
+}
 
 /** The model that films a kinetic camera shot (with or without a first frame), or null = the normal one. */
 export async function kineticModel(hasFrame: boolean): Promise<StudioModel | null> {
@@ -419,4 +466,185 @@ export async function videoModelAdvice(days = 90): Promise<{ stats: ModelStats[]
     if ((row.renderSeconds ?? 0) > 300) warnings.push(`${name}: takes average ${Math.round((row.renderSeconds ?? 0) / 60)} min to render.`);
   }
   return { stats, recommendations, warnings };
+}
+
+/* ------------------------------------------------------------------ per-project choice */
+
+/** What the project's scenes ask of a model (the "task" the banners are written for). */
+interface ProjectNeeds {
+  scenes: number;
+  filmed: number;
+  /** Performance shots with cast (identity references + lip sync). */
+  performances: number;
+  lipSynced: number;
+  /** FPV, orbits, whip pans, crash zooms…: camera-led shots. */
+  kinetic: number;
+  /** Longer than 10 s: models with shorter clips have to extend them (identity can drift). */
+  long: number;
+  longest: number;
+  /** Models used by the videos already made (catalog id → count). */
+  usedModels: Record<string, number>;
+}
+
+/** Same list as cinema.ts KINETIC_SHOTS. */
+const KINETIC_SHOT_IDS = new Set(['fpv-dive', 'fpv-flythrough', 'orbit-360', 'whip-pan', 'crash-zoom', 'overhead-spin', 'dolly-zoom', 'push-through', 'speed-ramp']);
+
+async function projectNeeds(projectId: string): Promise<ProjectNeeds> {
+  const scenes = await sql<{ id: string; shot: string; durationSec: number; lipSync: boolean; cast: number; filmed: boolean }[]>`
+    SELECT s.id, s.shot, s.duration_sec, s.lip_sync, cardinality(s.character_ids) AS cast,
+      EXISTS (SELECT 1 FROM studio_takes t WHERE t.scene_id = s.id AND t.status = 'READY') AS filmed
+    FROM studio_scenes s WHERE s.project_id = ${projectId}`;
+  const engines = await sql<{ endpoint: string | null }[]>`
+    SELECT substring(engine from 'animating: ([^ ]+)') AS endpoint FROM studio_takes WHERE project_id = ${projectId} AND status = 'READY'`;
+  const usedModels: Record<string, number> = {};
+  for (const row of engines) {
+    const id = row.endpoint ? modelByEndpoint(row.endpoint)?.id : undefined;
+    if (id) usedModels[id] = (usedModels[id] ?? 0) + 1;
+  }
+  return {
+    scenes: scenes.length,
+    filmed: scenes.filter((scene) => scene.filmed).length,
+    performances: scenes.filter((scene) => scene.cast > 0).length,
+    lipSynced: scenes.filter((scene) => scene.lipSync).length,
+    kinetic: scenes.filter((scene) => KINETIC_SHOT_IDS.has(scene.shot)).length,
+    long: scenes.filter((scene) => Number(scene.durationSec) > 10).length,
+    longest: Math.max(0, ...scenes.map((scene) => Number(scene.durationSec))),
+    usedModels,
+  };
+}
+
+/** How well a model fits this project's job, with the reasons its banner shows. */
+function fitFor(model: VideoModelInfo, job: VideoJob, needs: ProjectNeeds, stats: ModelStats | undefined): { score: number; why: string[] } {
+  const why: string[] = [];
+  let score = 0;
+  if (job === 'referenceVideo' && needs.performances) {
+    if (model.references >= 7) {
+      score += 2;
+      why.push(`${needs.performances} scene${needs.performances === 1 ? '' : 's'} with your cast: it takes up to ${model.references} reference photos, so faces hold to the last frame.`);
+    }
+    if (needs.lipSynced && /Native/.test(model.lipSync)) {
+      score += 1;
+      why.push(`${needs.lipSynced} lip-synced scene${needs.lipSynced === 1 ? '' : 's'}: it can sing to the vocal itself (the lip-sync pass still checks it).`);
+    }
+  }
+  const camera = model.strengths.find((item) => /camera|motion|physics/i.test(item));
+  if (job !== 'referenceVideo' && needs.kinetic && camera) {
+    score += 1.5;
+    why.push(`${needs.kinetic} camera-led shot${needs.kinetic === 1 ? '' : 's'} (FPV, orbits, whip pans): ${camera.toLowerCase()}.`);
+  }
+  if (needs.long && model.maxSeconds >= needs.longest) {
+    score += 1;
+    why.push(`Your longest scene is ${Math.round(needs.longest)} s: it films it in one clip (no joined parts that can drift).`);
+  }
+  if (stats && stats.takes >= 8) {
+    score += (stats.successRate ?? 0) * 2 + ((stats.reviewScore ?? 6) / 10) * 1.5;
+    why.push(`On this platform: ${Math.round((stats.successRate ?? 0) * 100)}% of ${stats.takes} videos finished${stats.reviewScore !== null ? `, review ${stats.reviewScore}/10` : ''}.`);
+  }
+  return { score, why };
+}
+
+/** What switching to a model means for this project (the consequences banner). */
+function consequencesOf(model: VideoModelInfo, job: VideoJob, needs: ProjectNeeds, current: string | null, factor: number, tokensPer5s: number): string[] {
+  const out: string[] = [];
+  if (needs.filmed && current && current !== model.id) {
+    out.push(`Videos already made keep their look; only new ones use ${model.name}. Mixing models can change faces, colour and motion between scenes: regenerate earlier scenes for one consistent look.`);
+  }
+  out.push(`About ${tokensPer5s} tokens per 5-second shot${factor !== 1 ? ` (${factor}× the standard rate)` : ' (the standard rate)'}.`);
+  if (needs.longest > model.maxSeconds) out.push(`Scenes longer than ${model.maxSeconds} s are filmed in parts and joined (each part starts from the last frame).`);
+  if (videoFamily(model.jobs[job]!.endpoint).startsWith('seedance')) out.push('It has no separate “avoid” list: the most important things to avoid are written into the prompt instead.');
+  for (const item of model.watchOuts) out.push(/[.!?]$/.test(item) ? item : `${item}.`);
+  return out;
+}
+
+export async function projectModelChoice(projectId: string) {
+  const [[project], vms, studio, needs, stats] = await Promise.all([
+    sql<{ modelPicks: ModelPicks | null }[]>`SELECT model_picks FROM studio_projects WHERE id = ${projectId}`,
+    getVideoModelSettings(),
+    getStudioSettings(),
+    projectNeeds(projectId),
+    videoModelStats(90),
+  ]);
+  const picks: ModelPicks = vms.userChoice ? (project?.modelPicks ?? {}) : {};
+  const effective = withModelPicks(studio, picks, vms);
+  const jobs = VIDEO_JOBS.map((job) => {
+    const defaultId = modelByEndpoint(studio.models[job].endpoint)?.id ?? null;
+    const currentId = (effective.models[job] as PricedModel).modelId ?? null;
+    const scored = VIDEO_MODELS.filter((model) => model.jobs[job] && vms.available.includes(model.id)).map((model) => {
+      const factor = priceFactorOf(model.id, vms);
+      const tokensPer5s = Math.ceil(5 * studio.costs.videoPerSecond * factor);
+      const row = stats.find((item) => item.endpoint === model.jobs[job]!.endpoint);
+      const fit = fitFor(model, job, needs, row);
+      return {
+        score: fit.score,
+        option: {
+          id: model.id,
+          name: model.name,
+          vendor: model.vendor,
+          resolution: model.resolution,
+          maxSeconds: model.maxSeconds,
+          nativeAudio: model.nativeAudio,
+          lipSync: model.lipSync,
+          references: model.references,
+          strengths: model.strengths,
+          priceFactor: factor,
+          tokensPer5s,
+          measured: row && row.takes > 0 ? { takes: row.takes, successRate: row.successRate, reviewScore: row.reviewScore, renderSeconds: row.renderSeconds, pickRate: row.pickRate } : null,
+          isDefault: model.id === defaultId,
+          /** Why it suits this project. */
+          fit: fit.why,
+          /** What choosing it means here. */
+          consequences: consequencesOf(model, job, needs, currentId, factor, tokensPer5s),
+        },
+      };
+    });
+    const best = [...scored].sort((a, b) => b.score - a.score || (a.option.isDefault ? -1 : 1))[0];
+    return {
+      job,
+      label: JOB_LABEL[job],
+      /** What this job films in this project, so the banner speaks to it. */
+      usedFor:
+        job === 'referenceVideo'
+          ? `${needs.performances} scene${needs.performances === 1 ? '' : 's'} with your cast${needs.lipSynced ? `, ${needs.lipSynced} lip-synced` : ''}`
+          : job === 'imageToVideo'
+            ? 'shots that start from a first frame, and every extra part of a long scene'
+            : 'shots without people or a first frame (places, objects, atmosphere)',
+      defaultId,
+      currentId,
+      chosen: Boolean(picks[job]),
+      recommendedId: best && best.score > 0 ? best.option.id : defaultId,
+      options: scored.map((item) => item.option),
+    };
+  });
+  return { userChoice: vms.userChoice, picks, needs, jobs };
+}
+
+/** Saves a project's own models (null = back to the default for that job). */
+export async function setProjectModelPicks(projectId: string, input: Partial<Record<VideoJob, string | null>>) {
+  const vms = await getVideoModelSettings();
+  if (!vms.userChoice) throw new ModelChoiceError(403, 'The team has set the video models for every project: choosing your own is switched off.');
+  const [project] = await sql<{ modelPicks: ModelPicks | null }[]>`SELECT model_picks FROM studio_projects WHERE id = ${projectId}`;
+  const next: ModelPicks = { ...(project?.modelPicks ?? {}) };
+  for (const job of VIDEO_JOBS) {
+    if (!(job in input)) continue;
+    const id = input[job];
+    if (!id) {
+      delete next[job];
+      continue;
+    }
+    const model = modelById(id);
+    if (!model?.jobs[job]) throw new ModelChoiceError(400, `${model?.name ?? id} can’t do “${JOB_LABEL[job]}”.`);
+    if (!vms.available.includes(id)) throw new ModelChoiceError(400, `${model.name} is switched off by the team.`);
+    next[job] = id;
+  }
+  await sql`UPDATE studio_projects SET model_picks = ${json(next)}, updated_at = now() WHERE id = ${projectId}`;
+  return projectModelChoice(projectId);
+}
+
+export class ModelChoiceError extends Error {
+  constructor(
+    readonly status: 400 | 403,
+    message: string,
+  ) {
+    super(message);
+  }
 }

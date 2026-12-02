@@ -187,6 +187,15 @@ async function checkUserCode(userId: string, code: string): Promise<{ ok: boolea
   return { ok: advanced.count === 1, step };
 }
 
+/**
+ * Step-up check before a sensitive, irreversible action (handing a project over to someone else):
+ * a fresh code from the user's authenticator app, replay-protected like sign-in.
+ */
+export async function confirmTotp(userId: string, code: string): Promise<void> {
+  const { ok } = await checkUserCode(userId, code.replace(/\s+/g, ''));
+  if (!ok) throw new AppError(400, 'MFA_CODE_INVALID', 'That authenticator code is not right (or was already used). Enter the current 6-digit code from your app.');
+}
+
 export async function verifyCode(challengeToken: string, code: string, meta: RequestMeta): Promise<AuthResult> {
   const claims = await openChallenge(challengeToken, 'verify');
   const { ok } = await checkUserCode(claims.sub, code);

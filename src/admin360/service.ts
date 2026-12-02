@@ -16,6 +16,7 @@ import { prisma } from '../config/database.js';
 import { revokeAllSessions } from '../services/auth.service.js';
 import { deletePrefix, readUrl } from '../services/storage.service.js';
 import { getWallet, grant } from '../services/token.service.js';
+import { announceTokenChange } from '../notices/tokens.js';
 import type { RequestMeta } from '../services/securityEvent.service.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
@@ -225,7 +226,9 @@ export async function credit(actorId: string, userId: string, input: { workspace
   const note = input.amount > 0 ? `Free tokens${input.note ? `: ${input.note}` : ''}` : `Removed by super admin: ${input.note}`;
   const wallet = await grant(actorId, workspaceId, input.amount, note.slice(0, 255));
   logger.info({ actorId, userId, workspaceId, amount: input.amount }, 'super admin adjusted user tokens');
-  return { workspaceId, wallet };
+  // This user gets an email and an in-app alert; the admin sees who was told.
+  const announced = await announceTokenChange({ workspaceId, amount: input.amount, note, balance: wallet.balance, userId });
+  return { workspaceId, wallet, announced };
 }
 
 export async function setSuspended(actorId: string, userId: string, suspended: boolean, reason: string | undefined, meta: RequestMeta) {

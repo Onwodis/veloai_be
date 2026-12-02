@@ -31,7 +31,7 @@ import { isReactLipSync, lipSyncInput, muxMaster, REACT_MAX_SECONDS, vocalSlice,
 import { getStudioSettings, pickDuration, type StudioModel, type StudioSettings } from './settings.js';
 import { json, sql, withSqlRetry } from './sql.js';
 import { ACTIVE_TAKE, type TakeRow, type TakeSpec, type TakeStatus } from './types.js';
-import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily } from './videoModels.js';
+import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily, withModelPicks, type PricedModel } from './videoModels.js';
 import { publishProgress } from '../realtime/events.js';
 
 class Canceled extends Error {}
@@ -182,9 +182,24 @@ export function takeCost(settings: StudioSettings, spec: CostSpec): number {
   }
   const usesKeyframe = spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
   // Every clip of the shot is priced, extensions included (the hold caps the charge, so it must cover them).
-  const seconds = shotPlan(settings, animationModel(settings, spec, Boolean(usesKeyframe || spec.sceneKey)), spec.durationSec).reduce((sum, clip) => sum + clip.seconds, 0);
-  const lipSync = spec.lipSync && spec.music && models.lipSync.enabled ? Math.ceil(spec.durationSec) * costs.lipSyncPerSecond : 0;
-  return (usesKeyframe ? costs.keyframe : 0) + Math.ceil(seconds) * costs.videoPerSecond + lipSync;
+  return (usesKeyframe ? costs.keyframe : 0) + videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey)) + lipSyncTokens(settings, spec);
+}
+
+/** A model's price against the standard rate (a project's own model choice can cost more or less). */
+const factorOf = (model: StudioModel): number => (model as PricedModel).priceFactor ?? 1;
+
+/** Tokens for the shot's clips: the first from the shot's model, extensions from image-to-video, each at its model's price. */
+function videoTokens(settings: StudioSettings, spec: CostSpec, hasFrame: boolean, only?: (index: number) => boolean): number {
+  const first = animationModel(settings, spec, hasFrame);
+  const weighted = shotPlan(settings, first, spec.durationSec).reduce(
+    (sum, clip, index) => sum + (only && !only(index) ? 0 : clip.seconds * (index === 0 ? factorOf(first) : factorOf(settings.models.imageToVideo))),
+    0,
+  );
+  return Math.ceil(weighted * settings.costs.videoPerSecond);
+}
+
+function lipSyncTokens(settings: StudioSettings, spec: CostSpec): number {
+  return spec.lipSync && spec.music && settings.models.lipSync.enabled ? Math.ceil(spec.durationSec) * settings.costs.lipSyncPerSecond : 0;
 }
 
 /** Tokens for the fal.ai stages a take already completed (its saved outputs), never more than a full take. */
@@ -197,9 +212,8 @@ export function paidStagesCost(settings: StudioSettings, spec: TakeRow['spec'], 
   }
   const usesKeyframe = Boolean(outputs['KEYFRAME']);
   let total = usesKeyframe ? costs.keyframe : 0;
-  const plan = shotPlan(settings, animationModel(settings, spec, Boolean(usesKeyframe || spec.sceneKey)), spec.durationSec);
-  if (outputs['ANIMATING']) total += Math.ceil(plan[0]!.seconds) * costs.videoPerSecond;
-  for (let index = 1; index < plan.length; index += 1) if (outputs[`EXTEND_${index}`]) total += Math.ceil(plan[index]!.seconds) * costs.videoPerSecond;
+  // Only the clips fal.ai already rendered (first clip = ANIMATING, extensions = EXTEND_n), each at its model's price.
+  total += videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey), (index) => Boolean(index === 0 ? outputs['ANIMATING'] : outputs[`EXTEND_${index}`]));
   if (outputs['LIPSYNC']) total += Math.ceil(spec.durationSec) * costs.lipSyncPerSecond;
   return Math.min(total, takeCost(settings, spec));
 }
@@ -213,7 +227,8 @@ export async function runTake(takeId: string): Promise<void> {
   let take = await load(takeId);
   if (!take || !ACTIVE_TAKE.includes(take.status)) return;
   const { spec } = take;
-  const settings = await getStudioSettings();
+  // The project's own video models (frozen in the spec when the take was asked for), else the defaults.
+  const settings = withModelPicks(await getStudioSettings(), spec.modelPicks, await getVideoModelSettings());
   const { models } = settings;
   const size = ASPECTS[spec.aspect];
   const workDir = await mkdtemp(join(tmpdir(), `take-${takeId.slice(0, 8)}-`));
@@ -398,7 +413,9 @@ export async function runTake(takeId: string): Promise<void> {
     } else {
       // Kinetic camera shots (FPV, orbits, whip pans…) can go to the model the admin routes them to:
       // the best camera model films the camera shots, the best identity / lip-sync model the rest.
-      const routed = !syncing && KINETIC_SHOTS.has(promptInput.shot) ? await kineticModel(Boolean(frameKey)) : null;
+      // A model the user chose for this project is respected: their pick is never re-routed.
+      const userPicked = Boolean(spec.modelPicks?.[frameKey ? 'imageToVideo' : 'textToVideo']);
+      const routed = !syncing && !userPicked && KINETIC_SHOTS.has(promptInput.shot) ? await kineticModel(Boolean(frameKey)) : null;
       const model = routed ?? animationModel(settings, spec, Boolean(frameKey));
       if (routed) engines.push(`camera shot routed to ${routed.endpoint}`);
       if (!model.enabled) throw new Error(`The ${frameKey ? 'image' : 'text'}-to-video model is switched off in the console.`);
@@ -603,11 +620,11 @@ export async function settleBatch(reservationId: string, workspaceId: string): P
       UPDATE studio_takes SET settled = true WHERE reservation_id = ${reservationId} AND settled = false RETURNING project_id, status, cost, spec, outputs`,
   );
   if (claimed.length === 0) return;
-  const settings = await getStudioSettings();
+  const [settings, vms] = await Promise.all([getStudioSettings(), getVideoModelSettings()]);
   const ready = claimed.filter((row) => row.status === 'READY');
   // Stopped by the user after fal.ai already rendered something: those stages were paid
   // for, so they are charged. Failed takes stay free (they can be resumed at no fal cost).
-  const canceled = claimed.map((row) => (row.status === 'CANCELED' ? paidStagesCost(settings, row.spec, row.outputs) : 0));
+  const canceled = claimed.map((row) => (row.status === 'CANCELED' ? paidStagesCost(withModelPicks(settings, row.spec.modelPicks, vms), row.spec, row.outputs) : 0));
   const charge = ready.reduce((sum, row) => sum + row.cost, 0) + canceled.reduce((sum, value) => sum + value, 0);
   const projectId = claimed[0]!.projectId;
   if (charge === 0) {

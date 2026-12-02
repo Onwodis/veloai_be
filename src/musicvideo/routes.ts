@@ -21,6 +21,10 @@
  *   POST   /:projectId/characters/:id/consent  the artist's permission record
  *   POST   /:projectId/characters/:id/cast     AI casting sheet (token-gated)
  *   POST   /:projectId/characters/:id/approve
+ *   POST   /:projectId/characters/paste            { code } paste a shared character ID (single use, clones it here)
+ *   GET    /:projectId/characters/:id/shares   the IDs made for this character
+ *   POST   /:projectId/characters/:id/shares   a new single-use, hashed character ID (code shown once)
+ *   POST   /:projectId/characters/:id/shares/:shareId/revoke   unused: stops it; pasted: removes the copy (48 h)
  *   POST   /:projectId/scenes                  add a scene idea                               [SCENES, STORYBOARD]
  *   PUT    /:projectId/scenes/order            { order: sceneIds }
  *   PATCH  /:projectId/scenes/:sceneId         edit (re-opens its approval)
@@ -56,6 +60,7 @@ import { PERFORMANCE_EMOTION_IDS, SHOT_IDS, TRANSITION_IDS, VISUAL_STYLE_IDS } f
 import { finishSchema } from '../studio/schemas.js';
 import { titleCase } from '../utils/names.js';
 import * as characterLook from './characterLook.js';
+import * as characterShare from './characterShare.js';
 import * as photos from './photos.js';
 import * as quickClip from './quickClip.js';
 import * as prologue from './prologue.js';
@@ -64,6 +69,10 @@ import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as textCard from './textCard.js';
 import * as intake from './intake.js';
+import * as cleanup from '../handover/cleanup.js';
+import * as handover from '../handover/service.js';
+import * as studioModels from '../studio/videoModels.js';
+import { AppError } from '../utils/AppError.js';
 import * as director from './service.js';
 import { projectVersion } from '../studio/version.js';
 import { directionSchema } from './songmap.js';
@@ -313,6 +322,29 @@ musicVideoRouter.patch('/:projectId/characters/:characterId', validate({ params:
 musicVideoRouter.delete('/:projectId/characters/:characterId', validate({ params: characterParams }), send(async (req, res) => {
   const { workspaceId, projectId, characterId } = p(res, characterParams);
   return { project: await director.deleteCharacter(requireAuth(req), workspaceId, projectId, characterId) };
+}));
+/* Character IDs: single-use, hashed share codes; pasting clones the character here; the owner can revoke for 48 h. */
+/* Load a shared character: by code, or (sent to you by exchange ID) from your inbox; as a new character or onto one you have. */
+const pasteSchema = z
+  .strictObject({ code: z.string().trim().min(10).max(60).optional(), shareId: uuid.optional(), targetCharacterId: uuid.optional() })
+  .refine((body) => Boolean(body.code) !== Boolean(body.shareId), { error: 'Paste a character ID (or pick a character sent to you).' });
+musicVideoRouter.post('/:projectId/characters/paste', validate({ params: projectParams, body: pasteSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return characterShare.redeemShare(requireAuth(req), workspaceId, projectId, validBody(req, pasteSchema));
+}));
+musicVideoRouter.get('/:projectId/characters/:characterId/shares', validate({ params: characterParams }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return characterShare.listShares(requireAuth(req), workspaceId, projectId, characterId);
+}));
+const shareCreateSchema = z.strictObject({ exchangeId: text(40).min(6).optional() });
+musicVideoRouter.post('/:projectId/characters/:characterId/shares', validate({ params: characterParams, body: shareCreateSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return characterShare.createShare(requireAuth(req), workspaceId, projectId, characterId, validBody(req, shareCreateSchema));
+}));
+const shareParams = characterParams.extend({ shareId: uuid });
+musicVideoRouter.post('/:projectId/characters/:characterId/shares/:shareId/revoke', validate({ params: shareParams }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId, shareId } = p(res, shareParams);
+  return characterShare.revokeShare(requireAuth(req), workspaceId, projectId, characterId, shareId);
 }));
 const detectSchema = z.strictObject({ assetIds: z.array(uuid).min(1).max(40) });
 musicVideoRouter.post('/:projectId/characters/detect', validate({ params: projectParams, body: detectSchema }), send(async (req, res) => {
@@ -830,4 +862,68 @@ const tweakSchema = z.strictObject({
 musicVideoRouter.post('/:projectId/scenes/:sceneId/tweak', validate({ params: sceneParams, body: tweakSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return { project: await sceneTools.tweakScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, tweakSchema)) };
+}));
+
+/*
+ * Project data (be/src/handover):
+ *   GET  /:projectId/cleanup       dry run: what "Remove unused files" would free, by category
+ *   POST /:projectId/cleanup       { categories } remove them (the plan is recomputed on the server)
+ *   GET  /:projectId/handover      what the warning page explains (size, likeness, what is running…)
+ *   POST /:projectId/handover      { kind, exchangeId, message, includeLikeness, confirmTitle, code? } send a copy / transfer
+ *   POST /:projectId/duplicate     a copy for yourself, in this workspace
+ */
+const cleanupSchema = z.strictObject({ categories: z.array(z.enum(cleanup.CLEANUP_CATEGORIES)).min(1).max(cleanup.CLEANUP_CATEGORIES.length) });
+musicVideoRouter.get('/:projectId/cleanup', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return cleanup.cleanupPlan(requireAuth(req), workspaceId, projectId);
+}));
+musicVideoRouter.post('/:projectId/cleanup', validate({ params: projectParams, body: cleanupSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return cleanup.runCleanup(requireAuth(req), workspaceId, projectId, validBody(req, cleanupSchema).categories);
+}));
+musicVideoRouter.get('/:projectId/handover', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return handover.handoverPreview(requireAuth(req), workspaceId, projectId);
+}));
+const handoverSchema = z.strictObject({
+  kind: z.enum(['COPY', 'TRANSFER']),
+  exchangeId: text(40).min(6, { error: 'Enter the recipient’s exchange ID' }),
+  message: text(500).default(''),
+  includeLikeness: z.boolean().default(false),
+  confirmTitle: text(160),
+  code: z.string().trim().regex(/^\d{6}$/, { error: 'Enter the 6-digit code from your authenticator app' }).optional(),
+});
+musicVideoRouter.post('/:projectId/handover', validate({ params: projectParams, body: handoverSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return handover.createOffer(requireAuth(req), workspaceId, projectId, validBody(req, handoverSchema));
+}));
+musicVideoRouter.post('/:projectId/duplicate', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return handover.duplicate(requireAuth(req), workspaceId, projectId);
+}));
+
+/*
+ * Video models for this project (studio/videoModels.ts):
+ *   GET /:projectId/models    each job's model (default / chosen), the switched-on options with banners for this project
+ *   PUT /:projectId/models    { imageToVideo?, textToVideo?, referenceVideo? } (null = back to the default); refused when the team switched choice off
+ */
+const modelJob = z.string().trim().min(1).max(60).nullable().optional();
+const modelPicksSchema = z.strictObject({ imageToVideo: modelJob, textToVideo: modelJob, referenceVideo: modelJob });
+musicVideoRouter.get('/:projectId/models', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  await director.access(requireAuth(req), workspaceId, false);
+  await director.load(workspaceId, projectId);
+  return studioModels.projectModelChoice(projectId);
+}));
+musicVideoRouter.put('/:projectId/models', validate({ params: projectParams, body: modelPicksSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  await director.access(requireAuth(req), workspaceId, true);
+  await director.load(workspaceId, projectId);
+  const body = validBody(req, modelPicksSchema);
+  try {
+    return await studioModels.setProjectModelPicks(projectId, Object.fromEntries(Object.entries(body).filter(([, value]) => value !== undefined)));
+  } catch (error) {
+    if (error instanceof studioModels.ModelChoiceError) throw error.status === 403 ? AppError.forbidden(error.message) : AppError.badRequest(error.message);
+    throw error;
+  }
 }));

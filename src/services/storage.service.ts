@@ -333,12 +333,12 @@ export async function deletePrefix(prefix: string): Promise<number> {
 }
 
 /** Every object under a prefix with its size (storage backfill / reconciliation). */
-export async function listObjects(prefix: string): Promise<{ key: string; size: number }[]> {
-  const out: { key: string; size: number }[] = [];
+export async function listObjects(prefix: string): Promise<{ key: string; size: number; modified: Date | null }[]> {
+  const out: { key: string; size: number; modified: Date | null }[] = [];
   let token: string | undefined;
   do {
     const page = await s3().send(new ListObjectsV2Command({ Bucket: bucket(), Prefix: prefix, ContinuationToken: token }));
-    for (const item of page.Contents ?? []) if (item.Key) out.push({ key: item.Key, size: item.Size ?? 0 });
+    for (const item of page.Contents ?? []) if (item.Key) out.push({ key: item.Key, size: item.Size ?? 0, modified: item.LastModified ?? null });
     token = page.IsTruncated ? page.NextContinuationToken : undefined;
   } while (token);
   return out;

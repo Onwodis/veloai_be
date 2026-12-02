@@ -29,6 +29,7 @@ import * as fal from './fal.js';
 import { assemblyRunning, enqueueAssembly, enqueueTake, pauseInterruptedAssembly } from './queue.js';
 import type { CreateAssetInput, CreateStudioInput, SceneInput, UpdateStudioInput } from './schemas.js';
 import { getStudioSettings } from './settings.js';
+import { getVideoModelSettings, withModelPicks } from './videoModels.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { sceneCasts, type SceneCast } from '../musicvideo/cast.js';
@@ -670,7 +671,10 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   await access(auth, workspaceId, true);
   const project = await loadProject(workspaceId, projectId);
   assertEditable(project);
-  const settings = await getStudioSettings();
+  // The project's own video models (when the team allows choosing): priced here, frozen into every take's spec.
+  const videoSettings = await getVideoModelSettings();
+  const modelPicks = videoSettings.userChoice && project.modelPicks && Object.keys(project.modelPicks).length ? project.modelPicks : undefined;
+  const settings = withModelPicks(await getStudioSettings(), modelPicks, videoSettings);
   if (takesPerScene > settings.limits.maxTakesPerRequest) throw AppError.badRequest(`Up to ${settings.limits.maxTakesPerRequest} takes per scene at a time.`);
   const all = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
   const wanted = all.filter((scene) => sceneIds.includes(scene.id));
@@ -757,6 +761,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         music: scene.lipSync && music ? { key: music.key, start: sceneStart, ...(sung ? { vocals: sung.vocals } : {}) } : undefined,
         lyric: (heard?.text || scene.lyric || '').slice(0, 400) || undefined,
         performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2 } : undefined,
+        ...(modelPicks ? { modelPicks } : {}),
       };
       return { scene, spec, cost: takeCost(settings, spec) };
     }
@@ -783,6 +788,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       sceneKey,
       music: scene.lipSync && music ? { key: music.key, start: (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0) } : undefined,
       ...(useLora ? { likeness: { loraKey: useLora.key, triggerWord: useLora.triggerWord } } : {}),
+      ...(modelPicks ? { modelPicks } : {}),
     };
     return { scene, spec, cost: takeCost(settings, spec) };
   });

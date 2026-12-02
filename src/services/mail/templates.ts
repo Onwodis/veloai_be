@@ -241,3 +241,84 @@ export function aiErrorMail(params: { service: string; endpoint: string; error: 
     text: `${intro}\n\n${params.url}\n\n${outro}`,
   };
 }
+
+/* ------------------------------------------------------------------ tokens changed by the team */
+
+export function tokensAddedMail(params: { amount: string; balance: string; workspace: string; reason: string; url: string }): RenderedMail {
+  const heading = `${params.amount} tokens were added to your account`;
+  const intro = `The ${env.APP_NAME} team added ${params.amount} tokens to ${params.workspace}${params.reason ? ` (${params.reason})` : ''}. Your balance is now ${params.balance} tokens, ready to use on your next reel, video or music video.`;
+  const outro = 'Nothing to do: they are already in your balance. Questions? Reply through Support in the app.';
+  return {
+    template: 'tokens_added',
+    subject: `${env.APP_NAME}: ${params.amount} tokens added to your account`,
+    html: layout({ heading, intro, cta: { label: 'Start creating', url: params.url }, outro }),
+    text: `${intro}\n\n${params.url}\n\n${outro}`,
+  };
+}
+
+export function tokensRemovedMail(params: { amount: string; balance: string; workspace: string; reason: string; url: string }): RenderedMail {
+  const heading = 'Your token balance was corrected';
+  const intro = `The ${env.APP_NAME} team removed ${params.amount} tokens from ${params.workspace}${params.reason ? ` (${params.reason})` : ''}. Your balance is now ${params.balance} tokens. This is recorded in your billing history.`;
+  const outro = 'If you think this is a mistake, open a support ticket from the app and we will look at it.';
+  return {
+    template: 'tokens_removed',
+    subject: `${env.APP_NAME}: your token balance was corrected`,
+    html: layout({ heading, intro, cta: { label: 'See your billing history', url: params.url }, outro }),
+    text: `${intro}\n\n${params.url}\n\n${outro}`,
+  };
+}
+
+/* ------------------------------------------------------------------ project hand-overs */
+
+export function projectOfferMail(params: { from: string; project: string; kind: 'COPY' | 'TRANSFER'; size: string; message: string; expires: string; url: string }): RenderedMail {
+  const what = params.kind === 'TRANSFER' ? 'hand over the ownership of' : 'send you a full copy of';
+  const heading = `${params.from} wants to ${what} “${params.project}”`;
+  const intro = `${params.from} wants to ${what} their project “${params.project}” (${params.size}).${params.message ? ` Their note: “${params.message}”.` : ''} Nothing is copied until you accept. The offer expires on ${params.expires}.`;
+  const outro = params.kind === 'TRANSFER' ? 'If you accept, the project becomes yours and is removed from their account.' : 'If you accept, you get your own copy to edit; theirs stays with them.';
+  return {
+    template: 'project_offer',
+    subject: `${env.APP_NAME}: ${params.from} offered you “${params.project}”`,
+    html: layout({ heading, intro, cta: { label: 'Review the offer', url: params.url }, outro }),
+    text: `${intro}\n\n${params.url}\n\n${outro}`,
+  };
+}
+
+export function projectOfferAnsweredMail(params: { to: string; project: string; kind: 'COPY' | 'TRANSFER'; accepted: boolean; url: string }): RenderedMail {
+  const heading = params.accepted ? `${params.to} accepted “${params.project}”` : `${params.to} declined “${params.project}”`;
+  const intro = params.accepted
+    ? params.kind === 'TRANSFER'
+      ? `${params.to} accepted the transfer. The project is being copied to their account; when it is complete, it is removed from yours. You will get another email when it is done.`
+      : `${params.to} accepted your copy of “${params.project}”. Their copy is being made now; yours is unchanged.`
+    : `${params.to} declined “${params.project}”. Nothing was copied, and your project is unchanged.`;
+  return {
+    template: 'project_offer_answered',
+    subject: `${env.APP_NAME}: ${heading}`,
+    html: layout({ heading, intro, cta: { label: 'Open your hand-overs', url: params.url } }),
+    text: `${intro}\n\n${params.url}`,
+  };
+}
+
+export function projectHandoverDoneMail(params: { project: string; kind: 'COPY' | 'TRANSFER' | 'DUPLICATE'; role: 'sender' | 'recipient'; other: string; url: string }): RenderedMail {
+  const heading =
+    params.kind === 'DUPLICATE'
+      ? `Your duplicate of “${params.project}” is ready`
+      : params.role === 'recipient'
+        ? `“${params.project}” is in your account`
+        : params.kind === 'TRANSFER'
+          ? `“${params.project}” now belongs to ${params.other}`
+          : `${params.other} has their copy of “${params.project}”`;
+  const intro =
+    params.kind === 'DUPLICATE'
+      ? 'Every scene, video, character and setting was copied into a new project. Edit it freely: the original is unchanged.'
+      : params.role === 'recipient'
+        ? `${params.other} ${params.kind === 'TRANSFER' ? 'handed this project over to you' : 'sent you this copy'}: every scene, video, character and setting is now yours to edit.`
+        : params.kind === 'TRANSFER'
+          ? `The transfer is complete: the project and its files were moved to ${params.other} and removed from your account.`
+          : `The copy is complete. Your own project is unchanged.`;
+  return {
+    template: 'project_handover_done',
+    subject: `${env.APP_NAME}: ${heading}`,
+    html: layout({ heading, intro, cta: { label: params.role === 'sender' && params.kind === 'TRANSFER' ? 'Open your projects' : 'Open the project', url: params.url } }),
+    text: `${intro}\n\n${params.url}`,
+  };
+}

@@ -20,9 +20,90 @@ import { sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { decodeShareToken, encodeShareToken, type ShareMode } from './token.js';
 
-export type AssetKind = 'PROJECT_OUTPUT' | 'TAKE' | 'AD_VERSION' | 'ASSET';
+export type AssetKind = 'PROJECT_OUTPUT' | 'TAKE' | 'AD_VERSION' | 'ASSET' | 'SHOWCASE';
 const MAX_ACTIVE_PER_PROJECT = 100;
 const DEFAULT_DAYS = 30;
+/** A showcase needs this many scenes filmed, in order, from the first one. */
+export const SHOWCASE_MIN_SCENES = 4;
+
+/* ------------------------------------------------------------------ showcase (live storyboard preview) */
+
+export interface ShowcaseScene {
+  index: number;
+  title: string | null;
+  takeKey: string;
+  posterKey: string | null;
+  durationSec: number;
+  /** Where the scene sits on the song (seconds into the mix). */
+  startSec: number;
+}
+export interface Showcase {
+  scenes: ShowcaseScene[];
+  /** Scenes in the video (the showcase plays the filmed ones from the start, in order). */
+  total: number;
+  songKey: string | null;
+  artist: string;
+}
+
+/**
+ * The storyboard as it stands: the scenes in the video, in order, each with its picked video (or its
+ * newest finished one), as far as they are filmed from the first scene without a gap. Null when
+ * fewer than SHOWCASE_MIN_SCENES are.
+ */
+export async function showcaseOf(projectId: string): Promise<Showcase | null> {
+  const [project] = await sql<{ brief: { songStart?: number } | null; musicAssetId: string | null; artist: string | null; deletedAt: Date | null }[]>`
+    SELECT p.brief, p.music_asset_id, m.artist_name AS artist, p.deleted_at FROM studio_projects p LEFT JOIN mv_projects m ON m.project_id = p.id WHERE p.id = ${projectId}`;
+  if (!project || project.deletedAt) return null;
+  const rows = await sql<{ id: string; title: string | null; durationSec: number; approvedAt: Date | null; takeKey: string | null; posterKey: string | null }[]>`
+    SELECT s.id, s.title, s.duration_sec, s.approved_at,
+      COALESCE(
+        (SELECT t.video_key FROM studio_takes t WHERE t.id = s.selected_take_id AND t.status = 'READY'),
+        (SELECT t.video_key FROM studio_takes t WHERE t.scene_id = s.id AND t.status = 'READY' AND t.video_key IS NOT NULL ORDER BY t.created_at DESC LIMIT 1)) AS take_key,
+      COALESCE(
+        (SELECT t.thumb_key FROM studio_takes t WHERE t.id = s.selected_take_id AND t.status = 'READY'),
+        (SELECT t.thumb_key FROM studio_takes t WHERE t.scene_id = s.id AND t.status = 'READY' ORDER BY t.created_at DESC LIMIT 1)) AS poster_key
+    FROM studio_scenes s WHERE s.project_id = ${projectId} ORDER BY s.position`;
+  // The scenes in the video (left-out ones wait at the end of the board), else every scene.
+  const inVideo = rows.some((row) => row.approvedAt) ? rows.filter((row) => row.approvedAt) : rows;
+  const songStart = Number(project.brief?.songStart ?? 0);
+  const scenes: ShowcaseScene[] = [];
+  let at = songStart;
+  for (const [index, row] of inVideo.entries()) {
+    if (!row.takeKey) break;
+    scenes.push({ index, title: row.title, takeKey: row.takeKey, posterKey: row.posterKey, durationSec: Number(row.durationSec), startSec: at });
+    at += Number(row.durationSec);
+  }
+  if (scenes.length < SHOWCASE_MIN_SCENES) return null;
+  const [song] = project.musicAssetId ? await sql<{ key: string }[]>`SELECT key FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
+  return { scenes, total: inVideo.length, songKey: song?.key ?? null, artist: project.artist ?? '' };
+}
+
+/** How far the project is from a showcase (for the button that makes one). */
+export async function showcaseReadiness(projectId: string): Promise<{ ready: boolean; filmedFromStart: number; needed: number }> {
+  const showcase = await showcaseOf(projectId);
+  if (showcase) return { ready: true, filmedFromStart: showcase.scenes.length, needed: SHOWCASE_MIN_SCENES };
+  const rows = await sql<{ filmed: boolean; approvedAt: Date | null }[]>`
+    SELECT EXISTS (SELECT 1 FROM studio_takes t WHERE t.scene_id = s.id AND t.status = 'READY') AS filmed, s.approved_at
+    FROM studio_scenes s WHERE s.project_id = ${projectId} ORDER BY s.position`;
+  const inVideo = rows.some((row) => row.approvedAt) ? rows.filter((row) => row.approvedAt) : rows;
+  let run = 0;
+  for (const row of inVideo) {
+    if (!row.filmed) break;
+    run += 1;
+  }
+  return { ready: false, filmedFromStart: run, needed: SHOWCASE_MIN_SCENES };
+}
+
+/** Range requests arrive dozens of times a minute while a showcase plays: its playlist is cached briefly. */
+const showcaseCache = new Map<string, { value: Showcase | null; at: number }>();
+async function cachedShowcase(projectId: string): Promise<Showcase | null> {
+  const hit = showcaseCache.get(projectId);
+  if (hit && Date.now() - hit.at < 30_000) return hit.value;
+  const value = await showcaseOf(projectId);
+  showcaseCache.set(projectId, { value, at: Date.now() });
+  if (showcaseCache.size > 500) showcaseCache.delete(showcaseCache.keys().next().value!);
+  return value;
+}
 
 interface LinkRow {
   id: string;
@@ -80,6 +161,18 @@ async function resolve(link: Pick<LinkRow, 'projectId' | 'assetKind' | 'assetRef
       const [asset] = await sql<{ key: string; name: string; status: string }[]>`SELECT key, name, status FROM studio_assets WHERE id = ${link.assetRef} AND project_id = ${link.projectId}`;
       return asset && asset.status === 'READY' ? { key: asset.key, posterKey: null, filename: safeName(asset.name), durationSec: null, kindLabel: 'File' } : null;
     }
+    case 'SHOWCASE': {
+      const showcase = await cachedShowcase(link.projectId);
+      if (!showcase) return null;
+      const first = showcase.scenes[0]!;
+      return {
+        key: first.takeKey,
+        posterKey: first.posterKey,
+        filename: `${title} - preview.mp4`,
+        durationSec: showcase.scenes.reduce((sum, scene) => sum + scene.durationSec, 0),
+        kindLabel: 'Live preview',
+      };
+    }
     default:
       return null;
   }
@@ -134,6 +227,17 @@ export async function createLink(
   input: { projectId: string; assetKind: AssetKind; assetRef: string; mode: ShareMode; expiresInDays?: number | null | undefined },
 ) {
   const project = await ownProject(auth, workspaceId, input.projectId, true);
+  if (input.assetKind === 'SHOWCASE') {
+    // A work in progress is for watching only: never a download.
+    input = { ...input, mode: 'VIEW', assetRef: '' };
+    showcaseCache.delete(input.projectId);
+    const readiness = await showcaseReadiness(input.projectId);
+    if (!readiness.ready) {
+      throw AppError.badRequest(
+        `The live preview plays the storyboard from the first scene, so it needs scenes 1 to ${SHOWCASE_MIN_SCENES} filmed in order. ${readiness.filmedFromStart ? `Scenes 1 to ${readiness.filmedFromStart} are filmed` : 'Scene 1 is not filmed yet'}: film ${SHOWCASE_MIN_SCENES - readiness.filmedFromStart} more from there.`,
+      );
+    }
+  }
   const resolved = await resolve({ projectId: input.projectId, assetKind: input.assetKind, assetRef: input.assetRef });
   if (!resolved) throw AppError.badRequest('There is nothing to share yet: that video is not finished (or was deleted).');
   const [{ active } = { active: 0 }] = await sql<{ active: number }[]>`
@@ -210,6 +314,7 @@ async function openLink(token: string): Promise<{ link: LinkRow; resolved: Resol
 export async function publicInfo(token: string) {
   const { link, resolved } = await openLink(token);
   await sql`UPDATE share_links SET views = views + 1, last_opened_at = now() WHERE id = ${link.id}`;
+  const showcase = link.assetKind === 'SHOWCASE' ? await cachedShowcase(link.projectId) : null;
   return {
     title: link.title,
     kind: resolved.kindLabel,
@@ -218,7 +323,57 @@ export async function publicInfo(token: string) {
     durationSec: resolved.durationSec,
     posterUrl: resolved.posterKey ? await readUrl(resolved.posterKey) : null,
     expiresAt: link.expiresAt?.toISOString() ?? null,
+    /** Live storyboard preview: the filmed scenes in order over the song (each streams from /scene/:index, the song from /audio). */
+    showcase: showcase
+      ? {
+          artist: showcase.artist,
+          total: showcase.total,
+          hasAudio: Boolean(showcase.songKey),
+          scenes: await Promise.all(
+            showcase.scenes.map(async (scene) => ({
+              index: scene.index,
+              title: scene.title,
+              durationSec: scene.durationSec,
+              startSec: scene.startSec,
+              posterUrl: scene.posterKey ? await readUrl(scene.posterKey) : null,
+            })),
+          ),
+        }
+      : null,
   };
+}
+
+/** Streams one object of a link with Range support (the browser seeks with byte ranges). */
+async function streamObject(key: string, range: string | undefined, fallbackType: string) {
+  const object = await getObjectRange(key, range);
+  if (!object) throw new AppError(404, 'NOT_FOUND', 'This video is no longer available.');
+  const headers: Record<string, string> = {
+    'Content-Type': object.contentType ?? fallbackType,
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, no-store',
+    'Content-Disposition': 'inline',
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (object.length !== undefined) headers['Content-Length'] = String(object.length);
+  if (object.contentRange) headers['Content-Range'] = object.contentRange;
+  return { body: object.body, status: object.contentRange ? 206 : 200, headers };
+}
+
+/** Showcase: one scene's video (only the filmed scenes from the start; nothing else of the project is reachable). */
+export async function publicShowcaseScene(token: string, index: number, range: string | undefined) {
+  const { link } = await openLink(token);
+  if (link.assetKind !== 'SHOWCASE') throw new AppError(404, 'NOT_FOUND', 'This video is no longer available.');
+  const scene = (await cachedShowcase(link.projectId))?.scenes.find((item) => item.index === index);
+  if (!scene) throw new AppError(404, 'NOT_FOUND', 'This scene is not filmed yet.');
+  return streamObject(scene.takeKey, range, 'video/mp4');
+}
+
+/** Showcase: the song under it. */
+export async function publicShowcaseAudio(token: string, range: string | undefined) {
+  const { link } = await openLink(token);
+  const showcase = link.assetKind === 'SHOWCASE' ? await cachedShowcase(link.projectId) : null;
+  if (!showcase?.songKey) throw new AppError(404, 'NOT_FOUND', 'This preview has no soundtrack.');
+  return streamObject(showcase.songKey, range, 'audio/mpeg');
 }
 
 export async function publicStream(token: string, range: string | undefined): Promise<{ body: Readable; status: number; headers: Record<string, string> }> {

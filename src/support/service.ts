@@ -15,6 +15,7 @@ import { prisma } from '../config/database.js';
 import { sendMail } from '../services/mail/mail.service.js';
 import { supportStaffMail, supportUpdateMail } from '../services/mail/templates.js';
 import { grant } from '../services/token.service.js';
+import { notify as addNotice } from '../notices/service.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { sql } from '../studio/sql.js';
@@ -219,7 +220,15 @@ export async function resolve(auth: AuthContext, ticketId: string, input: { reso
     if (auth.role !== 'SUPER_ADMIN') throw AppError.forbidden('Only the super admin can credit tokens.');
     const workspaceId = ticket.workspaceId ?? (await personalWorkspace(ticket.userId));
     if (!workspaceId) throw AppError.badRequest('This user has no workspace to credit.');
-    await grant(auth.userId, workspaceId, credit, `Support ticket #${ticket.number}: ${input.resolution}`.slice(0, 255));
+    const wallet = await grant(auth.userId, workspaceId, credit, `Support ticket #${ticket.number}: ${input.resolution}`.slice(0, 255));
+    // The resolution email below already says it; the in-app alert makes sure it is seen.
+    await addNotice(ticket.userId, {
+      kind: 'TOKENS_ADDED',
+      title: `${credit.toLocaleString('en')} tokens were added to your account`,
+      body: `Credited on support ticket #${ticket.number}. Your balance is now ${wallet.balance.toLocaleString('en')} tokens.`,
+      link: `/dashboard/support/${ticketId}`,
+      data: { amount: credit, balance: wallet.balance, workspaceId },
+    });
   }
   await sql`
     UPDATE support_tickets SET status = 'RESOLVED', resolution = ${input.resolution}, resolved_by = ${auth.userId}, resolved_at = now(),

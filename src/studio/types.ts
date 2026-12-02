@@ -138,6 +138,8 @@ export interface ProjectRow {
   createdAt: Date;
   updatedAt: Date;
   finishedAt: Date | null;
+  /** The project's own video models (mig 058); empty = the platform defaults. */
+  modelPicks?: Partial<Record<'imageToVideo' | 'textToVideo' | 'referenceVideo', string>> | null;
 }
 
 export interface AssetRow {
@@ -267,6 +269,8 @@ export interface TakeSpec {
   musicVideo?: boolean | undefined;
   /** @me with a trained identity model: keyframes come from the likeness model (sharper identity). */
   likeness?: { loraKey: string; triggerWord: string } | undefined;
+  /** The project's own video models when the take was asked for (studio/videoModels.ts withModelPicks). */
+  modelPicks?: Partial<Record<'imageToVideo' | 'textToVideo' | 'referenceVideo', string>> | undefined;
 }
 
 export interface TakeRow {

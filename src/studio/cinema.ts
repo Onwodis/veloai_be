@@ -99,9 +99,18 @@ export type Aspect = keyof typeof ASPECTS;
  * No "epic", no glow, no haze machines unless the scene asks for them.
  */
 export const REALISM =
-  'Real live-action footage, indistinguishable from a phone-free professional shoot: natural available light, true-to-life colour, real lens with gentle falloff, light natural grain. ' +
+  'Real live-action footage from a professional shoot: true-to-life colour, a real lens with gentle falloff, light natural grain. ' +
   'Real people with real imperfections: visible pores, uneven skin tone, small blemishes, moles, fine lines, slight under-eye shadows, flyaway hairs, a little shine on the skin, natural asymmetry of the face. ' +
-  'Lived-in clothes with creases, lint and soft wear; slightly scuffed shoes; ordinary background clutter.';
+  'Real clothes with natural folds and fabric texture; a real location, dressed and lived in, with depth and detail.';
+
+/**
+ * Production value: what separates a premium music video from a phone clip, at every camera energy
+ * (natural included). Still real life (real light sources, real places, real skin): never the glossy
+ * "AI cinematic" look, just a crew that knows its job.
+ */
+export const PRODUCTION_VALUE =
+  'Premium music-video production: cinema camera and prime lenses, tack-sharp eyes, rich detail, deep blacks and controlled highlights, ' +
+  'motivated light from real sources (a key that sculpts the face, a rim that separates it), a composed frame with depth in an art-directed real location.';
 
 /** Subtle head and body turns are where generated footage breaks: keep the anatomy solid through them. */
 export const STABILITY =
@@ -116,6 +125,7 @@ const NEGATIVE_ARTIFACTS =
   'distorted face, asymmetrical eyes, extra fingers, fused fingers, deformed hands, extra limbs, morphing, warping, melting, face smearing during head turn, warped profile, ' +
   'flickering teeth, blurry mouth, mouth artifacts, rubbery lips, flicker, jitter, identity drift, face swap artifacts, text, subtitles, watermark, logo, ' +
   'oversaturated, overexposed, heavy bloom, glowing light, lens flare overload, excessive haze, neon overload, teal-orange grade, HDR look, blurry, low quality, ' +
+  'low resolution, soft focus, out of focus, muddy image, washed out, flat lighting, dull lifeless colour, amateur footage, webcam look, compression artifacts, ' +
   'static background, frozen background, still crowd, mannequin, stiff fabric, painted-on clothes, plastic clothing, ai-generated look, epic cinematic look, ';
 /** Natural camera energy only: bold / wild energy asks for exactly these moves. */
 const NEGATIVE_TAME_CAMERA = 'whip pan, crash zoom, dutch angle, spinning camera, ';
@@ -416,7 +426,7 @@ export function keyframePrompt(input: PromptInput): string {
     {
       text: drawn
         ? 'The whole frame in that one consistent animated style (characters, sets and light alike), clean and polished, no text or logos.'
-        : 'Looks like an untouched frame from real footage: natural available light, true colour, real lens falloff, realistic skin with pores and small blemishes, flyaway hairs, real fabric with creases and lint, an ordinary lived-in background, no retouching, no glow, no text or logos.',
+        : 'Looks like an untouched frame from a premium music video shot on location: motivated light from real sources, true colour with rich contrast, tack-sharp focus on the eyes, real lens falloff, realistic skin with pores and small blemishes, flyaway hairs, real fabric texture, a real art-directed location with depth, no retouching, no glow, no text or logos.',
       keep: drawn ? 0 : 1,
     },
   ]);
@@ -493,7 +503,9 @@ export function lipSafeShot(shot: Shot): Shot {
  * itself (real light, real skin, real places) stays photoreal at every level.
  */
 export const CAMERA_ENERGY = {
-  natural: '',
+  natural:
+    'Calm, deliberate camera: a smooth dolly, a slow push-in or a gentle tracking move (a locked-off frame when the moment is still), always motivated and beautifully composed; ' +
+    'nothing kinetic or showy, yet every frame looks expensive.',
   bold:
     'Camera with attitude: the shot has a clear, motivated move (a push, an orbit, a rise, a fast track) that lands on the beat, a strong composition with foreground layers and depth, ' +
     'a striking angle when the moment is big; the frame is never static or flat. Still real lenses, real physics, real light.',
@@ -516,8 +528,8 @@ export const HOOK =
 
 /** Picture quality cues a colourist and DP would sign off on, kept restrained. */
 export const GRADE =
-  'Natural, restrained colour: real skin tones, soft contrast, highlights that roll off gently, shadows with detail; ' +
-  'looks graded by a careful colourist, not filtered; no bloom, no glow, no artificial haze.';
+  'True-to-life colour with depth: real skin tones, rich but natural contrast, clean deep blacks, highlights that roll off gently, shadows with detail; ' +
+  'graded by a top colourist, never filtered; no bloom, no glow, no artificial haze.';
 
 /**
  * Video models cap the prompt (Kling: 2500 chars). Stay under it with headroom
@@ -623,7 +635,10 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.creative && !input.energy ? CREATIVE_CAMERA : '', keep: 2 },
     // The camera's energy outranks the realism boilerplate: it is what makes the shot.
     // Lip-synced shots get the energy in a face-safe form: the mouth has to stay sharp for the sync.
-    { text: input.energy && input.energy !== 'natural' ? (input.lipSync ? FACE_SAFE_ENERGY : CAMERA_ENERGY[input.energy]) : '', keep: 8 },
+    // Natural is calm but crafted (never "no direction"); bold / wild on a lip-synced face stay face-safe.
+    { text: input.energy ? (input.lipSync && input.energy !== 'natural' ? FACE_SAFE_ENERGY : CAMERA_ENERGY[input.energy]) : '', keep: 8 },
+    // Premium production value at every energy, natural included (live action only).
+    { text: animated(input.visual) ? '' : PRODUCTION_VALUE, keep: 9 },
     { text: input.hook ? HOOK : '', keep: 0 },
     { text: 'One continuous shot, no cuts, no morphing.', keep: 0 },
     { text: animated(input.visual) ? '' : GRADE, keep: 1 },

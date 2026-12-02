@@ -50,7 +50,8 @@ import {
 } from './schemas.js';
 import * as studio from './service.js';
 import { getStudioSettings, saveStudioSettings, studioSettingsSchema } from './settings.js';
-import { activeModels, getVideoModelSettings, JOB_LABEL, saveVideoModelSettings, useModel, VIDEO_JOBS, VIDEO_MODELS, videoModelAdvice, videoModelSettingsSchema } from './videoModels.js';
+import { activeModels, getVideoModelSettings, JOB_LABEL, priceFactorOf, resetAllModelPicks, saveVideoModelSettings, useModel, VIDEO_JOBS, VIDEO_MODELS, videoModelAdvice, videoModelSettingsSchema } from './videoModels.js';
+import { sql as studioSql } from './sql.js';
 import { AppError } from '../utils/AppError.js';
 import { sql } from './sql.js';
 import * as sceneReference from './sceneReference.js';
@@ -233,8 +234,24 @@ adminStudioRouter.put('/', validate({ body: studioSettingsSchema }), async (req:
 
 /* Video models: the catalog, which are switched on, what each job uses, measured performance and advice. */
 async function videoModelsView(days: number) {
-  const [settings, active, advice] = await Promise.all([getVideoModelSettings(), activeModels(), videoModelAdvice(days)]);
-  return { catalog: VIDEO_MODELS, jobs: JOB_LABEL, settings, active, days, ...advice };
+  const [settings, active, advice, [chosen]] = await Promise.all([
+    getVideoModelSettings(),
+    activeModels(),
+    videoModelAdvice(days),
+    studioSql<{ projects: number }[]>`SELECT count(*)::int AS projects FROM studio_projects WHERE model_picks <> '{}'::jsonb AND deleted_at IS NULL`,
+  ]);
+  return {
+    catalog: VIDEO_MODELS,
+    jobs: JOB_LABEL,
+    settings,
+    active,
+    days,
+    ...advice,
+    /** Each model's price factor in effect (set, or from its fal price). */
+    priceFactors: Object.fromEntries(VIDEO_MODELS.map((model) => [model.id, priceFactorOf(model.id, settings)])),
+    /** Projects running on models their owners chose. */
+    projectsWithOwnModels: chosen?.projects ?? 0,
+  };
 }
 const videoModelsQuery = z.strictObject({ days: z.coerce.number().int().min(7).max(365).default(90) });
 adminStudioRouter.get('/video-models', validate({ query: videoModelsQuery }), async (_req: Request, res: Response) => {
@@ -247,6 +264,10 @@ adminStudioRouter.put('/video-models', validate({ body: videoModelSettingsSchema
   } catch (error) {
     throw AppError.badRequest(error instanceof Error ? error.message : 'Could not save.');
   }
+});
+/* Every project back on the default models (their own choices cleared): returns how many changed. */
+adminStudioRouter.post('/video-models/reset-picks', async (_req: Request, res: Response) => {
+  res.json({ reset: await resetAllModelPicks(), ...(await videoModelsView(90)) });
 });
 const useModelBody = z.strictObject({ job: z.enum(VIDEO_JOBS), modelId: z.string().trim().min(1).max(60) });
 adminStudioRouter.post('/video-models/use', validate({ body: useModelBody }), async (req: Request, res: Response) => {

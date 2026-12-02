@@ -47,6 +47,7 @@ import { directionSchema, lockToSong, parseDirection, placeText, songContext, so
 import { parseTitles, titlesSchema, type Titles } from './titles.js';
 import { TEXT_TEMPLATES } from '../media/textfx.js';
 import { checkContent, isContentFlag } from '../studio/contentCheck.js';
+import { sharedFromView } from './characterShare.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -188,6 +189,7 @@ async function characterView(character: CharacterRow, assets: Map<string, AssetR
     consentAt: iso(character.consentAt),
     approvedAt: iso(character.approvedAt),
     isMe: Boolean(character.likenessUserId),
+    sharedFrom: await sharedFromView(character.sharedFrom),
   };
 }
 
