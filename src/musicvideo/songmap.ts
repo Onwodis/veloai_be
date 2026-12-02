@@ -100,12 +100,13 @@ export const APPROACH_LABEL: Record<Direction['lyricApproach'], string> = {
 type Line = Lyrics['lines'][number];
 
 /** Lyric lines on the edited mix's timeline (lines inside a cut are dropped). */
-export function mixLyrics(lines: Line[], originalSeconds: number | undefined, edits: AudioEdits | null | undefined): Line[] {
-  if (!originalSeconds || (!edits?.regions?.length && !edits?.clips?.length)) return lines;
+export function mixLyrics(lines: Line[], originalSeconds: number | undefined, edits: AudioEdits | null | undefined): (Line & { source: number })[] {
+  // `source` = the line's index in the project's lyrics (one source of truth: edits go back there).
+  if (!originalSeconds || (!edits?.regions?.length && !edits?.clips?.length)) return lines.map((line, source) => ({ ...line, source }));
   const pieces = mixPieces(originalSeconds, edits);
   // A line copied with its event (a repeated chorus) is placed at every copy.
   return lines
-    .flatMap((line) => mixPositions(pieces, line.start).map((start) => ({ ...line, start, end: start + Math.max(0.2, line.end - line.start) })))
+    .flatMap((line, source) => mixPositions(pieces, line.start).map((start) => ({ ...line, start, end: start + Math.max(0.2, line.end - line.start), source })))
     .sort((a, b) => a.start - b.start);
 }
 

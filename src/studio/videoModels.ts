@@ -183,7 +183,18 @@ export function animationRequest(model: Pick<StudioModel, 'endpoint' | 'extra'>,
  */
 export function seedanceReferenceRequest(
   model: Pick<StudioModel, 'endpoint' | 'extra'>,
-  input: { frameUrl: string; people: { name: string; urls: string[] }[]; prompt: (references: string) => string; negative: string; duration: string | null; aspect: string; vocalUrl: string | null; singer: string | null },
+  input: {
+    frameUrl: string;
+    people: { name: string; urls: string[] }[];
+    prompt: (references: string) => string;
+    negative: string;
+    duration: string | null;
+    aspect: string;
+    vocalUrl: string | null;
+    singer: string | null;
+    /** Dance / vibe / instrument shot (not sung): the music under it, so the moves land on its beats. */
+    grooveUrl?: string | null | undefined;
+  },
 ): Record<string, unknown> {
   const limit = /seedance-2\.0/.test(model.endpoint) ? 9 : 12;
   const people = input.people.slice(0, 4);
@@ -200,14 +211,18 @@ export function seedanceReferenceRequest(
     '@Image1 is the opening frame: keep its framing, place, light and wardrobe.',
     named.length ? `${named.join('; ')}; each keeps exactly that face, bone structure, skin tone and hair in every frame.` : '',
     input.vocalUrl ? `@Audio1 is the vocal of this moment of the song: ${input.singer ?? 'the lead'} sings it on camera, lips, jaw and breath matching every word exactly in time; nobody else sings.` : '',
+    !input.vocalUrl && input.grooveUrl
+      ? '@Audio1 is the music playing under this shot: every step, hit, strum, key press and head nod lands exactly on its beats and accents, at its tempo; nobody sings or mouths words.'
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
+  const audio = input.vocalUrl ?? input.grooveUrl ?? null;
   return {
     ...model.extra,
     prompt: withAvoid(input.prompt(references), input.negative),
     image_urls: urls,
-    ...(input.vocalUrl ? { audio_urls: [input.vocalUrl] } : {}),
+    ...(audio ? { audio_urls: [audio] } : {}),
     ...(input.duration ? { duration: input.duration } : {}),
     aspect_ratio: input.aspect,
   };

@@ -72,6 +72,7 @@ import * as intake from './intake.js';
 import * as cleanup from '../handover/cleanup.js';
 import * as handover from '../handover/service.js';
 import * as studioModels from '../studio/videoModels.js';
+import * as lyricVideo from './lyricVideo.js';
 import { AppError } from '../utils/AppError.js';
 import * as director from './service.js';
 import { projectVersion } from '../studio/version.js';
@@ -937,4 +938,36 @@ const fixSchema = z.strictObject({ dryRun: z.boolean().default(false) });
 musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: sceneParams, body: fixSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return director.fixScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, fixSchema).dryRun);
+}));
+
+/*
+ * Lyrics video (optional stage; musicvideo/lyricVideo.ts):
+ *   GET    /:projectId/lyric-video            plan, status, output, song, lyrics on the mix timeline, music analysis
+ *   PUT    /:projectId/lyric-video            { plan } scenes, backgrounds, styles, transitions, look
+ *   POST   /:projectId/lyric-video/skip       { skip } skip the stage (or bring it back)
+ *   POST   /:projectId/lyric-video/finalize   { assetId, start, durationSec } lay the song under the browser render
+ *   DELETE /:projectId/lyric-video            remove the rendered video (the plan stays)
+ */
+musicVideoRouter.get('/:projectId/lyric-video', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.lyricVideoView(requireAuth(req), workspaceId, projectId);
+}));
+const lyricPlanBody = z.strictObject({ plan: lyricVideo.lyricVideoPlanSchema });
+musicVideoRouter.put('/:projectId/lyric-video', validate({ params: projectParams, body: lyricPlanBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.saveLyricVideoPlan(requireAuth(req), workspaceId, projectId, validBody(req, lyricPlanBody).plan);
+}));
+const lyricSkipBody = z.strictObject({ skip: z.boolean() });
+musicVideoRouter.post('/:projectId/lyric-video/skip', validate({ params: projectParams, body: lyricSkipBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.skipLyricVideo(requireAuth(req), workspaceId, projectId, validBody(req, lyricSkipBody).skip);
+}));
+const lyricFinalizeBody = z.strictObject({ assetId: uuid, start: z.number().min(0).max(3600), durationSec: z.number().min(1).max(3600) });
+musicVideoRouter.post('/:projectId/lyric-video/finalize', validate({ params: projectParams, body: lyricFinalizeBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.finalizeLyricVideo(requireAuth(req), workspaceId, projectId, validBody(req, lyricFinalizeBody));
+}));
+musicVideoRouter.delete('/:projectId/lyric-video', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.deleteLyricVideo(requireAuth(req), workspaceId, projectId);
 }));

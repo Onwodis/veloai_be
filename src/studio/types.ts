@@ -256,7 +256,11 @@ export interface TakeSpec {
       }
     | undefined;
   /** Music videos: the song under this shot (tempo, section, energy). */
-  rhythm?: { bpm: number | null; section: string; energy: number } | undefined;
+  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[]; bars?: number[] } | undefined;
+  /** Dancing, vibing or playing on screen (not lip-synced): the music under the shot, for engines that take audio. */
+  groove?: { key: string; start: number; kind: 'dance' | 'instrument' } | undefined;
+  /** Beat alignment of the finished clip (studio/beatAlign.ts): where the scene starts inside it. */
+  align?: { trimIn: number; gain: number } | undefined;
   /** Music videos: who is on screen and where it is shot (the artist's cast background + location, or the song's regional cue). */
   place?: string | undefined;
   /** Music videos: bold, sharp AI camera work (creative mode). */

@@ -22,7 +22,7 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { ENGINE_NAME, hideEngine } from '../utils/engineName.js';
 import { sceneStarts } from './assemble.js';
-import { clampText, LOOKS } from './cinema.js';
+import { clampText, grooveKind, LOOKS } from './cinema.js';
 import { parseEdits, type ClipEdits } from './clipEdits.js';
 import { analyzeIdentity as runIdentity, planScenes } from './director.js';
 import * as fal from './fal.js';
@@ -45,6 +45,9 @@ interface StoredAnalysis {
   bpm: number | null;
   energy: number[];
   sections: { start: number; end: number; label: string }[];
+  /** Tracked beats and bar starts, seconds into the song (analysis v2). */
+  beats?: number[];
+  downbeats?: number[];
 }
 
 async function songAnalysis(projectId: string, assetId: string): Promise<StoredAnalysis | null> {
@@ -60,7 +63,13 @@ function rhythmAt(analysis: StoredAnalysis | null, start: number, duration: numb
   const window = analysis.energy.slice(from, Math.max(from + 1, to));
   const energy = window.length ? window.reduce((sum, value) => sum + value, 0) / window.length : 0.5;
   const section = analysis.sections.find((item) => start + duration / 2 >= item.start && start + duration / 2 < item.end)?.label ?? 'Verse';
-  return { bpm: analysis.bpm, section, energy: +energy.toFixed(2) };
+  // The beats and bar starts under the shot, as seconds from its first frame: what dancers, players
+  // and the camera hit (prompts), and what beat alignment lines the clip's movement up with.
+  const within = (times: number[] | undefined): number[] =>
+    (times ?? []).filter((time) => time >= start - 0.02 && time < start + duration).map((time) => +Math.max(0, time - start).toFixed(2)).slice(0, 32);
+  const hits = within(analysis.beats);
+  const bars = within(analysis.downbeats);
+  return { bpm: analysis.bpm, section, energy: +energy.toFixed(2), ...(hits.length ? { hits } : {}), ...(bars.length ? { bars } : {}) };
 }
 
 /* ------------------------------------------------------------------ access */
@@ -779,6 +788,12 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         identityElements: cast.elements.length ? cast.elements : undefined,
         sceneKey,
         music: scene.lipSync && music ? { key: music.key, start: sceneStart, ...(sung ? { vocals: sung.vocals } : {}) } : undefined,
+        // Danced, vibed or played on screen but not sung: the music under it rides along (engines that
+        // take audio move to it; the finished clip is beat-aligned either way).
+        ...(() => {
+          const groove = grooveKind(`${scene.prompt ?? ''} ${scene.description}`);
+          return music && groove && !(scene.lipSync && cast.referenceKeys.length > 0) ? { groove: { key: music.key, start: sceneStart, kind: groove === 'instrument' ? ('instrument' as const) : ('dance' as const) } } : {};
+        })(),
         lyric: (heard?.text || scene.lyric || '').slice(0, 400) || undefined,
         performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2 } : undefined,
         ...(modelPicks ? { modelPicks } : {}),
@@ -907,14 +922,41 @@ export async function resumeTake(auth: AuthContext, workspaceId: string, project
   return fullView(await loadProject(workspaceId, projectId));
 }
 
+/**
+ * A scene's start inside its clip follows the picked take's beat alignment (studio/beatAlign.ts),
+ * unless the artist set their own: only a trim equal to the previous take's alignment (or none) is
+ * replaced. Never throws.
+ */
+export async function followBeatAlign(sceneId: string, previousTakeId: string | null, nextTakeId: string | null): Promise<void> {
+  try {
+    const [row] = await sql<{ trimIn: number | null; previous: number | null; next: number | null }[]>`
+      SELECT (s.edits ->> 'trimIn')::real AS trim_in,
+        (SELECT (t.spec -> 'align' ->> 'trimIn')::real FROM studio_takes t WHERE t.id = ${previousTakeId}::uuid) AS previous,
+        (SELECT (t.spec -> 'align' ->> 'trimIn')::real FROM studio_takes t WHERE t.id = ${nextTakeId}::uuid) AS next
+      FROM studio_scenes s WHERE s.id = ${sceneId}`;
+    if (!row) return;
+    const current = Number(row.trimIn ?? 0);
+    if (Math.abs(current - Number(row.previous ?? 0)) > 0.001) return; // the artist's own trim stays
+    const next = Number(row.next ?? 0);
+    if (Math.abs(next - current) < 0.001) return;
+    await sql`UPDATE studio_scenes SET edits = jsonb_set(COALESCE(edits, '{}'::jsonb), '{trimIn}', to_jsonb(${next}::real)), updated_at = now() WHERE id = ${sceneId}`;
+  } catch (error) {
+    logger.warn({ err: error, sceneId }, 'beat alignment not applied');
+  }
+}
+
 export async function selectTake(auth: AuthContext, workspaceId: string, projectId: string, takeId: string) {
   await access(auth, workspaceId, true);
   assertEditable(await loadProject(workspaceId, projectId));
   const [take] = await sql<TakeRow[]>`SELECT * FROM studio_takes WHERE id = ${takeId} AND project_id = ${projectId}`;
   if (!take) throw AppError.notFound('Take');
   if (take.status !== 'READY') throw AppError.badRequest('Only finished takes can be picked.');
+  const [before] = await sql<{ selectedTakeId: string | null }[]>`SELECT selected_take_id FROM studio_scenes WHERE id = ${take.sceneId}`;
   // Picking the selected take again un-picks it.
-  await sql`UPDATE studio_scenes SET selected_take_id = CASE WHEN selected_take_id = ${takeId}::uuid THEN NULL ELSE ${takeId}::uuid END, updated_at = now() WHERE id = ${take.sceneId}`;
+  const [after] = await sql<{ selectedTakeId: string | null }[]>`
+    UPDATE studio_scenes SET selected_take_id = CASE WHEN selected_take_id = ${takeId}::uuid THEN NULL ELSE ${takeId}::uuid END, updated_at = now() WHERE id = ${take.sceneId}
+    RETURNING selected_take_id`;
+  await followBeatAlign(take.sceneId, before?.selectedTakeId ?? null, after?.selectedTakeId ?? null);
   return fullView(await loadProject(workspaceId, projectId));
 }
 

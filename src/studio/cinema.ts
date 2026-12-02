@@ -255,7 +255,7 @@ export interface PromptInput {
   featuresSubject: boolean;
   aspect: Aspect;
   /** Music videos: the song under this shot, so movement and camera ride the beat. */
-  rhythm?: { bpm: number | null; section: string; energy: number } | undefined;
+  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[] | undefined; bars?: number[] | undefined } | undefined;
   /** Music videos: cast background + shoot location ("Lagos, Nigeria; a natural mix of Black and white people"). */
   place?: string | undefined;
   /** Creative mode: sharp, bold camera work. */
@@ -365,6 +365,36 @@ export function softDelivery(input: { lyric?: string | undefined; rhythm?: Promp
 const DANCE = /\b(danc\w*|choreograph\w*|twerk\w*|whine|whining|groov\w*|shak\w+ (?:her|his|their) (?:waist|hips)|amapiano|shaku|legwork|zanku|azonto|footwork|two-step)\b/i;
 const AERIAL = /\b(aerial|drone|bird'?s[- ]eye|overhead|top[- ]down|helicopter)\b/i;
 const PLAYER = /\b(guitar\w*|bass(?:ist| guitar)|piano|pianist|keys|keyboard\w*|drum\w*|percussion\w*|talking drum|conga\w*|djembe|sax\w*|trumpet\w*|horn\w*|violin\w*|cello|kora|flute|band|strum\w*|DJ|turntable\w*)\b/i;
+/** Vibing: moving to the music without choreography (sways, bops, nods, bounces). */
+const VIBE = /\b(vib\w*|sway\w*|bop\w*|nodd?\w*|bounc\w*|rock(?:s|ing) (?:to|with)|feel(?:s|ing)? the (?:music|beat|song)|two-stepp\w*|step(?:s|ping) side to side|snap\w* (?:her|his|their) fingers)\b/i;
+
+/** What a shot's groove is, from its words: playing an instrument, dancing, or vibing (null = none of those). */
+export function grooveKind(scene: string): 'dance' | 'instrument' | 'vibe' | null {
+  if (PLAYER.test(scene)) return 'instrument';
+  if (DANCE.test(scene)) return 'dance';
+  if (VIBE.test(scene)) return 'vibe';
+  return null;
+}
+
+/** The exact beat timeline under a shot, for the movement to hit (at most 12 beats listed). */
+function beatTimeline(rhythm: NonNullable<PromptInput['rhythm']>): string {
+  const hits = rhythm.hits ?? [];
+  if (hits.length < 2) return '';
+  const list = hits
+    .slice(0, 12)
+    .map((time) => time.toFixed(2))
+    .join(' · ');
+  const bars = (rhythm.bars ?? [])
+    .slice(0, 6)
+    .map((time) => time.toFixed(2))
+    .join(', ');
+  return `The song's beats fall at ${list} s into this shot${bars ? ` (bars start at ${bars} s: the biggest move lands there)` : ''}.`;
+}
+
+/** Singing while dancing or vibing: the body moves on the beat, the face stays readable for lip sync. */
+export const LIP_SYNC_MOVING =
+  'Singing while moving to the music: framed from the waist or knees up so the face stays large and sharp enough for every word to read on the lips; the singer faces the camera and sings the whole line ' +
+  'while shoulders, hips, arms and steps move on the beat; the head stays upright and steady through the moves (no spins, no looking down, no hair or hands across the mouth), the camera following smoothly, never shaking.';
 
 /**
  * Tempo feel: the song's BPM and energy turned into how people move, so a
@@ -384,6 +414,10 @@ function rhythmLine(rhythm: PromptInput['rhythm'], scene = ''): string {
   const parts = [
     `Music: ${rhythm.section.toLowerCase()}, ${energy}${bpm ? `, ${bpm} BPM, ${tempo}` : ''}. ${pace}; head nods, shoulder bounces, steps and hand gestures land on the beat${beat}, the way a real artist feels the track, not choreographed for show.`,
   ];
+  const timeline = DANCE.test(scene) || PLAYER.test(scene) || VIBE.test(scene) ? beatTimeline(rhythm) : '';
+  if (VIBE.test(scene) && !DANCE.test(scene)) {
+    parts.push(`They vibe to the ${bpm ?? 'song’s'} BPM groove: easy head nods, shoulder bops and small steps that sit right on the beat${beat}, relaxed and real, never a routine.`);
+  }
   if (DANCE.test(scene)) {
     parts.push(
       tempo === 'slow'
@@ -402,6 +436,7 @@ function rhythmLine(rhythm: PromptInput['rhythm'], scene = ''): string {
           : `Instrument players play in time with the song${beat}: steady strums and strikes on the beat, hands relaxed and believable.`,
     );
   }
+  if (timeline) parts.push(timeline);
   if (AERIAL.test(scene)) {
     parts.push(
       `The aerial camera moves with the music: it glides steadily between hits, and each move (a rise, a push, a turn) starts on a kick drum or burst in the beat${beat}${rhythm.energy >= 0.7 ? ', with a stronger, faster push on the biggest hit' : ''}; smooth and real, like a drone pilot cutting to the track.`,
@@ -615,7 +650,7 @@ export function motionPrompt(input: PromptInput): string {
         : '',
       keep: 0,
     },
-    { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : LIP_SYNC) : '', keep: 0 },
+    { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     { text: input.featuresSubject || input.lipSync ? BLOCKING : '', keep: 0 },
     {
@@ -655,7 +690,7 @@ export function motionPrompt(input: PromptInput): string {
         : REALISM,
       keep: animated(input.visual) ? 0 : 7,
     },
-    { text: rhythmLine(input.rhythm, input.scene), keep: 6 },
+    { text: rhythmLine(input.rhythm, input.scene), keep: grooveKind(input.scene) ? 9 : 6 },
     { text: placeLine(input.place), keep: 6 },
     { text: input.musicVideo ? SHORT_FILM : '', keep: 4 },
     { text: LIFE, keep: 3 },

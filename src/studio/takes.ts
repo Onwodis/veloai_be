@@ -24,7 +24,8 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import { deletePrefix, downloadToFile, headObject, keys, readUrl, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
-import { ASPECTS, KINETIC_SHOTS, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
+import { ASPECTS, KINETIC_SHOTS, grooveKind, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
+import { beatAlign } from './beatAlign.js';
 import * as fal from './fal.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
 import { isReactLipSync, lipSyncInput, muxMaster, REACT_MAX_SECONDS, vocalSlice, vocalStem } from './lipsync.js';
@@ -391,8 +392,21 @@ export async function runTake(takeId: string): Promise<void> {
       await uploadFile(key, slice, 'audio/wav');
       return { key, song: voiceSource.song };
     };
+    /** The mix under a groove shot (dancing, vibing, playing), so an engine that takes audio moves to THIS song. */
+    const grooveFor = async (seconds: number): Promise<string> => {
+      const groove = spec.groove!;
+      const song = join(workDir, 'groove-song');
+      await downloadToFile(groove.key, song);
+      const slice = join(workDir, `groove-${Math.round(seconds * 1000)}.m4a`);
+      await ffmpeg(['-ss', groove.start.toFixed(3), '-t', seconds.toFixed(3), '-i', song, '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'aac', '-b:a', '192k', slice]);
+      const key = keys.studioTake(owner.workspaceId, owner.projectId, takeId, 'audio.m4a');
+      await uploadFile(key, slice, 'audio/mp4');
+      return readUrl(key);
+    };
     /** The video model was given the vocal itself (Seedance 2.x @Audio1). */
     let nativeVocal = false;
+    /** The model that animated the shot (its price factor is charged). */
+    let animatedWith: StudioModel | null = null;
     /** The shot was extended past the model's longest clip (continuations from the last frame). */
     let extended = false;
 
@@ -419,6 +433,7 @@ export async function runTake(takeId: string): Promise<void> {
       const userPicked = Boolean(spec.modelPicks?.[frameKey ? 'imageToVideo' : 'textToVideo']);
       const routed = !syncing && !userPicked && KINETIC_SHOTS.has(promptInput.shot) ? await kineticModel(Boolean(frameKey)) : null;
       const model = routed ?? animationModel(settings, spec, Boolean(frameKey));
+      animatedWith = model;
       if (routed) engines.push(`camera shot routed to ${routed.endpoint}`);
       if (!model.enabled) throw new Error(`The ${frameKey ? 'image' : 'text'}-to-video model is switched off in the console.`);
       duration = pickDuration(model, spec.durationSec);
@@ -427,6 +442,9 @@ export async function runTake(takeId: string): Promise<void> {
         // Seedance 2.x: start frame + identity photos as @Image tags, and on a lip-synced shot the
         // shot's isolated vocal as @Audio1, so the model animates the singer to the song itself.
         const vocal = spec.lipSync && spec.music ? await vocalFor(duration.seconds) : null;
+        // Not sung but danced / played / vibed: the music itself goes in, so moves land on this song's beats.
+        const grooveUrl = !vocal && spec.groove ? await grooveFor(duration.seconds).catch(() => null) : null;
+        if (grooveUrl) engines.push(`groove: the music under the shot as @Audio1 (${spec.groove!.kind})`);
         const elements = spec.identityElements;
         input = seedanceReferenceRequest(model, {
           frameUrl: await readUrl(frameKey),
@@ -436,6 +454,7 @@ export async function runTake(takeId: string): Promise<void> {
           duration: duration.param,
           aspect: ASPECTS[spec.aspect].model,
           vocalUrl: vocal ? await readUrl(vocal.key) : null,
+          grooveUrl,
           singer: elements[0]?.name ?? null,
         });
         nativeVocal = Boolean(vocal);
@@ -552,6 +571,16 @@ export async function runTake(takeId: string): Promise<void> {
     const thumb = join(workDir, 'thumb.jpg');
     if (!finalFile) await downloadUrl(videoUrl, video);
     const media = await probe(video);
+    // Groove shots (dance, vibe, instrument) that aren't lip-synced: start the scene where the clip's
+    // movement lands on the song's beats (a trim-in of up to 0.6 s; nothing changes unless clearly better).
+    const align =
+      !lipSynced && !spec.edit && spec.musicVideo && (spec.rhythm?.hits?.length ?? 0) >= 3 && grooveKind(spec.prompt || spec.description)
+        ? await beatAlign({ video, sceneSeconds: spec.durationSec, beats: spec.rhythm!.hits!, downbeats: spec.rhythm?.bars })
+        : null;
+    if (align) {
+      engines.push(`beat-aligned: starts ${align.trimIn.toFixed(2)} s in (${Math.round(align.gain * 100)}% more movement on the beat)`);
+      await withSqlRetry(() => sql`UPDATE studio_takes SET spec = spec || ${json({ align })} WHERE id = ${takeId}`);
+    }
     await thumbnail(video, thumb, Math.min(1, media.durationSec / 3));
     const videoKey = keys.studioTake(take.workspaceId, take.projectId, takeId, 'video.mp4');
     const thumbKey = keys.studioTake(take.workspaceId, take.projectId, takeId, 'thumb.jpg');
@@ -562,7 +591,7 @@ export async function runTake(takeId: string): Promise<void> {
     const { costs } = settings;
     const cost =
       (usedKeyframeModel ? costs.keyframe : 0) +
-      Math.ceil(duration.seconds) * (spec.edit ? costs.videoEditPerSecond : costs.videoPerSecond) +
+      (spec.edit ? Math.ceil(duration.seconds) * costs.videoEditPerSecond : Math.ceil(Math.ceil(duration.seconds) * costs.videoPerSecond * (animatedWith ? factorOf(animatedWith) : 1))) +
       (lipSynced ? Math.ceil(duration.seconds) * costs.lipSyncPerSecond : 0);
     await set({
       status: 'READY',

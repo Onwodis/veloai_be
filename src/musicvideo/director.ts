@@ -330,7 +330,10 @@ const PlannedScene = z.object({
   lyric: z.string().describe('The lyric line this scene sits under, if known, else empty'),
   mode: z
     .enum(['PERFORMANCE', 'NARRATIVE', 'BROLL'])
-    .describe('PERFORMANCE = the artist sings the words to camera (lip sync); NARRATIVE = the story acting out what the words are about, nobody sings; BROLL = atmosphere / instrumental / transition'),
+    .describe(
+      'PERFORMANCE = the artist sings the words on screen (lip sync): to camera, or while dancing, vibing or playing an instrument, framed from the waist or closer with the face toward the camera so every word reads on the lips; ' +
+        'NARRATIVE = the story acting out what the words are about, nobody sings (dancers and players move exactly on the beat); BROLL = atmosphere / instrumental / transition',
+    ),
   emotion: z
     .enum(PERFORMANCE_EMOTION_IDS)
     .describe(
@@ -577,7 +580,7 @@ async function writeBatch(context: DirectorContext, outline: Outline, from: numb
     storyboardRole() +
       `Write out beats B${from} to B${to - 1} of the outline as full scenes: exactly one scene per beat, in order, keeping each beat's kind, startSec, cast and idea. ` +
       'Each scene has its own action, framing and camera move; it continues from the beat before it and leads into the next, and never repeats it. ' +
-      'The lyric field is the words under that beat. Set lipSync true exactly for PERFORMANCE scenes. ' +
+      'The lyric field is the words under that beat. Set lipSync true exactly for PERFORMANCE scenes (singing to camera, or singing while dancing, vibing or playing: then frame from the waist or closer, face to the camera). Dance and instrument scenes without singing hit the song’s beats. ' +
       "Continuity: the costume field is the beat's wardrobe, word for word, and the prompt describes that same wardrobe (colours, polish, hair, makeup) and that same set and light; " +
       'never change a look or the set inside a sequence. ' +
       `${PRO_RULES} ${RULES} ${shotGuide}`,
@@ -740,7 +743,7 @@ export async function rewriteScenes(
           'make what happens follow those words and continue the story from the scene before it into the scene after it (see <scenes>). ' +
           'Every rewritten scene must differ from every other scene on the board and from each other: a new action, place, angle or turn in the story, never the same title or script. ' +
           "Continuity: when the scene before or after is in the same place, keep that scene's wardrobe (copy its costume text), hair, makeup, polish and set look exactly; a look or set changes only where the story moves somewhere new. " +
-          "Stay true to the artist's vision, mood, cast and place. Set lipSync true exactly for PERFORMANCE scenes. " +
+          "Stay true to the artist's vision, mood, cast and place. Set lipSync true exactly for PERFORMANCE scenes (singing to camera, or singing while dancing, vibing or playing: then frame from the waist or closer, face to the camera). Dance and instrument scenes without singing hit the song’s beats. " +
           `${PRO_RULES} ${RULES} ${shotGuide}`,
         [{ type: 'text', text: `${contextText(board)}\n\n${used ? `<titles_taken>${used}</titles_taken>\n` : ''}<rewrite>\n${slots}\n</rewrite>` }],
         { cache: true },

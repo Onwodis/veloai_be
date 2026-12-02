@@ -49,6 +49,7 @@ import { TEXT_TEMPLATES } from '../media/textfx.js';
 import { checkContent, isContentFlag } from '../studio/contentCheck.js';
 import { sharedFromView } from './characterShare.js';
 import { lessonsForDirector } from '../studio/lessons.js';
+import { lyricVideoStatus, refreshSceneLyrics } from './lyricVideo.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -96,6 +97,8 @@ interface MvRow {
   titles: unknown;
   /** The artist's direction settings (migration 017). */
   direction: unknown;
+  /** The lyrics video stage (migration 061). */
+  lyricVideo?: unknown;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -243,6 +246,7 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
       mixDurationSec: original?.meta.durationSec ? +mixDuration(original.meta.durationSec, mv.audioEdits).toFixed(2) : null,
       loudnessLufs: mv.loudnessLufs,
       lyrics: mv.lyrics,
+      lyricVideo: lyricVideoStatus(mv.lyricVideo),
       // A RUNNING job that stopped updating was lost to a restart: report it as failed.
       lyricsJob:
         mv.lyricsJob?.status === 'RUNNING' && Date.now() - new Date(mv.lyricsJob.startedAt).getTime() > LYRICS_STALE_MS
@@ -835,6 +839,8 @@ export async function updateLyrics(auth: AuthContext, workspaceId: string, proje
   const { mv } = await load(workspaceId, projectId);
   const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics?.language ?? null, languages: mv.lyrics?.languages ?? null, voice: mv.lyrics?.voice ?? null, engine: mv.lyrics ? `${mv.lyrics.engine} + artist edits` : 'artist' };
   await sql`UPDATE mv_projects SET lyrics = ${json(lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
+  // One source of truth: every scene's "words under it" follow the edit (the lyric video reads them live).
+  await refreshSceneLyrics(projectId);
   return view(auth, workspaceId, projectId);
 }
 
@@ -2441,7 +2447,12 @@ export async function onTakeFinished(takeId: string): Promise<void> {
   // VeloBot checks every finished shot in the background (weak, off-story, lip sync, looks AI…).
   if (take.status === 'READY') void reviewTake(takeId).catch(() => undefined);
   // A regenerated video replaces the one on screen (made from the scene's current script), unless the scene is locked.
-  if (take.status === 'READY') await sql`UPDATE studio_scenes SET selected_take_id = ${takeId} WHERE id = ${take.sceneId} AND shot_approved_at IS NULL`;
+  if (take.status === 'READY') {
+    const [before] = await sql<{ selectedTakeId: string | null }[]>`SELECT selected_take_id FROM studio_scenes WHERE id = ${take.sceneId}`;
+    const picked = await sql`UPDATE studio_scenes SET selected_take_id = ${takeId} WHERE id = ${take.sceneId} AND shot_approved_at IS NULL RETURNING id`;
+    // Its beat alignment moves the scene's start too (dance / vibe / instrument shots).
+    if (picked.length) await studio.followBeatAlign(take.sceneId, before?.selectedTakeId ?? null, takeId);
+  }
   await advanceSequence(take.projectId, take).catch((error: unknown) => logger.error({ err: error, takeId }, 'generate-all step failed'));
   const [mv] = await sql<MvRow[]>`SELECT * FROM mv_projects WHERE project_id = ${take.projectId}`;
   if (!mv?.autoMode || mv.stage !== 'SHOOT') return;

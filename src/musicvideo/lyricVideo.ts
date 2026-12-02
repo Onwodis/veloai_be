@@ -1,0 +1,272 @@
+/**
+ * Lyrics video: an optional stage (skip it any time) that turns the song into an animated lyric
+ * video. Its scenes are 3D animated backgrounds (React Three Fiber templates, fe/…/lyricvideo) with
+ * the lyrics flowing in sync, every scene its own background, palette, lyric style and transition.
+ *
+ *   lyrics    ONE source of truth: mv_projects.lyrics. The video shows them on the mix timeline
+ *             (songContext); each line carries its source index, so an edit made in the lyric video
+ *             is saved to the project's lyrics (and from there reaches every scene, see
+ *             refreshSceneLyrics), and an edit made anywhere else shows up here.
+ *   plan      the scenes and the look (mv_projects.lyric_video, mig 061), saved as the artist edits
+ *   render    in the artist's browser, frame by frame (WebCodecs H.264, nothing dropped), uploaded
+ *             as a video asset; the server then lays the song under it (ffmpeg, AAC, the same slice
+ *             of the mix) and keeps the result as the project's lyric video
+ */
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { z } from 'zod';
+import type { AuthContext } from '../middleware/authenticate.js';
+import { ffmpeg, probe } from '../media/ffmpeg.js';
+import { deleteObject, downloadToFile, keys, readUrl, uploadFile } from '../services/storage.service.js';
+import { sceneStarts } from '../studio/assemble.js';
+import { thumbnail } from '../studio/files.js';
+import { json, sql } from '../studio/sql.js';
+import type { AssetRow } from '../studio/types.js';
+import { AppError } from '../utils/AppError.js';
+import { logger } from '../utils/logger.js';
+import { access, load, touch } from './service.js';
+import { linesIn, songContext } from './songmap.js';
+
+const id = z.string().trim().min(1).max(40);
+export const lyricVideoPlanSchema = z.strictObject({
+  version: z.literal(1),
+  scenes: z
+    .array(
+      z.strictObject({
+        id,
+        start: z.number().min(0).max(3600),
+        end: z.number().min(0).max(3600),
+        /** 3D background template. */
+        background: id,
+        palette: id,
+        /** How the lyrics animate in this scene. */
+        style: id,
+        /** How this scene arrives (and the one before leaves). */
+        transition: id,
+        /** How strongly the picture reacts to the music (0 = still, 2 = wild). */
+        intensity: z.number().min(0).max(2),
+      }),
+    )
+    .min(1)
+    .max(120),
+  /** One background all the way through (null = each scene's own). */
+  oneBackground: id.nullable(),
+  font: id,
+  textSize: z.number().min(0.5).max(2),
+  position: z.enum(['center', 'lower', 'upper']),
+  uppercase: z.boolean(),
+  glow: z.number().min(0).max(2),
+  /** Seconds a scene change takes. */
+  transitionSeconds: z.number().min(0.2).max(3),
+  /** Show the next line, dimmed, when nobody sings (the lyrics are always on screen). */
+  showUpcoming: z.boolean(),
+  seed: z.number().int().min(0).max(2_147_483_647),
+});
+export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
+
+interface Output {
+  key: string;
+  thumbKey: string;
+  durationSec: number;
+  sizeBytes: number;
+  width: number;
+  height: number;
+  renderedAt: string;
+}
+interface Stored {
+  status: 'NONE' | 'DRAFT' | 'RENDERED' | 'SKIPPED';
+  plan: LyricVideoPlan | null;
+  output: Output | null;
+  skippedAt?: string | null;
+  updatedAt?: string;
+}
+
+const empty: Stored = { status: 'NONE', plan: null, output: null };
+const parseStored = (value: unknown): Stored => ({ ...empty, ...((value as Partial<Stored> | null) ?? {}) });
+
+async function stored(projectId: string): Promise<Stored> {
+  const [row] = await sql<{ lyricVideo: unknown }[]>`SELECT lyric_video FROM mv_projects WHERE project_id = ${projectId}`;
+  return parseStored(row?.lyricVideo);
+}
+async function saveStored(projectId: string, value: Stored): Promise<void> {
+  await sql`UPDATE mv_projects SET lyric_video = ${json({ ...value, updatedAt: new Date().toISOString() })}, updated_at = now() WHERE project_id = ${projectId}`;
+}
+
+/** The stage's status for the director's view (the rail chip). */
+export function lyricVideoStatus(value: unknown): { status: Stored['status']; renderedAt: string | null } {
+  const state = parseStored(value);
+  return { status: state.status, renderedAt: state.output?.renderedAt ?? null };
+}
+
+/** Everything the lyric video editor and player need. */
+export async function lyricVideoView(auth: AuthContext, workspaceId: string, projectId: string) {
+  await access(auth, workspaceId, false);
+  const { project } = await load(workspaceId, projectId);
+  const [context, state] = await Promise.all([songContext(projectId), stored(projectId)]);
+  const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
+  const analysis = context.analysis;
+  // The amplitude envelope, 2000 points (each the loudest sample of its slice): kicks and swells for the visuals.
+  const envelope = analysis?.peaks?.length
+    ? (() => {
+        const buckets = 2000;
+        const size = analysis.peaks.length / buckets;
+        return Array.from({ length: buckets }, (_, index) => {
+          let peak = 0;
+          for (let at = Math.floor(index * size); at < Math.floor((index + 1) * size); at += 1) {
+            const pair = analysis.peaks[at];
+            if (pair) peak = Math.max(peak, Math.abs(pair[0]), Math.abs(pair[1]));
+          }
+          return +peak.toFixed(3);
+        });
+      })()
+    : [];
+  return {
+    status: state.status,
+    plan: state.plan,
+    output: state.output
+      ? {
+          url: await readUrl(state.output.key),
+          downloadUrl: await readUrl(state.output.key, `${project.title.replace(/[^\w .-]+/g, ' ').trim() || 'lyric video'} (lyric video).mp4`),
+          thumbUrl: await readUrl(state.output.thumbKey),
+          durationSec: state.output.durationSec,
+          sizeBytes: state.output.sizeBytes,
+          width: state.output.width,
+          height: state.output.height,
+          renderedAt: state.output.renderedAt,
+        }
+      : null,
+    aspect: project.aspect,
+    title: project.title,
+    song: mix ? { url: await readUrl(mix.key), durationSec: context.songSeconds ?? mix.meta.durationSec ?? null, start: context.songStart } : null,
+    /** On the mix timeline; `source` = the line's index in the project's lyrics (edits go there). */
+    lines: context.lines.map((line) => ({ start: +line.start.toFixed(3), end: +line.end.toFixed(3), text: line.text, source: (line as { source?: number }).source ?? null })),
+    analysis: analysis
+      ? {
+          bpm: analysis.bpm,
+          beats: analysis.beats,
+          downbeats: analysis.downbeats,
+          energy: analysis.energy,
+          sections: analysis.sections,
+          key: analysis.key ? { mode: analysis.key.mode, label: analysis.key.label } : null,
+          envelope,
+          duration: analysis.duration,
+        }
+      : null,
+  };
+}
+
+export async function saveLyricVideoPlan(auth: AuthContext, workspaceId: string, projectId: string, plan: LyricVideoPlan) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const scenes = [...plan.scenes].sort((a, b) => a.start - b.start).filter((scene) => scene.end > scene.start + 0.2);
+  if (!scenes.length) throw AppError.badRequest('A lyric video needs at least one scene.');
+  const state = await stored(projectId);
+  await saveStored(projectId, { ...state, status: state.output ? 'RENDERED' : 'DRAFT', plan: { ...plan, scenes }, skippedAt: null });
+  return lyricVideoView(auth, workspaceId, projectId);
+}
+
+/** Skip the stage (or bring it back). */
+export async function skipLyricVideo(auth: AuthContext, workspaceId: string, projectId: string, skip: boolean) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const state = await stored(projectId);
+  await saveStored(projectId, { ...state, status: skip ? 'SKIPPED' : state.output ? 'RENDERED' : state.plan ? 'DRAFT' : 'NONE', skippedAt: skip ? new Date().toISOString() : null });
+  return lyricVideoView(auth, workspaceId, projectId);
+}
+
+/**
+ * The browser rendered the picture (uploaded as a video asset): lay the song under it, keep it as
+ * the project's lyric video, and remove the silent upload and any older lyric video.
+ */
+export async function finalizeLyricVideo(auth: AuthContext, workspaceId: string, projectId: string, input: { assetId: string; start: number; durationSec: number }) {
+  await access(auth, workspaceId, true);
+  const { project } = await load(workspaceId, projectId);
+  const [upload] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${input.assetId} AND project_id = ${projectId} AND role = 'VIDEO' AND status = 'READY'`;
+  if (!upload) throw AppError.badRequest('The rendered video did not arrive. Render it again.');
+  const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
+  if (!mix) throw AppError.badRequest('The song is missing: upload it on the Song stage first.');
+  const dir = await mkdtemp(join(tmpdir(), 'lyric-video-'));
+  try {
+    const picture = join(dir, 'picture.mp4');
+    const song = join(dir, 'song');
+    await Promise.all([downloadToFile(upload.key, picture), downloadToFile(mix.key, song)]);
+    const media = await probe(picture);
+    const out = join(dir, 'lyric-video.mp4');
+    // The picture as rendered (no re-encode) over the same slice of the mix it was rendered against.
+    await ffmpeg([
+      '-i', picture,
+      '-ss', Math.max(0, input.start).toFixed(3), '-i', song,
+      '-map', '0:v:0', '-map', '1:a:0',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000',
+      '-af', 'afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
+      '-shortest', '-movflags', '+faststart', out,
+    ]);
+    const thumb = join(dir, 'thumb.jpg');
+    await thumbnail(out, thumb, Math.min(4, (media.durationSec || 8) / 3));
+    const stamp = Date.now();
+    const folder = `${keys.studio(workspaceId, projectId)}/lyric-video`;
+    const output: Output = {
+      key: `${folder}/${stamp}.mp4`,
+      thumbKey: `${folder}/${stamp}.jpg`,
+      durationSec: +(media.durationSec || input.durationSec).toFixed(2),
+      sizeBytes: (await stat(out)).size,
+      width: media.width ?? 0,
+      height: media.height ?? 0,
+      renderedAt: new Date().toISOString(),
+    };
+    await uploadFile(output.key, out, 'video/mp4');
+    await uploadFile(output.thumbKey, thumb, 'image/jpeg');
+    const state = await stored(projectId);
+    const previous = state.output;
+    await saveStored(projectId, { ...state, status: 'RENDERED', output, skippedAt: null });
+    // The silent upload and the older lyric video are no longer needed.
+    await sql`DELETE FROM studio_assets WHERE id = ${upload.id}`;
+    await deleteObject(upload.key).catch(() => undefined);
+    if (previous) await Promise.all([deleteObject(previous.key), deleteObject(previous.thumbKey)]).catch(() => undefined);
+    await touch(projectId);
+    logger.info({ projectId, seconds: output.durationSec, bytes: output.sizeBytes }, 'lyric video rendered');
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+  return lyricVideoView(auth, workspaceId, projectId);
+}
+
+export async function deleteLyricVideo(auth: AuthContext, workspaceId: string, projectId: string) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const state = await stored(projectId);
+  if (state.output) await Promise.all([deleteObject(state.output.key), deleteObject(state.output.thumbKey)]).catch(() => undefined);
+  await saveStored(projectId, { ...state, status: state.plan ? 'DRAFT' : 'NONE', output: null });
+  return lyricVideoView(auth, workspaceId, projectId);
+}
+
+/**
+ * Lyrics edited anywhere reach every scene: each scene's lyric (the words sung under it) is
+ * re-read from the project's lyrics on the mix timeline. Never throws.
+ */
+export async function refreshSceneLyrics(projectId: string): Promise<number> {
+  try {
+    const context = await songContext(projectId, { analyse: false });
+    if (!context.lines.length) return 0;
+    const scenes = await sql<{ id: string; durationSec: number; lyric: string | null; approvedAt: Date | null; position: number }[]>`
+      SELECT id, duration_sec, lyric, approved_at, position FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
+    const inVideo = scenes.some((scene) => scene.approvedAt) ? scenes.filter((scene) => scene.approvedAt) : scenes;
+    const starts = sceneStarts(inVideo.map((scene) => ({ ...scene, durationSec: Number(scene.durationSec) })) as never);
+    let changed = 0;
+    for (const [index, scene] of inVideo.entries()) {
+      const words = linesIn(context, starts[index] ?? 0, (starts[index] ?? 0) + Number(scene.durationSec))
+        .map((line) => line.text.trim())
+        .join(' / ')
+        .slice(0, 300);
+      if (words && words !== (scene.lyric ?? '')) {
+        await sql`UPDATE studio_scenes SET lyric = ${words}, updated_at = now() WHERE id = ${scene.id}`;
+        changed += 1;
+      }
+    }
+    return changed;
+  } catch (error) {
+    logger.warn({ err: error, projectId }, 'scene lyrics not refreshed');
+    return 0;
+  }
+}
