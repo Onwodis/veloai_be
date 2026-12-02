@@ -284,6 +284,44 @@ export interface PromptInput {
   lessons?: string[] | undefined;
   /** Production look: natural premium (default) or glossy glam. */
   look?: 'natural' | 'glossy' | undefined;
+  /**
+   * Music videos: the camera moves of the shots either side of this one, so the motion carries
+   * through each cut instead of stopping and restarting (a cut that flows with the music).
+   */
+  flow?: { before: string | null; after: string | null } | undefined;
+  /** The keyframe's first reference image is the location (an earlier frame of this same place). */
+  placeReference?: boolean | undefined;
+}
+
+/**
+ * Shots the audio-driven performance engine films well (the singer's face and upper body large and
+ * steady). Wide, tracking and kinetic moves stay with the filmed + lip-synced path.
+ */
+export const PERFORMANCE_SHOTS: ReadonlySet<Shot> = new Set(['performance', 'close-up', 'medium', 'low-angle', 'handheld', 'dutch-angle', 'slow-motion']);
+
+/**
+ * The prompt for an audio-driven performance engine (OmniHuman, Kling avatar): the image is the
+ * singer, the audio is their isolated vocal; the prompt directs the delivery, the body and the camera.
+ */
+export function performancePrompt(input: PromptInput): string {
+  const soft = softDelivery(input);
+  const intensity = Math.min(3, Math.max(1, input.performance?.intensity ?? 2));
+  const delivery = soft ? 'softly, almost under their breath, with small natural mouth movements' : intensity >= 3 ? 'with full power and conviction, belting the strong notes' : 'naturally and with feeling';
+  const emotion = input.performance?.emotion ? PERFORMANCE_EMOTIONS[input.performance.emotion] : '';
+  const drawn = animated(input.visual);
+  return clampText(
+    [
+      `The person in the image sings this song to the camera ${delivery}${input.lyric ? `: "${clampText(input.lyric, 160)}"` : ''}.`,
+      emotion ? `Expression: ${emotion}.` : '',
+      'A real singer: a breath before each phrase, jaw and lips shaped by every vowel and consonant, brows, eyes and cheeks moving on the stressed words, natural head movement and a small sway of the shoulders with the rhythm, hands gesturing as singers do.',
+      input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
+      'The same person, face, hair, outfit, place and light as in the image throughout; the camera holds steady with a slow, subtle push-in; nobody else sings or talks.',
+      drawn ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.` : 'Photorealistic: real skin texture and pores, no beautifying, no morphing, natural hands.',
+    ]
+      .filter(Boolean)
+      .join(' '),
+    900,
+  );
 }
 
 /**
@@ -453,6 +491,13 @@ export function keyframePrompt(input: PromptInput): string {
   const look = drawn ? VISUAL_STYLES[input.visual!].look : '';
   return fitParts([
     { text: drawn ? `Create a single frame of an animated film, the first frame of this shot, in this look: ${look}` : 'Create a single photorealistic film still: the first frame of this shot.', keep: 0 },
+    {
+      // Same place, same place: the set is rebuilt from an earlier frame of it, the people come from the photos.
+      text: input.placeReference
+        ? 'Reference image 1 is the location: a frame from an earlier scene of this video at this same place. Rebuild exactly that place (architecture, set dressing, props, colours, the direction and colour of the light) from a new camera position as the shot asks; take no person from it. The people come from the reference images after it.'
+        : '',
+      keep: 0,
+    },
     {
       text: input.featuresSubject
         ? drawn
@@ -628,6 +673,17 @@ function fitParts(parts: { text: string; keep: number; scene?: boolean }[], budg
   return clampText(live.map((part) => part.text).join(' '), budget);
 }
 
+/** How this shot's motion connects to the cuts either side of it. */
+function flowLine(flow: PromptInput['flow']): string {
+  if (!flow || (!flow.before && !flow.after)) return '';
+  return [
+    flow.before ? `The cut into this shot flows: the shot before ends on ${flow.before}; this one starts already moving in the same direction and at the same speed, so the cut reads as one continuous move.` : '',
+    flow.after ? `It ends still moving toward ${flow.after}, which the next shot continues.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 /** Prompt for the video model (animating the keyframe, or text-only for scenes without the creator). */
 export function motionPrompt(input: PromptInput): string {
   // keep: 0 = essential; higher numbers survive longer when trimming.
@@ -691,6 +747,9 @@ export function motionPrompt(input: PromptInput): string {
       keep: animated(input.visual) ? 0 : 7,
     },
     { text: rhythmLine(input.rhythm, input.scene), keep: grooveKind(input.scene) ? 9 : 6 },
+    // The cut flows: the motion carries over from the shot before and into the shot after (not on
+    // lip-synced shots: their camera stays face-safe).
+    { text: !input.lipSync ? flowLine(input.flow) : '', keep: 6 },
     { text: placeLine(input.place), keep: 6 },
     { text: input.musicVideo ? SHORT_FILM : '', keep: 4 },
     { text: LIFE, keep: 3 },
