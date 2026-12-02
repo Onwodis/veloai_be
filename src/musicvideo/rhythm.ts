@@ -25,12 +25,12 @@ const HOP = 512;
 const FPS = 20;
 /** Hz ranges of the three bands. */
 const BANDS: [number, number][] = [
-  [30, 150],
-  [150, 2500],
+  [30, 120],
+  [120, 2500],
   [4000, 10000],
 ];
-/** Fewest frames between two hits of a band (≈ 116, 93, 70 ms). */
-const GAP = [5, 4, 3];
+/** Fewest frames between two hits of a band (≈ 139, 93, 70 ms). */
+const GAP = [6, 4, 3];
 
 export interface Rhythm {
   version: number;
@@ -87,7 +87,12 @@ export function rhythmOf(data: Float32Array): Rhythm {
       let rise = 0;
       for (let bin = from; bin <= to; bin += 1) {
         sum += current[bin]!;
-        if (frame > 0) rise += Math.max(0, current[bin]! - previous[bin]!);
+        if (frame > 0) {
+          // SuperFlux: compare with the loudest neighbouring bin of the previous frame, so a note that
+          // only glides (an 808 slide, vibrato) is not a new hit.
+          const before = Math.max(previous[bin - 2] ?? 0, previous[bin - 1] ?? 0, previous[bin]!, previous[bin + 1] ?? 0, previous[bin + 2] ?? 0);
+          rise += Math.max(0, current[bin]! - before);
+        }
       }
       energy[band]![frame] = sum / (to - from + 1);
       flux[band]![frame] = rise / (to - from + 1);
@@ -113,7 +118,13 @@ export function rhythmOf(data: Float32Array): Rhythm {
   });
 
   // Hits: local maxima of the flux above an adaptive threshold (the local average + a margin).
-  const hits: [number, number, number][] = [];
+  interface Candidate {
+    time: number;
+    band: number;
+    /** The raw flux (compared within a band; never clipped). */
+    value: number;
+  }
+  let found: Candidate[] = [];
   const reach = 10;
   for (const [band, values] of flux.entries()) {
     let mean = 0;
@@ -122,7 +133,6 @@ export function rhythmOf(data: Float32Array): Rhythm {
     let spread = 0;
     for (const value of values) spread += (value - mean) ** 2;
     spread = Math.sqrt(spread / Math.max(1, values.length));
-    const loud = percentile(values, 0.97);
     let last = -Infinity;
     for (let frame = 2; frame < values.length - 2; frame += 1) {
       const value = values[frame]!;
@@ -137,11 +147,30 @@ export function rhythmOf(data: Float32Array): Rhythm {
       if (value < local * 1.45 + spread * 0.35) continue;
       if (frame - last < GAP[band]!) continue;
       last = frame;
-      hits.push([+((frame * HOP) / RATE).toFixed(3), band, Math.min(99, Math.round((value / loud) * 80))]);
+      // The time of the window's centre (where the onset sits when the flux peaks).
+      found.push({ time: +((frame * HOP + SIZE / 2) / RATE).toFixed(3), band, value });
     }
   }
-  hits.sort((a, b) => a[0] - b[0]);
+  // A kick's click and a hat's sizzle reach the mids too. A mid hit right on a kick (or a hat) is that
+  // leak unless it is clearly louder than this song's usual leak: so a clap on a four-on-the-floor kick
+  // (house, amapiano) stays a snare, while the click of every kick does not become one.
+  const kicks = found.filter((hit) => hit.band === 0);
+  const hats = found.filter((hit) => hit.band === 2);
+  const near = (list: Candidate[], time: number): boolean => list.some((other) => Math.abs(other.time - time) < 0.04);
+  // The usual leak: low in the spread (when half the kicks carry a clap, the median would be a clap).
+  const usual = (values: number[]): number => (values.length ? values.slice().sort((a, b) => a - b)[Math.floor(values.length * 0.35)]! : 0);
+  const mids = found.filter((hit) => hit.band === 1);
+  const onKicks = mids.filter((hit) => near(kicks, hit.time)).map((hit) => hit.value);
+  const onHats = mids.filter((hit) => near(hats, hit.time)).map((hit) => hit.value);
+  // With few coinciding hits there is no "usual leak" to compare with: keep them.
+  const kickLeak = onKicks.length >= 4 ? usual(onKicks) * 1.35 : 0;
+  const hatLeak = onHats.length >= 4 ? usual(onHats) * 1.35 : 0;
+  found = found.filter((hit) => hit.band !== 1 || !((near(kicks, hit.time) && hit.value < kickLeak) || (near(hats, hit.time) && hit.value < hatLeak)));
+
+  // Strength 0-99 against each band's loudest hits (not clipped flat: a big hit stays bigger).
+  const tops = [0, 1, 2].map((band) => percentile(found.filter((hit) => hit.band === band).map((hit) => hit.value), 0.95));
+  let hits: [number, number, number][] = found.sort((a, b) => a.time - b.time).map((hit) => [hit.time, hit.band, Math.min(99, Math.round((hit.value / (tops[hit.band] || 1)) * 90))]);
   // A cap for very dense songs: the strongest hits stay.
-  const kept = hits.length > 5000 ? hits.slice().sort((a, b) => b[2] - a[2]).slice(0, 5000).sort((a, b) => a[0] - b[0]) : hits;
-  return { version: RHYTHM_VERSION, fps: FPS, low: curves[0]!, mid: curves[1]!, high: curves[2]!, hits: kept };
+  if (hits.length > 5000) hits = hits.slice().sort((a, b) => b[2] - a[2]).slice(0, 5000).sort((a, b) => a[0] - b[0]);
+  return { version: RHYTHM_VERSION, fps: FPS, low: curves[0]!, mid: curves[1]!, high: curves[2]!, hits };
 }
