@@ -59,9 +59,29 @@ export const lyricVideoPlanSchema = z.strictObject({
   glow: z.number().min(0).max(2),
   /** Seconds a scene change takes. */
   transitionSeconds: z.number().min(0.2).max(3),
-  /** Show the next line, dimmed, when nobody sings (the lyrics are always on screen). */
+  /** Show the next card, dimmed, near the end of a long instrumental break. */
   showUpcoming: z.boolean(),
   seed: z.number().int().min(0).max(2_147_483_647),
+  /*
+   * Lyric cards: the video's own arrangement of the words, at most two lines on screen at a time,
+   * one card after another, changing on the beat (the cards are built from the project's lyrics on
+   * the device, so a lyric fixed anywhere shows here). Optional: older plans use the defaults.
+   */
+  /** Lines per card (1 or 2). */
+  linesPerCard: z.union([z.literal(1), z.literal(2)]).optional(),
+  /** What a card change locks to: the beat, the bar, or the words exactly. */
+  cardSnap: z.enum(['beat', 'bar', 'off']).optional(),
+  /** Beats a card shows before its first word. */
+  cardLead: z.number().min(0).max(4).optional(),
+  /** Beats it stays after its last word (short breaths are always bridged). */
+  cardHold: z.number().min(0).max(8).optional(),
+  /** Darkens the 3D picture (0 = none, 0.8 = very dark) so the words always read. */
+  dim: z.number().min(0).max(0.8).optional(),
+  /** Per-card timing moves, in beats (card key → in / out). */
+  cardShifts: z
+    .record(z.string().max(40), z.strictObject({ in: z.number().min(-16).max(16), out: z.number().min(-16).max(16) }))
+    .refine((value) => Object.keys(value).length <= 600, 'Too many card adjustments.')
+    .optional(),
 });
 export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
 
