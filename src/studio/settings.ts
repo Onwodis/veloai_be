@@ -49,6 +49,13 @@ export const studioSettingsSchema = z.strictObject({
     lipSyncExpressive: modelSchema,
     /** Isolates the vocal stem (acapella) of the song before lip sync, so drums never move the mouth. */
     vocalStem: modelSchema,
+    /**
+     * Audio-driven performances: a single singer's lip-synced close / medium shot is generated FROM
+     * their isolated vocal (mouth, jaw, breath, head and expression all driven by the voice) instead of
+     * filmed and then lip-synced. Image + audio in (OmniHuman 1.5, Kling AI Avatar); falls back to
+     * filmed + lip-synced if it fails. Priced like a filmed + lip-synced shot.
+     */
+    performance: modelSchema,
     /** Optional enhancement pass on each chosen take before assembly. */
     upscale: modelSchema,
     /** Trains a personal identity model (LoRA) from the user's likeness photos + video frames. */
@@ -125,6 +132,8 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
     lipSyncExpressive: { endpoint: 'fal-ai/sync-lipsync/react-1', durations: [], extra: { model_mode: 'face' }, enabled: true },
     // WAV, not MP3: MP3 encoder padding shifts the vocals by ~25 ms, which reads as late lips.
     vocalStem: { endpoint: 'fal-ai/demucs', durations: [], extra: { model: 'htdemucs_ft', stems: ['vocals'], output_format: 'wav' }, enabled: true },
+    // OmniHuman 1.5: image_url + audio_url (+ prompt); 1080p takes audio under 30 s, 720p under 60 s.
+    performance: { endpoint: 'fal-ai/bytedance/omnihuman/v1.5', durations: [], extra: {}, enabled: true },
     upscale: { endpoint: 'fal-ai/topaz/upscale/video', durations: [], extra: { upscale_factor: 2 }, enabled: true },
     likenessTraining: { endpoint: 'fal-ai/flux-lora-fast-training', durations: [], extra: { steps: 1000, create_masks: true, is_style: false }, enabled: true },
     likenessImage: { endpoint: 'fal-ai/flux-lora', durations: [], extra: { num_inference_steps: 32, guidance_scale: 3.5, num_images: 1, output_format: 'png', enable_safety_checker: true }, enabled: true },

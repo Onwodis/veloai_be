@@ -139,7 +139,11 @@ export async function parse<S extends z.ZodType>(
   if (response.stop_reason === 'refusal') {
     throw new AppError(422, 'BAD_REQUEST', 'The AI couldn’t do this one as written, even as a tasteful version. Describe the look in styling terms (body type, wardrobe, attitude) rather than anything explicit, and try again.');
   }
-  if (!response.parsed_output) throw new Error(`Claude returned nothing usable (stop_reason: ${response.stop_reason})`);
+  if (!response.parsed_output) {
+    // Usually a cut-off answer (stop_reason max_tokens): say so plainly instead of a bare 500.
+    logger.error({ source, model: response.model, stopReason: response.stop_reason, usage: response.usage }, 'Claude returned no parsed output');
+    throw new AppError(502, 'INTERNAL_ERROR', `${env.BOT_NAME}'s answer came back incomplete (${response.stop_reason ?? 'no output'}). Try again in a moment; nothing was charged for it.`);
+  }
   return { data: response.parsed_output as z.output<S>, engine: `${response.model} · Anthropic` };
 }
 

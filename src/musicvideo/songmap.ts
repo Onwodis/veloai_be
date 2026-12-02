@@ -43,10 +43,16 @@ export const directionSchema = z.strictObject({
    */
   // No .default(): it would leak through .partial() and reset a glossy project whenever another field is saved.
   look: z.enum(['natural', 'glossy']),
+  /**
+   * How lip-synced performance shots are made: sung = generated from the singer's own vocal (an
+   * audio-driven performance engine: the most exact lip sync, the camera holds steady); filmed = the
+   * video model films the shot (more camera movement), then the mouth is synced to the vocal.
+   */
+  performance: z.enum(['sung', 'filmed']),
 });
 export type Direction = z.infer<typeof directionSchema>;
 
-export const DEFAULT_DIRECTION: Direction = { performanceShare: 0.5, pace: 'medium', lyricApproach: 'metaphorical', chorusHome: true, castBackground: 'auto', castNote: '', shootLocation: '', look: 'natural' };
+export const DEFAULT_DIRECTION: Direction = { performanceShare: 0.5, pace: 'medium', lyricApproach: 'metaphorical', chorusHome: true, castBackground: 'auto', castNote: '', shootLocation: '', look: 'natural', performance: 'sung' };
 
 export const CAST_LABEL: Record<Direction['castBackground'], string> = {
   auto: '',

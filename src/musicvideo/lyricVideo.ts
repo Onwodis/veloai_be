@@ -230,6 +230,17 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
   };
 }
 
+/** The reading, with anything unexpected turned into a message the artist can act on (the hold is released). */
+async function readSafely(map: Parameters<typeof readSong>[0]): ReturnType<typeof readSong> {
+  try {
+    return await readSong(map);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    logger.error({ err: error }, 'song reading failed');
+    throw new AppError(502, 'INTERNAL_ERROR', `Reading the song failed (${(error instanceof Error ? error.message : String(error)).slice(0, 160)}). Nothing was charged; try again.`);
+  }
+}
+
 /**
  * The director reads the song for the lyric video (emotions, key moments, words to emphasise).
  * Charged like a director reply; the result is kept until the artist asks again.
@@ -245,7 +256,7 @@ export async function readLyricVideoSong(auth: AuthContext, workspaceId: string,
   const span = { start: context.songStart, end: context.songSeconds ?? analysis.duration };
   const { costs } = await getStudioSettings();
   const result = await charged(auth, workspaceId, projectId, 'MV_LYRIC_READING', costs.mvChat, `Music video · ${project.title.slice(0, 50)}: song reading (lyric video)`, () =>
-    readSong({
+    readSafely({
       title: project.title,
       artist: mv.artistName,
       genre: mv.genre,
