@@ -24,7 +24,7 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import { deletePrefix, downloadToFile, headObject, keys, readUrl, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
-import { ASPECTS, KINETIC_SHOTS, grooveKind, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
+import { ASPECTS, KINETIC_SHOTS, PERFORMANCE_SHOTS, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, performancePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
 import { beatAlign } from './beatAlign.js';
 import * as fal from './fal.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
@@ -162,10 +162,27 @@ const MAX_EXTENSIONS = 3;
  * that model's longest clip, the shot is extended: each continuation starts from the previous
  * clip's last frame (image-to-video) until the scene is covered. Used for the price and the shoot.
  */
+/**
+ * The model a shot's continuations use. An identity-locked shot stays identity-locked: its
+ * continuations go to the same reference model (start frame + each character's photos), so the
+ * face can't drift after the first clip. Other shots continue with image-to-video.
+ */
+export function extensionModel(settings: StudioSettings, first: StudioModel): StudioModel {
+  return first === settings.models.referenceVideo && first.enabled ? first : settings.models.imageToVideo;
+}
+
+/** Request for an audio-driven performance engine: the singer's image + their vocal in, the singing video out. */
+function performanceRequest(model: StudioModel, input: { imageUrl: string; audioUrl: string; prompt: string; seconds: number }): Record<string, unknown> {
+  const base = { image_url: input.imageUrl, audio_url: input.audioUrl, prompt: input.prompt };
+  // OmniHuman 1.5: 1080p takes audio under 30 s, 720p under 60 s. The console's `extra` wins.
+  if (/omnihuman/.test(model.endpoint)) return { ...base, resolution: input.seconds < 29.5 ? '1080p' : '720p', ...model.extra };
+  return { ...base, ...model.extra };
+}
+
 export function shotPlan(settings: StudioSettings, first: StudioModel, sceneSeconds: number): { param: string | null; seconds: number }[] {
   const plan = [pickDuration(first, sceneSeconds)];
   let covered = plan[0]!.seconds;
-  const extend = settings.models.imageToVideo;
+  const extend = extensionModel(settings, first);
   while (extend.enabled && sceneSeconds - covered > 1 && plan.length <= MAX_EXTENSIONS) {
     const next = pickDuration(extend, sceneSeconds - covered);
     plan.push(next);
@@ -193,7 +210,7 @@ const factorOf = (model: StudioModel): number => (model as PricedModel).priceFac
 function videoTokens(settings: StudioSettings, spec: CostSpec, hasFrame: boolean, only?: (index: number) => boolean): number {
   const first = animationModel(settings, spec, hasFrame);
   const weighted = shotPlan(settings, first, spec.durationSec).reduce(
-    (sum, clip, index) => sum + (only && !only(index) ? 0 : clip.seconds * (index === 0 ? factorOf(first) : factorOf(settings.models.imageToVideo))),
+    (sum, clip, index) => sum + (only && !only(index) ? 0 : clip.seconds * (index === 0 ? factorOf(first) : factorOf(extensionModel(settings, first)))),
     0,
   );
   return Math.ceil(weighted * settings.costs.videoPerSecond);
@@ -216,6 +233,8 @@ export function paidStagesCost(settings: StudioSettings, spec: TakeRow['spec'], 
   // Only the clips fal.ai already rendered (first clip = ANIMATING, extensions = EXTEND_n), each at its model's price.
   total += videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey), (index) => Boolean(index === 0 ? outputs['ANIMATING'] : outputs[`EXTEND_${index}`]));
   if (outputs['LIPSYNC']) total += Math.ceil(spec.durationSec) * costs.lipSyncPerSecond;
+  // A performance sung from the vocal is priced like a filmed + lip-synced shot.
+  if (outputs['PERFORMANCE']) total += Math.ceil(spec.durationSec) * (costs.videoPerSecond + costs.lipSyncPerSecond);
   return Math.min(total, takeCost(settings, spec));
 }
 
@@ -318,6 +337,7 @@ export async function runTake(takeId: string): Promise<void> {
     performance: spec.performance,
     lessons: spec.lessons,
     look: spec.look,
+    flow: spec.flow,
   };
 
   try {
@@ -345,9 +365,14 @@ export async function runTake(takeId: string): Promise<void> {
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;
         } else if (useIdentity) {
-          const references = [...(spec.sceneKey ? [spec.sceneKey] : []), ...spec.identityKeys].slice(0, 5);
+          // Same place, same look: an earlier picked shot of this location leads the references (the
+          // set is rebuilt from it); the people follow. Five images at most, the continuity anchor kept.
+          const place = !spec.sceneKey && spec.placeKey ? [spec.placeKey] : [];
+          const identity = spec.identityKeys.length + place.length > 5 ? [...spec.identityKeys.slice(0, 4 - place.length), spec.identityKeys.at(-1)!] : spec.identityKeys;
+          const references = [...(spec.sceneKey ? [spec.sceneKey] : []), ...place, ...identity].slice(0, 5);
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt(promptInput), image_urls: urls });
+          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, placeReference: place.length > 0 }), image_urls: urls });
+          if (place.length) engines.push('place: rebuilt from an earlier shot of this location');
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;
         } else {
@@ -410,11 +435,48 @@ export async function runTake(takeId: string): Promise<void> {
     /** The shot was extended past the model's longest clip (continuations from the last frame). */
     let extended = false;
 
+    let duration: { param: string | null; seconds: number } = { param: null, seconds: spec.durationSec };
+    let videoUrl = '';
+
+    /* PERFORMANCE: a solo singer's face-safe shot, sung FROM their vocal ------------------
+     * The audio-driven engine animates the keyframe to the isolated vocal itself: mouth, jaw,
+     * breath, head and expression all come from the voice (the most exact lip sync there is).
+     * Anything that goes wrong falls back to filming the shot and lip-syncing it. */
+    let performed: string | null = null;
+    const solo = (spec.identityElements?.length ?? 0) <= 1;
+    if (!spec.edit && syncing && frameKey && spec.music && spec.performanceEngine !== 'filmed' && models.performance.enabled && solo && PERFORMANCE_SHOTS.has(promptInput.shot) && spec.durationSec + 1 < 59) {
+      await enter('ANIMATING');
+      // A second past the scene: footage for the blend into the next shot (the cut itself stays put).
+      const seconds = Math.ceil((spec.durationSec + 1) * 10) / 10;
+      try {
+        const { key: audioKey, song } = await vocalFor(seconds, softDelivery(promptInput));
+        const result = await run(
+          'PERFORMANCE',
+          models.performance.endpoint,
+          performanceRequest(models.performance, { imageUrl: await readUrl(frameKey), audioUrl: await readUrl(audioKey), prompt: performancePrompt(promptInput), seconds }),
+        );
+        const raw = join(workDir, 'performance.mp4');
+        await downloadUrl(fal.outputUrl(result, 'video'), raw);
+        const file = join(workDir, 'take.mp4');
+        // The sung picture over the same slice of the full mix (not the acapella it was driven by).
+        await muxMaster({ video: raw, song, start: spec.music.start, seconds: (await probe(raw)).durationSec || seconds, out: file });
+        performed = file;
+        animatedWith = models.performance;
+        // Priced on the scene (the extra second is a handle for the blend, not extra film).
+        duration = { param: null, seconds: spec.durationSec };
+        engines.push(`performance: sung from the vocal (${models.performance.endpoint}): mouth, breath, head and expression driven by the voice`);
+      } catch (error) {
+        if (error instanceof Canceled) throw error;
+        logger.warn({ err: error, takeId }, 'performance engine failed; filming the shot and lip-syncing it instead');
+        engines.push(`performance engine unavailable (${(error instanceof Error ? error.message : String(error)).slice(0, 120)}): filmed and lip-synced instead`);
+      }
+    }
+
     /* ANIMATING (or EDIT for post-processing) --------------------------- */
-    await enter('ANIMATING');
-    let duration: { param: string | null; seconds: number };
-    let videoUrl: string;
-    if (spec.edit) {
+    if (!performed) await enter('ANIMATING');
+    if (performed) {
+      // Sung already: nothing to film.
+    } else if (spec.edit) {
       // Post-processing: the edit model reworks the finished take, keeping its motion.
       if (!models.videoEdit.enabled) throw new Error('Video post-processing is switched off in the console.');
       duration = { param: null, seconds: spec.edit.seconds };
@@ -479,26 +541,36 @@ export async function runTake(takeId: string): Promise<void> {
         const segments = [join(workDir, 'segment-0.mp4')];
         await downloadUrl(videoUrl, segments[0]!);
         let covered = (await probe(segments[0]!)).durationSec || duration.seconds;
-        const extendModel = models.imageToVideo;
+        // Identity-locked shots continue identity-locked (the same reference model, each character's photos).
+        const extendModel = extensionModel(settings, model);
+        const locked = extendModel === models.referenceVideo && Boolean(spec.identityElements?.length);
+        if (locked) engines.push('continuations identity-locked (the same reference photos in every part)');
         const continuation =
           ' This shot continues from the given frame with no cut: the same people in the same clothes, the same place and light, the camera keeps moving the same way; the action carries on naturally.';
+        const negative = negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look });
         for (let index = 1; index < plan.length && spec.durationSec - covered > 1; index += 1) {
           const lastFrame = join(workDir, `last-${index}.png`);
           await ffmpeg(['-y', '-sseof', '-0.08', '-i', segments[index - 1]!, '-frames:v', '1', '-q:v', '2', lastFrame]);
           const frameKey = `${keys.studio(take.workspaceId, take.projectId)}/takes/${takeId}/extend-${index}.png`;
           await uploadFile(frameKey, lastFrame, 'image/png');
           const clip = plan[index]!;
-          const result = await run(
-            `EXTEND_${index}`,
-            extendModel.endpoint,
-            animationRequest(extendModel, {
-              prompt: `${motionPrompt(promptInput)}${continuation}`,
-              negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look }),
-              duration: clip.param,
-              imageUrl: await readUrl(frameKey),
-              aspect: size.model,
-            }),
-          );
+          const elements = spec.identityElements ?? [];
+          const request = !locked
+            ? animationRequest(extendModel, { prompt: `${motionPrompt(promptInput)}${continuation}`, negative, duration: clip.param, imageUrl: await readUrl(frameKey), aspect: size.model })
+            : videoFamily(extendModel.endpoint) === 'seedance2'
+              ? seedanceReferenceRequest(extendModel, {
+                  frameUrl: await readUrl(frameKey),
+                  people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(person.keys.slice(0, 3).map((key) => referenceUrl(key))) }))),
+                  prompt: (references) => `${motionPrompt({ ...promptInput, references })}${continuation}`,
+                  negative,
+                  duration: clip.param,
+                  aspect: ASPECTS[spec.aspect].model,
+                  vocalUrl: null,
+                  grooveUrl: null,
+                  singer: elements[0]?.name ?? null,
+                })
+              : await referenceRequest(extendModel, { frameKey, elements, prompt: { ...promptInput, scene: `${promptInput.scene}${continuation}` }, duration: clip.param, aspect: spec.aspect });
+          const result = await run(`EXTEND_${index}`, extendModel.endpoint, request);
           const segment = join(workDir, `segment-${index}.mp4`);
           await downloadUrl(fal.outputUrl(result, 'video'), segment);
           segments.push(segment);
