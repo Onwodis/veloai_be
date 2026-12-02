@@ -271,8 +271,10 @@ export async function saveLyricVideoPlan(auth: AuthContext, workspaceId: string,
   const scenes = [...plan.scenes].sort((a, b) => a.start - b.start).filter((scene) => scene.end > scene.start + 0.2);
   if (!scenes.length) throw AppError.badRequest('A lyric video needs at least one scene.');
   const state = await stored(projectId);
-  await saveStored(projectId, { ...state, status: state.output ? 'RENDERED' : 'DRAFT', plan: { ...plan, scenes }, skippedAt: null });
-  return lyricVideoView(auth, workspaceId, projectId);
+  const status = state.output ? 'RENDERED' : 'DRAFT';
+  await saveStored(projectId, { ...state, status, plan: { ...plan, scenes }, skippedAt: null });
+  // Saved as the artist edits (every second or so): just the new status, not the whole view.
+  return { status };
 }
 
 /** Skip the stage (or bring it back). */

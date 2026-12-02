@@ -943,7 +943,7 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: scen
 /*
  * Lyrics video (optional stage; musicvideo/lyricVideo.ts):
  *   GET    /:projectId/lyric-video            plan, status, output, song, lyrics on the mix timeline, music analysis
- *   PUT    /:projectId/lyric-video            { plan } scenes, backgrounds, styles, transitions, look
+ *   PUT    /:projectId/lyric-video            { plan } scenes, backgrounds, styles, transitions, look, cards → { status }
  *   POST   /:projectId/lyric-video/skip       { skip } skip the stage (or bring it back)
  *   POST   /:projectId/lyric-video/finalize   { assetId, start, durationSec } lay the song under the browser render
  *   POST   /:projectId/lyric-video/read       the director reads the song: emotions, key moments, words to emphasise (charged like a reply)
