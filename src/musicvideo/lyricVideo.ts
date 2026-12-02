@@ -25,7 +25,10 @@ import { json, sql } from '../studio/sql.js';
 import type { AssetRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
-import { access, load, touch } from './service.js';
+import { getStudioSettings } from '../studio/settings.js';
+import { analyseRhythm, RHYTHM_VERSION, type Rhythm } from './rhythm.js';
+import { access, charged, load, touch } from './service.js';
+import { readSong, type SongReading } from './songReading.js';
 import { linesIn, songContext } from './songmap.js';
 
 const id = z.string().trim().min(1).max(40);
@@ -100,6 +103,10 @@ interface Stored {
   output: Output | null;
   skippedAt?: string | null;
   updatedAt?: string;
+  /** Drum hits + frequency bands of the mix it was measured on (rhythm.ts). */
+  rhythm?: { assetId: string; data: Rhythm } | null;
+  /** The director's reading of the song (songReading.ts). */
+  reading?: SongReading | null;
 }
 
 const empty: Stored = { status: 'NONE', plan: null, output: null };
@@ -109,8 +116,34 @@ async function stored(projectId: string): Promise<Stored> {
   const [row] = await sql<{ lyricVideo: unknown }[]>`SELECT lyric_video FROM mv_projects WHERE project_id = ${projectId}`;
   return parseStored(row?.lyricVideo);
 }
+/** Writes the stage's own fields (merged: the rhythm and the reading are written separately). */
 async function saveStored(projectId: string, value: Stored): Promise<void> {
-  await sql`UPDATE mv_projects SET lyric_video = ${json({ ...value, updatedAt: new Date().toISOString() })}, updated_at = now() WHERE project_id = ${projectId}`;
+  const { rhythm: _rhythm, reading: _reading, ...own } = value;
+  await sql`UPDATE mv_projects SET lyric_video = COALESCE(lyric_video, '{}'::jsonb) || ${json({ ...own, updatedAt: new Date().toISOString() })}, updated_at = now() WHERE project_id = ${projectId}`;
+}
+async function saveField(projectId: string, field: 'rhythm' | 'reading', value: unknown): Promise<void> {
+  await sql`UPDATE mv_projects SET lyric_video = COALESCE(lyric_video, '{}'::jsonb) || ${json({ [field]: value })} WHERE project_id = ${projectId}`;
+}
+
+/** A fingerprint of the lyrics a reading was made from. */
+const lyricsKeyOf = (lines: { start: number; text: string }[]): string => {
+  let hash = 0;
+  for (const line of lines) for (const char of `${line.start.toFixed(1)}|${line.text}\n`) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) | 0;
+  return `${lines.length}:${(hash >>> 0).toString(36)}`;
+};
+
+/** The mix's rhythm detail: cached per mix, measured the first time it is needed (never throws). */
+async function rhythmFor(projectId: string, state: Stored, mix: AssetRow | undefined): Promise<Rhythm | null> {
+  if (!mix) return null;
+  if (state.rhythm?.assetId === mix.id && state.rhythm.data.version === RHYTHM_VERSION) return state.rhythm.data;
+  try {
+    const data = await analyseRhythm(mix.key);
+    await saveField(projectId, 'rhythm', { assetId: mix.id, data });
+    return data;
+  } catch (error) {
+    logger.warn({ err: error, projectId }, 'rhythm not measured');
+    return null;
+  }
 }
 
 /** The stage's status for the director's view (the rail chip). */
@@ -122,10 +155,21 @@ export function lyricVideoStatus(value: unknown): { status: Stored['status']; re
 /** Everything the lyric video editor and player need. */
 export async function lyricVideoView(auth: AuthContext, workspaceId: string, projectId: string) {
   await access(auth, workspaceId, false);
-  const { project } = await load(workspaceId, projectId);
+  const { project, mv } = await load(workspaceId, projectId);
   const [context, state] = await Promise.all([songContext(projectId), stored(projectId)]);
   const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
   const analysis = context.analysis;
+  const rhythm = await rhythmFor(projectId, state, mix);
+  const { costs } = await getStudioSettings();
+  // Each line's heard words (the speech model's own timings), moved onto the mix with their line.
+  const heard = mv.lyrics?.words ?? null;
+  const original = mv.lyrics?.lines ?? [];
+  const wordsOf = (line: { start: number; source?: number }): [number, number][] | null => {
+    const from = line.source === undefined ? undefined : original[line.source];
+    if (!heard?.length || !from) return null;
+    const inside = heard.filter((word) => word.s >= from.start - 0.25 && word.s < from.end + 0.05);
+    return inside.length ? inside.map((word) => [+(line.start + word.s - from.start).toFixed(3), +(line.start + word.e - from.start).toFixed(3)]) : null;
+  };
   // The amplitude envelope, 2000 points (each the loudest sample of its slice): kicks and swells for the visuals.
   const envelope = analysis?.peaks?.length
     ? (() => {
@@ -159,8 +203,16 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     aspect: project.aspect,
     title: project.title,
     song: mix ? { url: await readUrl(mix.key), durationSec: context.songSeconds ?? mix.meta.durationSec ?? null, start: context.songStart } : null,
-    /** On the mix timeline; `source` = the line's index in the project's lyrics (edits go there). */
-    lines: context.lines.map((line) => ({ start: +line.start.toFixed(3), end: +line.end.toFixed(3), text: line.text, source: (line as { source?: number }).source ?? null })),
+    /** On the mix timeline; `source` = the line's index in the project's lyrics (edits go there); `words` = heard word timings. */
+    lines: context.lines.map((line) => {
+      const source = (line as { source?: number }).source;
+      return { start: +line.start.toFixed(3), end: +line.end.toFixed(3), text: line.text, source: source ?? null, words: wordsOf({ start: line.start, ...(source === undefined ? {} : { source }) }) };
+    }),
+    /** Drum hits and bass / mid / high curves of the mix (null while it can't be measured). */
+    rhythm: rhythm ? { fps: rhythm.fps, low: rhythm.low, mid: rhythm.mid, high: rhythm.high, hits: rhythm.hits } : null,
+    /** The director's reading (emotions, key moments); stale once the lyrics changed. */
+    reading: state.reading ? { ...state.reading, stale: state.reading.lyricsKey !== lyricsKeyOf(context.lines) } : null,
+    readingCost: costs.mvChat,
     analysis: analysis
       ? {
           bpm: analysis.bpm,
@@ -174,6 +226,41 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
         }
       : null,
   };
+}
+
+/**
+ * The director reads the song for the lyric video (emotions, key moments, words to emphasise).
+ * Charged like a director reply; the result is kept until the artist asks again.
+ */
+export async function readLyricVideoSong(auth: AuthContext, workspaceId: string, projectId: string) {
+  await access(auth, workspaceId, true);
+  const { project, mv } = await load(workspaceId, projectId);
+  const [context, state] = await Promise.all([songContext(projectId), stored(projectId)]);
+  const analysis = context.analysis;
+  const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
+  if (!mix || !analysis) throw AppError.badRequest('The song isn’t ready yet: upload it (and let it be analysed) on the Song stage first.');
+  const rhythm = await rhythmFor(projectId, state, mix);
+  const span = { start: context.songStart, end: context.songSeconds ?? analysis.duration };
+  const { costs } = await getStudioSettings();
+  const result = await charged(auth, workspaceId, projectId, 'MV_LYRIC_READING', costs.mvChat, `Music video · ${project.title.slice(0, 50)}: song reading (lyric video)`, () =>
+    readSong({
+      title: project.title,
+      artist: mv.artistName,
+      genre: mv.genre,
+      bpm: analysis.bpm,
+      key: analysis.key?.label ?? null,
+      span,
+      sections: analysis.sections,
+      energy: analysis.energy,
+      downbeats: analysis.downbeats,
+      hits: rhythm?.hits ?? [],
+      lines: context.lines.map((line) => ({ start: line.start, end: line.end, text: line.text })),
+    }),
+  );
+  const reading: SongReading = { ...result, at: new Date().toISOString(), lyricsKey: lyricsKeyOf(context.lines) };
+  await saveField(projectId, 'reading', reading);
+  logger.info({ projectId, arc: reading.arc.length, cues: reading.cues.length }, 'song read for the lyric video');
+  return lyricVideoView(auth, workspaceId, projectId);
 }
 
 export async function saveLyricVideoPlan(auth: AuthContext, workspaceId: string, projectId: string, plan: LyricVideoPlan) {

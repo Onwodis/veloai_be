@@ -245,7 +245,8 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
       mixRenderedAt: iso(mv.mixRenderedAt),
       mixDurationSec: original?.meta.durationSec ? +mixDuration(original.meta.durationSec, mv.audioEdits).toFixed(2) : null,
       loudnessLufs: mv.loudnessLufs,
-      lyrics: mv.lyrics,
+      // The heard words stay on the server (timing anchors for the lyric video; large).
+      lyrics: mv.lyrics ? { ...mv.lyrics, words: undefined } : null,
       lyricVideo: lyricVideoStatus(mv.lyricVideo),
       // A RUNNING job that stopped updating was lost to a restart: report it as failed.
       lyricsJob:
@@ -749,7 +750,7 @@ export async function smartCorrectLyrics(auth: AuthContext, workspaceId: string,
     lines[change.index]!.text = change.text.trim();
     fixed += 1;
   }
-  const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics.language, languages: mv.lyrics.languages ?? null, voice: mv.lyrics.voice ?? null, engine: `${mv.lyrics.engine} + artist + AI corrections` };
+  const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics.language, languages: mv.lyrics.languages ?? null, voice: mv.lyrics.voice ?? null, engine: `${mv.lyrics.engine} + artist + AI corrections`, words: mv.lyrics.words ?? null };
   await sql`UPDATE mv_projects SET lyrics = ${json(lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
   return { project: await view(auth, workspaceId, projectId), fixed };
 }
@@ -787,6 +788,7 @@ export async function smartSaveLyrics(auth: AuthContext, workspaceId: string, pr
     languages: mv.lyrics?.languages ?? null,
     voice: mv.lyrics?.voice ?? null,
     engine: mv.lyrics ? `${mv.lyrics.engine.replace(/ \+ artist.*$/, '')} + artist${fixed ? ' + AI corrections' : ''}` : 'artist',
+    words: mv.lyrics?.words ?? null,
   };
   await sql`UPDATE mv_projects SET lyrics = ${json(lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
   return { project: await view(auth, workspaceId, projectId), fixed, changed };
@@ -837,7 +839,7 @@ export async function proofread(auth: AuthContext, workspaceId: string, projectI
 export async function updateLyrics(auth: AuthContext, workspaceId: string, projectId: string, lines: { start: number; end: number; text: string }[]) {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
-  const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics?.language ?? null, languages: mv.lyrics?.languages ?? null, voice: mv.lyrics?.voice ?? null, engine: mv.lyrics ? `${mv.lyrics.engine} + artist edits` : 'artist' };
+  const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics?.language ?? null, languages: mv.lyrics?.languages ?? null, voice: mv.lyrics?.voice ?? null, engine: mv.lyrics ? `${mv.lyrics.engine} + artist edits` : 'artist', words: mv.lyrics?.words ?? null };
   await sql`UPDATE mv_projects SET lyrics = ${json(lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
   // One source of truth: every scene's "words under it" follow the edit (the lyric video reads them live).
   await refreshSceneLyrics(projectId);

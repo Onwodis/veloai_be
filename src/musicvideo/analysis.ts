@@ -58,7 +58,7 @@ const CAMELOT_MINOR = ['5A', '12A', '7A', '2A', '9A', '4A', '11A', '6A', '1A', '
 const db = (value: number): number => (value > 0 ? +(20 * Math.log10(value)).toFixed(1) : -96);
 
 /** In-place radix-2 FFT (re, im of length 2^n). */
-function fft(re: Float64Array, im: Float64Array): void {
+export function fft(re: Float64Array, im: Float64Array): void {
   const n = re.length;
   for (let i = 1, j = 0; i < n; i += 1) {
     let bit = n >> 1;

@@ -391,6 +391,11 @@ export interface Lyrics {
   /** The singing voice as a background cue (accent + the region the song speaks to), from the words. */
   voice?: { accent: string; region: string; confidence: 'low' | 'medium' | 'high'; note: string } | null;
   engine: string;
+  /**
+   * Every word the speech model heard, timed (on the original song's timeline). Kept through lyric
+   * edits as timing anchors: the lyric video lights each word exactly when it is sung.
+   */
+  words?: { w: string; s: number; e: number }[] | null;
 }
 
 /**
@@ -450,8 +455,8 @@ export async function transcribeSong(
     const heardLines = sentences(words).map((line) => ({ start: +line.start.toFixed(2), end: +line.end.toFixed(2), text: line.text }));
     // The artist's own lyrics win: their words, timed to the song (when they really are this song).
     const aligned = knownLyrics && looksLikeFullLyrics(knownLyrics) ? alignKnownLyrics(words, knownLyrics) : null;
-    if (aligned) return { text: aligned.map((line) => line.text).join('\n'), lines: aligned, language, engine: `${engine.label} + your lyrics`, seconds: durationSec, aligned: true };
-    return { text: texts.join(' ').trim(), lines: heardLines, language, engine: engine.label, seconds: durationSec };
+    if (aligned) return { text: aligned.map((line) => line.text).join('\n'), lines: aligned, language, engine: `${engine.label} + your lyrics`, seconds: durationSec, aligned: true, words };
+    return { text: texts.join(' ').trim(), lines: heardLines, language, engine: engine.label, seconds: durationSec, words };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }

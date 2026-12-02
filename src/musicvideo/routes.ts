@@ -946,8 +946,13 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: scen
  *   PUT    /:projectId/lyric-video            { plan } scenes, backgrounds, styles, transitions, look
  *   POST   /:projectId/lyric-video/skip       { skip } skip the stage (or bring it back)
  *   POST   /:projectId/lyric-video/finalize   { assetId, start, durationSec } lay the song under the browser render
+ *   POST   /:projectId/lyric-video/read       the director reads the song: emotions, key moments, words to emphasise (charged like a reply)
  *   DELETE /:projectId/lyric-video            remove the rendered video (the plan stays)
  */
+musicVideoRouter.post('/:projectId/lyric-video/read', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return lyricVideo.readLyricVideoSong(requireAuth(req), workspaceId, projectId);
+}));
 musicVideoRouter.get('/:projectId/lyric-video', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
   return lyricVideo.lyricVideoView(requireAuth(req), workspaceId, projectId);
