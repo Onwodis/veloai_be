@@ -52,6 +52,7 @@ import * as studio from './service.js';
 import { getStudioSettings, saveStudioSettings, studioSettingsSchema } from './settings.js';
 import { activeModels, getVideoModelSettings, JOB_LABEL, priceFactorOf, resetAllModelPicks, saveVideoModelSettings, useModel, VIDEO_JOBS, VIDEO_MODELS, videoModelAdvice, videoModelSettingsSchema } from './videoModels.js';
 import { sql as studioSql } from './sql.js';
+import { lessonsOverview, saveLearningSettings, setLessonRetired } from './lessons.js';
 import { AppError } from '../utils/AppError.js';
 import { sql } from './sql.js';
 import * as sceneReference from './sceneReference.js';
@@ -265,6 +266,26 @@ adminStudioRouter.put('/video-models', validate({ body: videoModelSettingsSchema
     throw AppError.badRequest(error instanceof Error ? error.message : 'Could not save.');
   }
 });
+/*
+ * Self-improvement (studio/lessons.ts): what the reviewer learned from flagged videos.
+ *   GET  /lessons                 settings + lessons (global first, then the strongest)
+ *   PUT  /lessons/settings        { enabled } the kill switch (off = prompts carry no lessons, none are learned)
+ *   POST /lessons/:id/retire      { retired } stop (or start again) using one lesson
+ */
+adminStudioRouter.get('/lessons', async (_req: Request, res: Response) => {
+  res.json(await lessonsOverview());
+});
+const learningBody = z.strictObject({ enabled: z.boolean() });
+adminStudioRouter.put('/lessons/settings', validate({ body: learningBody }), async (req: Request, res: Response) => {
+  await saveLearningSettings(validBody(req, learningBody), requireAuth(req).userId);
+  res.json(await lessonsOverview());
+});
+const lessonParams = z.strictObject({ id: z.uuid() });
+const retireBody = z.strictObject({ retired: z.boolean() });
+adminStudioRouter.post('/lessons/:id/retire', validate({ params: lessonParams, body: retireBody }), async (req: Request, res: Response) => {
+  res.json(await setLessonRetired(validParams(res, lessonParams).id, validBody(req, retireBody).retired));
+});
+
 /* Every project back on the default models (their own choices cleared): returns how many changed. */
 adminStudioRouter.post('/video-models/reset-picks', async (_req: Request, res: Response) => {
   res.json({ reset: await resetAllModelPicks(), ...(await videoModelsView(90)) });

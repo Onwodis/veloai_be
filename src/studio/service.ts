@@ -95,19 +95,28 @@ type TakeListRow = Pick<TakeRow, 'id' | 'sceneId' | 'status' | 'keyframeKey' | '
   hasOutputs: boolean;
   /** A failed take's script (prompt, description, identity), for the content advice. */
   failedText: string | null;
+  /** The scene script the take was filmed from (music videos), to spot videos of an older script. */
+  specDescription: string | null;
+  musicVideo: boolean;
 };
 
 const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
   SELECT id, scene_id, status, keyframe_key, video_key, thumb_key, duration_sec, cost, error, engine, review, created_at, finished_at,
     spec->'edit' AS edit, spec->'card' AS card, (outputs IS NOT NULL AND outputs <> '{}'::jsonb) AS has_outputs,
     CASE WHEN status = 'FAILED' THEN concat_ws(E'
-', spec->>'prompt', spec->>'description', spec->>'identityProfile') END AS failed_text
+', spec->>'prompt', spec->>'description', spec->>'identityProfile') END AS failed_text,
+    spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video
   FROM studio_takes WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY created_at`;
 
-async function takeView(take: TakeListRow) {
+async function takeView(take: TakeListRow, scene?: { description: string }) {
   return {
     id: take.id,
     status: take.status,
+    /**
+     * Filmed from an older script of its scene (the script was rewritten or edited since): the
+     * storyboard shows it as "the wrong video for this scene" with a one-click regenerate.
+     */
+    outdated: Boolean(scene && take.musicVideo && take.status === 'READY' && !take.edit && !take.card && take.specDescription !== null && take.specDescription.trim() !== scene.description.trim()),
     /** A failed take with paid fal.ai results (or a saved first frame) can resume without paying again. */
     resumable: take.status === 'FAILED' && (take.hasOutputs || Boolean(take.keyframeKey)),
     edit: take.edit ? { kind: take.edit.kind, sourceTakeId: take.edit.sourceTakeId } : null,
@@ -227,7 +236,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         startsAt: starts[index] ?? 0,
         // Words the engines' content filters often refuse, flagged before a take is paid for.
         contentRisks: checkContent(scene.prompt, scene.description, scene.costume),
-        takes: await Promise.all(takes.filter((take) => take.sceneId === scene.id).map(takeView)),
+        takes: await Promise.all(takes.filter((take) => take.sceneId === scene.id).map((take) => takeView(take, scene))),
       })),
     ),
     output: project.outputKey

@@ -927,3 +927,14 @@ musicVideoRouter.put('/:projectId/models', validate({ params: projectParams, bod
     throw error;
   }
 }));
+
+/*
+ * "Fix this issue" (a flagged or outdated scene video): rewrite the plan against the review's
+ * findings when needed, soften the delivery, film one new take that carries the lessons learned.
+ *   POST /:projectId/scenes/:sceneId/fix   { dryRun } → { plan, estimate, project }
+ */
+const fixSchema = z.strictObject({ dryRun: z.boolean().default(false) });
+musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: sceneParams, body: fixSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return director.fixScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, fixSchema).dryRun);
+}));

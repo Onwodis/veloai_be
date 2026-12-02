@@ -28,7 +28,8 @@
     "redis": "node -e \"require('fs').mkdirSync('.redis-data',{recursive:true})\" && redis-server redis.local.conf",
     "render:check": "tsx src/scripts/render-check.ts",
     "storage:backfill": "tsx src/scripts/storage-backfill.ts",
-    "marketing:slots": "tsx src/scripts/build-marketing-slots.ts"
+    "marketing:slots": "tsx src/scripts/build-marketing-slots.ts",
+    "lessons:backfill": "tsx src/scripts/lessons-backfill.ts"
   },
   "packageManager": "pnpm@10.28.2",
   "dependencies": {

@@ -29,7 +29,7 @@ import * as studio from '../studio/service.js';
 import { getStudioSettings } from '../studio/settings.js';
 import { json, sql } from '../studio/sql.js';
 import type { PerformanceEmotion } from '../studio/cinema.js';
-import type { AssetRow, ProjectRow, SceneRow, TakeRow } from '../studio/types.js';
+import type { AssetRow, ProjectRow, SceneRow, TakeReview, TakeRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { titleCase } from '../utils/names.js';
@@ -48,6 +48,7 @@ import { parseTitles, titlesSchema, type Titles } from './titles.js';
 import { TEXT_TEMPLATES } from '../media/textfx.js';
 import { checkContent, isContentFlag } from '../studio/contentCheck.js';
 import { sharedFromView } from './characterShare.js';
+import { lessonsForDirector } from '../studio/lessons.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -1376,8 +1377,11 @@ export async function directorContext(project: ProjectRow, mv: MvRow, withSongMa
   ]);
   const direction = parseDirection(mv.direction);
   const place = placeText(direction, mv.lyrics?.voice);
+  const lessons = await lessonsForDirector(project.id).catch(() => [] as string[]);
   return {
     ...(place ? { place } : {}),
+    ...(direction.look === 'glossy' ? { look: 'glossy' as const } : {}),
+    ...(lessons.length ? { lessons } : {}),
     songMap: song && (song.lines.length || song.analysis) ? songMapText(song, direction) : undefined,
     titles: mv.titles ? parseTitles(mv.titles, mv.artistName, project.title) : null,
     title: project.title,
@@ -2499,6 +2503,80 @@ export async function aiMasterProject(auth: AuthContext, workspaceId: string, pr
     UPDATE studio_projects SET finish = COALESCE(finish, '{}'::jsonb) || ${json({ audio: report.settings, aiReport: report })}, updated_at = now()
     WHERE id = ${projectId}`;
   return { project: await view(auth, workspaceId, projectId), report };
+}
+
+/** Issue kinds a better shot plan fixes (the script or staging asked for the wrong thing, or not clearly enough). */
+const REWRITE_KINDS = new Set(['OFF_STORY', 'OUT_OF_SCOPE', 'MISFIT', 'WEAK', 'INCONSISTENT', 'TOO_AI']);
+const ISSUE_WORDS: Record<string, string> = {
+  WEAK: 'too weak',
+  OFF_STORY: 'off the story',
+  OUT_OF_SCOPE: 'shows things the script did not ask for',
+  POOR_QUALITY: 'picture problems',
+  LIP_SYNC: 'lip sync',
+  TOO_AI: 'looks generated',
+  INCONSISTENT: 'continuity / faces',
+  TIMING: 'timing',
+  MISFIT: 'wrong mood or place',
+};
+
+/**
+ * "Fix this issue": the one-click fix for the scene's flagged (or outdated) video. It does what a
+ * director would with the reviewer's findings:
+ *   - the script or staging was at fault (off story, out of scope, misfit, weak, inconsistent, too
+ *     AI) → the shot plan is rewritten against exactly those problems (charged like a scene plan)
+ *   - a forced mouth on a soft line → the delivery is softened
+ *   - then ONE new take is filmed; it carries the lessons learned (studio/lessons.ts) and remembers
+ *     which flag it fixes, so a passing review credits those lessons
+ * An outdated video (made from an older script) is simply filmed again from the current script.
+ * One click, one new take: nothing re-runs by itself. dryRun returns the plan and the cost.
+ */
+export async function fixScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, dryRun: boolean) {
+  await access(auth, workspaceId, true);
+  const { mv } = await load(workspaceId, projectId);
+  assertStage(mv, 'STORYBOARD', 'SHOOT');
+  const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
+  if (!scene) throw AppError.notFound('Scene');
+  if (scene.shotApprovedAt && !dryRun) await sql`UPDATE studio_scenes SET shot_approved_at = NULL WHERE id = ${sceneId}`;
+  const [take] = await sql<{ id: string; review: TakeReview | null; specDescription: string | null }[]>`
+    SELECT t.id, t.review, t.spec->>'description' AS spec_description FROM studio_takes t
+    WHERE t.scene_id = ${sceneId} AND t.status = 'READY'
+    ORDER BY (t.id = ${scene.selectedTakeId ?? null}::uuid) DESC NULLS LAST, t.created_at DESC LIMIT 1`;
+  const review = take?.review?.status === 'DONE' && take.review.verdict === 'FLAG' && !take.review.dismissedAt ? take.review : null;
+  const outdated = Boolean(take && take.specDescription !== null && take.specDescription.trim() !== scene.description.trim());
+  if (!review && !outdated) throw AppError.badRequest('This scene has no flagged or outdated video to fix. Use Regenerate to try another version.');
+
+  const issues = (review?.issues ?? []).filter((issue) => issue.severity !== 'low');
+  const rewrite = issues.some((issue) => REWRITE_KINDS.has(issue.kind)) || Boolean(review?.fixes?.some((fix) => fix.action === 'REWRITE_SCRIPT'));
+  const softer =
+    Boolean(scene.lipSync) &&
+    (issues.some((issue) => issue.kind === 'LIP_SYNC' && /wide|forced|over|gap|exaggerat|shout/i.test(issue.detail)) || Boolean(review?.fixes?.some((fix) => fix.action === 'SOFTER_DELIVERY')));
+  const { costs } = await getStudioSettings();
+  const shot = await shoot(auth, workspaceId, projectId, sceneId, 1, true);
+  const lessons = review?.lessons ?? [];
+  const plan = [
+    review ? `What was wrong: ${[...new Set(issues.map((issue) => ISSUE_WORDS[issue.kind] ?? issue.kind.toLowerCase()))].join(', ') || review.summary || 'flagged by the review'}.` : 'The video was made for an older script of this scene.',
+    rewrite ? 'Rewrite the shot plan to fix exactly that (keeps the scene’s place in the song, its cast and what worked).' : '',
+    softer ? 'Sing it softer: a gentle delivery, lips barely parting.' : '',
+    `Film one new take${lessons.length ? `, carrying ${lessons.length} lesson${lessons.length === 1 ? '' : 's'} learned from this` : ''}; it replaces the flagged one when it is ready.`,
+  ].filter(Boolean);
+  const estimate = { tokens: (rewrite ? costs.mvScene : 0) + (shot.estimate?.tokens ?? 0) };
+  if (dryRun) return { plan, estimate, project: null };
+
+  if (rewrite) {
+    const problems = issues.map((issue) => `${ISSUE_WORDS[issue.kind] ?? issue.kind}: ${issue.detail}`).join(' ');
+    await expand(auth, workspaceId, projectId, sceneId, `Fix these problems found in the last video of this scene: ${problems}. Keep what worked; change only what caused them.`.slice(0, 1500));
+  }
+  if (softer) await sql`UPDATE studio_scenes SET intensity = 1, updated_at = now() WHERE id = ${sceneId}`;
+  const startedAt = new Date();
+  const result = await shoot(auth, workspaceId, projectId, sceneId, 1, false);
+  // The new take remembers what it fixes (read by its review, after it finishes).
+  if (take && review) {
+    await sql`
+      UPDATE studio_takes SET spec = spec || ${json({ fixOf: { takeId: take.id, lessons } })}
+      WHERE id = (SELECT id FROM studio_takes WHERE scene_id = ${sceneId} AND created_at >= ${startedAt} ORDER BY created_at DESC LIMIT 1)`;
+  }
+  logger.info({ projectId, sceneId, rewrite, softer, outdated, lessons: lessons.length }, 'scene fix started');
+  return { plan, estimate, project: result.project };
 }
 
 /** Re-check: VeloBot reviews the scene's picked (or newest finished) take again, in the background. */

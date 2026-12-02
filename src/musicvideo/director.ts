@@ -74,6 +74,10 @@ export interface DirectorContext {
   titles?: Titles | null;
   /** Cast background + shoot location (the artist's, or the song's regional cue). */
   place?: string;
+  /** Production look: natural premium (default) or glossy glam. */
+  look?: 'natural' | 'glossy';
+  /** Corrections learned from earlier flagged shots (studio/lessons.ts), at most 6. */
+  lessons?: string[];
 }
 
 export function contextText(context: DirectorContext): string {
@@ -107,8 +111,15 @@ export function contextText(context: DirectorContext): string {
       ? `<visual_style>${VISUAL_STYLES[context.visualStyle].label}: ${VISUAL_STYLES[context.visualStyle].look} The whole video is animated in this one style: write every prompt for it (the live-action rules about real skin, pores, grain and available light don't apply); keep believable acting, real-world weight and the cast recognisable as characters.</visual_style>`
       : '',
     ATTENTION,
+    context.look === 'glossy'
+      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, slow-motion beauty moments and swagger in every performance. Still real people in real places: the gloss is in the art direction, lighting and styling, never in plastic skin.</look>`
+      : '',
     context.place
       ? `<cast_and_place>${context.place}. Every scene is set here and its supporting cast, extras and crowd follow this mix; characters cast from photos keep their own looks. Write locations, extras and wardrobe that are true to this place.</cast_and_place>`
+      : '',
+    // Self-improvement (studio/lessons.ts): what went wrong in this video's earlier shots, so new scripts avoid it.
+    context.lessons?.length
+      ? `<learned_from_earlier_shots>Generated shots of this video went wrong in these ways; write scripts and prompts that steer clear of them:\n${context.lessons.map((lesson) => `- ${lesson}`).join('\n')}</learned_from_earlier_shots>`
       : '',
     context.songMap ? context.songMap.slice(0, 9000) : context.lyrics ? `<lyrics>\n${context.lyrics.slice(0, 6000)}\n</lyrics>` : '<lyrics>not transcribed</lyrics>',
     `</song>`,
