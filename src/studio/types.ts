@@ -19,6 +19,8 @@ export interface TakeReview {
   /** The artist kept the take anyway: no red flag. */
   dismissedAt?: string | null;
   error?: string;
+  /** Lessons this flag taught (studio/lessons.ts fingerprints): credited back on "keep anyway" / a passing fix. */
+  lessons?: string[];
 }
 
 export type TakeStatus ='QUEUED' | 'KEYFRAME' | 'ANIMATING' | 'LIPSYNC' | 'STORING' | 'READY' | 'FAILED' | 'CANCELED';
@@ -271,6 +273,12 @@ export interface TakeSpec {
   likeness?: { loraKey: string; triggerWord: string } | undefined;
   /** The project's own video models when the take was asked for (studio/videoModels.ts withModelPicks). */
   modelPicks?: Partial<Record<'imageToVideo' | 'textToVideo' | 'referenceVideo', string>> | undefined;
+  /** Corrections learned from earlier flagged shots (studio/lessons.ts), at most 3, frozen at request time. */
+  lessons?: string[] | undefined;
+  /** "Fix this issue": the flagged take this one fixes, and the lessons its review taught. */
+  fixOf?: { takeId: string; lessons: string[] } | undefined;
+  /** Music videos: the production look (natural premium, or glossy glam). */
+  look?: 'natural' | 'glossy' | undefined;
 }
 
 export interface TakeRow {

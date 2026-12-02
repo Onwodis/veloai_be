@@ -29,6 +29,7 @@ import { logger } from '../utils/logger.js';
 import { videoFrames } from './audio.js';
 import type { CharacterRow } from './cast.js';
 import { checkTake } from './polish.js';
+import { creditDismissal, creditFix, learnFromReview, lessonsForDirector } from '../studio/lessons.js';
 
 const ReviewSchema = z.object({
   score: z.number().int().min(1).max(10).describe('1 = unusable … 10 = broadcast-ready music-video shot'),
@@ -107,6 +108,7 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
       : [];
     const [mv] = await sql<{ genre: string; vision: string; mood: string | null }[]>`SELECT genre, vision, mood FROM mv_projects WHERE project_id = ${take.projectId}`;
     const soft = scene.lipSync && softDelivery({ lyric: take.spec.lyric, rhythm: take.spec.rhythm, performance: take.spec.performance });
+    const known = await lessonsForDirector(take.projectId).catch(() => [] as string[]);
     const context = [
       `Video: "${project.title}" (${mv?.genre ?? 'music video'}). Look and feel: ${(mv?.vision ?? '').slice(0, 600)}`,
       project.brief.script ? `Story of the video: ${project.brief.script.slice(0, 1200)}` : '',
@@ -122,6 +124,8 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
         : 'Not a performance shot: nobody should be singing or mouthing words.',
       characters.length ? `Cast in this shot (reference photos follow the frames, in this order): ${characters.map((character) => character.name).join(', ')}.` : '',
       issues.length ? `Already found by the technical check: ${issues.map((issue) => issue.detail).join(' ')}` : '',
+      // What went wrong before in this video (or across many): check these first.
+      known.length ? `Known recurring problems to check for (learned from earlier shots): ${known.join(' ')}` : '',
     ]
       .filter(Boolean)
       .join('\n');
@@ -154,8 +158,12 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
       ...(references.some(Boolean) ? [{ type: 'text' as const, text: 'Cast reference photos:' }, ...references.filter((block): block is NonNullable<typeof block> => Boolean(block))] : []),
     ], { cache: true });
 
-    const merged = [...issues, ...data.issues.filter((issue) => !issues.some((known) => known.kind === issue.kind && known.detail === issue.detail))];
+    const merged = [...issues, ...data.issues.filter((issue) => !issues.some((found) => found.kind === issue.kind && found.detail === issue.detail))];
     const flagged = merged.some((issue) => issue.severity !== 'low') || data.score <= 5;
+    // Self-improvement: a flag teaches lessons (deduplicated, capped; see studio/lessons.ts); a fix that
+    // now passes credits the lessons it acted on. Neither starts anything.
+    const lessons = flagged ? await learnFromReview({ projectId: take.projectId, spec: { lipSync: scene.lipSync, shot: scene.shot }, issues: merged }) : [];
+    if (!flagged && take.spec.fixOf?.lessons.length) await creditFix(take.projectId, take.spec.fixOf.lessons);
     await save(takeId, {
       status: 'DONE',
       verdict: flagged ? 'FLAG' : 'GOOD',
@@ -164,8 +172,9 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
       issues: merged.slice(0, 8),
       fixes: (data.fixes.length ? data.fixes : [{ action: flagged ? 'RETAKE' : 'KEEP', label: flagged ? 'Retake this scene' : 'Keep it' }]).slice(0, 3) as TakeReview['fixes'],
       at,
+      ...(lessons.length ? { lessons } : {}),
     });
-    logger.info({ takeId, score: data.score, flagged, engine }, 'take reviewed');
+    logger.info({ takeId, score: data.score, flagged, engine, lessons: lessons.length }, 'take reviewed');
   } catch (error) {
     logger.warn({ err: error, takeId }, 'take review failed');
     await save(takeId, { status: 'FAILED', at, error: 'The review could not run. Try “Re-check” later.' }).catch(() => undefined);
@@ -177,5 +186,9 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
 
 /** The artist keeps a flagged take anyway: the flag goes away (the review stays readable). */
 export async function dismissReview(takeId: string): Promise<void> {
-  await sql`UPDATE studio_takes SET review = jsonb_set(review, '{dismissedAt}', ${json(new Date().toISOString())}) WHERE id = ${takeId} AND review IS NOT NULL`;
+  const [take] = await sql<{ projectId: string; review: TakeReview | null }[]>`
+    UPDATE studio_takes SET review = jsonb_set(review, '{dismissedAt}', ${json(new Date().toISOString())}) WHERE id = ${takeId} AND review IS NOT NULL
+    RETURNING project_id, review`;
+  // Kept anyway = the flag was a false alarm for the lessons it taught (mostly-false lessons retire).
+  if (take?.review?.lessons?.length) await creditDismissal(take.projectId, take.review.lessons);
 }

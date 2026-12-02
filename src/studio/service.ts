@@ -30,6 +30,7 @@ import { assemblyRunning, enqueueAssembly, enqueueTake, pauseInterruptedAssembly
 import type { CreateAssetInput, CreateStudioInput, SceneInput, UpdateStudioInput } from './schemas.js';
 import { getStudioSettings } from './settings.js';
 import { getVideoModelSettings, withModelPicks } from './videoModels.js';
+import { familyOf, lessonsForShot } from './lessons.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { sceneCasts, type SceneCast } from '../musicvideo/cast.js';
@@ -702,6 +703,16 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       : [];
   // Cast background + shoot location (the artist's choice, or the song's regional cue) on every shot.
   const place = mvOptions ? placeText(parseDirection(mvOptions.direction), mvOptions.voice ?? null) : '';
+  const look = mvOptions ? parseDirection(mvOptions.direction).look : 'natural';
+  // What the reviewer learned from this video's earlier shots (and across many): at most 3 per shot family.
+  const learned =
+    project.kind === 'MUSIC_VIDEO'
+      ? {
+          performance: await lessonsForShot(projectId, { lipSync: true }),
+          kinetic: await lessonsForShot(projectId, { shot: 'orbit-360' }),
+          story: await lessonsForShot(projectId, {}),
+        }
+      : null;
   // Lyrics moved onto the edited mix's timeline (the transcript is timed on the original song;
   // after DAW cuts the words under a shot are different).
   const mixLines = project.kind === 'MUSIC_VIDEO' ? (await songContext(projectId, { analyse: false })).lines : [];
@@ -762,6 +773,12 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         lyric: (heard?.text || scene.lyric || '').slice(0, 400) || undefined,
         performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2 } : undefined,
         ...(modelPicks ? { modelPicks } : {}),
+        ...(look === 'glossy' ? { look } : {}),
+        ...(() => {
+          const family = familyOf({ lipSync: scene.lipSync && cast.referenceKeys.length > 0, shot: scene.shot });
+          const lessons = learned ? (family === 'performance' ? learned.performance : family === 'kinetic' ? learned.kinetic : learned.story) : [];
+          return lessons.length ? { lessons } : {};
+        })(),
       };
       return { scene, spec, cost: takeCost(settings, spec) };
     }

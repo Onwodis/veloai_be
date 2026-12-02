@@ -37,10 +37,16 @@ export const directionSchema = z.strictObject({
   castNote: z.string().trim().max(200),
   /** Where the video is shot ("Lagos, Nigeria", "a beach in Accra", "South London estate"). Empty = follow the song's cue. */
   shootLocation: z.string().trim().max(160),
+  /**
+   * The production look: natural = premium real-life (the default); glossy = the glamorous,
+   * high-gloss hip-hop / R&B video (luxury sets, jewel-tone gels, chrome, slow-motion beauty shots).
+   */
+  // No .default(): it would leak through .partial() and reset a glossy project whenever another field is saved.
+  look: z.enum(['natural', 'glossy']),
 });
 export type Direction = z.infer<typeof directionSchema>;
 
-export const DEFAULT_DIRECTION: Direction = { performanceShare: 0.5, pace: 'medium', lyricApproach: 'metaphorical', chorusHome: true, castBackground: 'auto', castNote: '', shootLocation: '' };
+export const DEFAULT_DIRECTION: Direction = { performanceShare: 0.5, pace: 'medium', lyricApproach: 'metaphorical', chorusHome: true, castBackground: 'auto', castNote: '', shootLocation: '', look: 'natural' };
 
 export const CAST_LABEL: Record<Direction['castBackground'], string> = {
   auto: '',

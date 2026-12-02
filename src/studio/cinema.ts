@@ -193,9 +193,17 @@ export function facingNegative(scene: string | undefined): string {
  */
 export function negativePrompt(
   lipSync: boolean,
-  options: { energy?: CameraEnergy | undefined; visual?: VisualStyle | undefined; /** A person is in the shot: guard their blocking (see BLOCKING). */ subject?: boolean | undefined; scene?: string | undefined } = {},
+  options: {
+    energy?: CameraEnergy | undefined;
+    visual?: VisualStyle | undefined;
+    /** A person is in the shot: guard their blocking (see BLOCKING). */ subject?: boolean | undefined;
+    scene?: string | undefined;
+    /** The glossy look asks for gels, neon and a little haze: those leave the "avoid" list. */
+    look?: 'natural' | 'glossy' | undefined;
+  } = {},
 ): string {
-  const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + NEGATIVE_ARTIFACTS + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
+  const artifacts = options.look === 'glossy' ? NEGATIVE_ARTIFACTS.replace(/glowing light, |neon overload, |excessive haze, |heavy bloom, /g, '') : NEGATIVE_ARTIFACTS;
+  const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + artifacts + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
   // Lip-synced shots already ban every turned-away view; other shots with people get it unless the scene asks.
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
   return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + base;
@@ -272,7 +280,24 @@ export interface PromptInput {
    * With references the face comes from them, so the prompt only directs light, place and camera.
    */
   references?: string | undefined;
+  /** Corrections learned from earlier flagged shots of this video (studio/lessons.ts), at most 3. */
+  lessons?: string[] | undefined;
+  /** Production look: natural premium (default) or glossy glam. */
+  look?: 'natural' | 'glossy' | undefined;
 }
+
+/**
+ * The glossy glam look a project can choose (the golden-era hip-hop / R&B video: luxury, gloss and
+ * swagger), described as production craft, never as anyone's name. Real people and real places
+ * still: the gloss is in the lighting, styling and art direction, not in the skin.
+ */
+export const GLOSSY =
+  'Glossy, glamorous high-budget music-video look: luxury art direction (polished chrome, mirrors, marble, sports cars, champagne, fur and gold), saturated jewel-tone key and rim light with deep blacks, ' +
+  'coloured gels and practical neon, sparkling highlights on jewellery and wet surfaces, a little haze catching the light beams, slow-motion beauty moments and confident swagger; ' +
+  'styling and make-up camera-ready and immaculate, while skin keeps its real texture.';
+
+/** The learned corrections, as one line (low priority: trimmed first when the prompt is long). */
+const lessonsLine = (lessons: string[] | undefined): string => (lessons?.length ? `Learned from earlier shots of this video, do not repeat: ${lessons.map((lesson) => lesson.replace(/\.$/, '')).join('; ')}.` : '');
 
 /**
  * Real music-video performance, the way it looks on a real set: the artist
@@ -423,6 +448,8 @@ export function keyframePrompt(input: PromptInput): string {
       keep: 0,
     },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
+    { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
+    { text: lessonsLine(input.lessons), keep: 1 },
     {
       text: drawn
         ? 'The whole frame in that one consistent animated style (characters, sets and light alike), clean and polished, no text or logos.'
@@ -637,8 +664,11 @@ export function motionPrompt(input: PromptInput): string {
     // Lip-synced shots get the energy in a face-safe form: the mouth has to stay sharp for the sync.
     // Natural is calm but crafted (never "no direction"); bold / wild on a lip-synced face stay face-safe.
     { text: input.energy ? (input.lipSync && input.energy !== 'natural' ? FACE_SAFE_ENERGY : CAMERA_ENERGY[input.energy]) : '', keep: 8 },
-    // Premium production value at every energy, natural included (live action only).
+    // Premium production value at every energy, natural included (live action only); the glossy look on top when chosen.
     { text: animated(input.visual) ? '' : PRODUCTION_VALUE, keep: 9 },
+    { text: input.look === 'glossy' && !animated(input.visual) ? GLOSSY : '', keep: 9 },
+    // What went wrong before in this video: corrections the reviewer distilled (never more than 3).
+    { text: lessonsLine(input.lessons), keep: 6 },
     { text: input.hook ? HOOK : '', keep: 0 },
     { text: 'One continuous shot, no cuts, no morphing.', keep: 0 },
     { text: animated(input.visual) ? '' : GRADE, keep: 1 },

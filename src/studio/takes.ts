@@ -315,6 +315,8 @@ export async function runTake(takeId: string): Promise<void> {
     lipSync: syncing,
     lyric: spec.lyric,
     performance: spec.performance,
+    lessons: spec.lessons,
+    look: spec.look,
   };
 
   try {
@@ -430,7 +432,7 @@ export async function runTake(takeId: string): Promise<void> {
           frameUrl: await readUrl(frameKey),
           people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(person.keys.slice(0, 3).map((key) => referenceUrl(key))) }))),
           prompt: (references) => motionPrompt({ ...promptInput, references }),
-          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene }),
+          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look }),
           duration: duration.param,
           aspect: ASPECTS[spec.aspect].model,
           vocalUrl: vocal ? await readUrl(vocal.key) : null,
@@ -444,7 +446,7 @@ export async function runTake(takeId: string): Promise<void> {
       } else {
         input = animationRequest(model, {
           prompt: motionPrompt(promptInput),
-          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene }),
+          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look }),
           duration: duration.param,
           imageUrl: frameKey ? await readUrl(frameKey) : null,
           aspect: size.model,
@@ -472,7 +474,7 @@ export async function runTake(takeId: string): Promise<void> {
             extendModel.endpoint,
             animationRequest(extendModel, {
               prompt: `${motionPrompt(promptInput)}${continuation}`,
-              negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene }),
+              negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look }),
               duration: clip.param,
               imageUrl: await readUrl(frameKey),
               aspect: size.model,
