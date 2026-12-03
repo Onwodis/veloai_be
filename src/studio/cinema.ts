@@ -387,10 +387,11 @@ const lifeEvents = (input: Pick<PromptInput, 'scene' | 'place'>): string => {
 
 /** The moving shot: real life going on around the people, never frozen extras. */
 export function backgroundLife(input: Pick<PromptInput, 'scene' | 'place' | 'lipSync'>): string {
+  // A singing shot is about the face: the same life, said briefly, kept clear of the face.
+  if (input.lipSync) return `Behind them life goes on: ${lifeEvents(input).split(', ').slice(0, 3).join(', ')}; nothing crosses the singer’s face.`;
   return (
     `The world around them is alive, real life caught in passing: ${lifeEvents(input)}. ` +
-    'Background people are real individuals busy with their own lives (never frozen extras, never staring into the lens); something real moves in every second, so the shot holds the eye.' +
-    (input.lipSync ? ' Nothing and no one passes between the camera and the singer’s face.' : '')
+    'Background people are real individuals busy with their own lives (never frozen extras, never staring into the lens); something real moves in every second, so the shot holds the eye.'
   );
 }
 
@@ -563,7 +564,7 @@ export function keyframePrompt(input: PromptInput): string {
       keep: 0,
     },
     // Real people feeling the moment, in a place where life goes on around them.
-    { text: !drawn && (input.featuresSubject || input.lipSync) && !input.lipSync ? FACE_STILL : '', keep: 6 },
+    { text: !drawn && input.featuresSubject && !input.lipSync ? FACE_STILL : '', keep: 6 },
     { text: drawn ? '' : backgroundStill(input), keep: 5 },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
@@ -791,8 +792,8 @@ export function motionPrompt(input: PromptInput): string {
     { text: placeLine(input.place), keep: 6 },
     { text: input.musicVideo ? SHORT_FILM : '', keep: 4 },
     // Real faces and a living world outlast the boilerplate (a frozen background reads as generated).
-    { text: !animated(input.visual) && (input.featuresSubject || input.lipSync) ? FACES_ALIVE : '', keep: 8 },
-    { text: backgroundLife(input), keep: 8 },
+    // (A lip-synced shot's own guidance already brings the face alive: its budget goes to the words and the place.)
+    { text: !animated(input.visual) && input.featuresSubject && !input.lipSync ? FACES_ALIVE : '', keep: 10 },
     { text: LIFE, keep: 3 },
     { text: input.creative && !input.energy ? CREATIVE_CAMERA : '', keep: 2 },
     // The camera's energy outranks the realism boilerplate: it is what makes the shot.
@@ -802,6 +803,8 @@ export function motionPrompt(input: PromptInput): string {
     // Premium production value at every energy, natural included (live action only); the glossy look on top when chosen.
     { text: animated(input.visual) ? '' : PRODUCTION_VALUE, keep: 9 },
     { text: input.look === 'glossy' && !animated(input.visual) ? GLOSSY : '', keep: 9 },
+    // A living world: after the production value so, at the same priority, it is the last of them cut.
+    { text: backgroundLife(input), keep: 9 },
     // What went wrong before in this video: corrections the reviewer distilled (never more than 3).
     { text: lessonsLine(input.lessons), keep: 6 },
     { text: input.hook ? HOOK : '', keep: 0 },
