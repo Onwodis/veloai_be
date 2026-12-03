@@ -285,8 +285,6 @@ export interface TakeSpec {
   look?: 'natural' | 'glossy' | undefined;
   /** Lip-synced performances: generated from the vocal (sung, the default) or filmed then lip-synced. */
   performanceEngine?: 'sung' | 'filmed' | undefined;
-  /** The location's continuity anchor: a frame from an earlier picked shot at this same place. */
-  placeKey?: string | undefined;
   /** The camera moves of the shots either side (the motion carries through each cut). */
   flow?: { before: string | null; after: string | null } | undefined;
 }

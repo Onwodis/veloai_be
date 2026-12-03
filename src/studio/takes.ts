@@ -365,14 +365,11 @@ export async function runTake(takeId: string): Promise<void> {
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;
         } else if (useIdentity) {
-          // Same place, same look: an earlier picked shot of this location leads the references (the
-          // set is rebuilt from it); the people follow. Five images at most, the continuity anchor kept.
-          const place = !spec.sceneKey && spec.placeKey ? [spec.placeKey] : [];
-          const identity = spec.identityKeys.length + place.length > 5 ? [...spec.identityKeys.slice(0, 4 - place.length), spec.identityKeys.at(-1)!] : spec.identityKeys;
-          const references = [...(spec.sceneKey ? [spec.sceneKey] : []), ...place, ...identity].slice(0, 5);
+          // The scene's own reference (when the artist gave one) and the cast's real photos. Never an
+          // earlier generated frame: rebuilding from one copies its rendering and drifts toward an AI look.
+          const references = [...(spec.sceneKey ? [spec.sceneKey] : []), ...spec.identityKeys].slice(0, 5);
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, placeReference: place.length > 0 }), image_urls: urls });
-          if (place.length) engines.push('place: rebuilt from an earlier shot of this location');
+          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt(promptInput), image_urls: urls });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;
         } else {

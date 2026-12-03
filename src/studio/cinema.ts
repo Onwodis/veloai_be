@@ -289,8 +289,6 @@ export interface PromptInput {
    * through each cut instead of stopping and restarting (a cut that flows with the music).
    */
   flow?: { before: string | null; after: string | null } | undefined;
-  /** The keyframe's first reference image is the location (an earlier frame of this same place). */
-  placeReference?: boolean | undefined;
 }
 
 /**
@@ -351,11 +349,55 @@ export const CREATIVE_CAMERA =
   'Camera with intent but no gimmicks: a slow push-in or a gentle drift that lands on the downbeat, an operator reframing by hand, ' +
   'a smooth tracking move that follows the artist; every move motivated by the music and the action, never flashy.';
 
-/** What makes footage feel alive and shot, not generated. */
+/** What makes footage feel alive and shot, not generated: the body (the place has its own line, backgroundLife). */
 export const LIFE =
-  'The world is alive: background people and traffic move naturally, leaves and fabric stir in the air, reflections shift. ' +
   'Natural cloth physics: creases and folds that move and settle with every step and gesture, hair moving with motion and air. ' +
   'The subject breathes, blinks and shifts weight naturally, with small unplanned micro-expressions; real weight and momentum in every movement.';
+
+/** Real faces: the emotion of the moment read in the eyes, brows and mouth (moving shots). */
+export const FACES_ALIVE =
+  'Faces are alive: real human beings feeling this moment of the song, the emotion readable in the eyes, brows and mouth, with blinking, breath and small involuntary expressions; ' +
+  'never a blank, glassy, posed, doll-like or cartoon face, never smoothed or plastic.';
+
+/** The first frame: a real person caught feeling something, not posing. */
+const FACE_STILL =
+  'Real emotion on every face, the feeling this moment of the song carries (eyes, brows and mouth tell it), caught mid-moment like a candid photograph of a real person, not a posed portrait or a mannequin.';
+
+/**
+ * Life around the people, picked for the place, so every second of the shot has something real
+ * happening in it (the frame never sits still and the eye always has somewhere to go).
+ */
+const LIFE_BY_PLACE: { test: RegExp; events: string }[] = [
+  { test: /\b(club|party|parties|lounge|bar|nightlife|dance ?floor|owambe|celebration|wedding|reception|birthday)\b/, events: 'friends talking and laughing, people dancing, a couple hugging, another couple kissing in a corner, glasses raised in a toast, lights sweeping over the crowd' },
+  { test: /\b(concert|stage|show|arena|festival|crowd|gig)\b/, events: 'the crowd jumping and singing along, hands in the air, phone lights waving, friends on shoulders, light and haze drifting through the beams' },
+  { test: /\b(church|chapel|mosque|congregation|choir|cathedral)\b/, events: 'the congregation swaying and clapping, candles flickering, someone in the pews lifting their hands, an usher walking down the aisle' },
+  { test: /\b(beach|ocean|sea|lagoon|shore|island|waterfront|pool)\b/, events: 'waves rolling in and breaking, palm fronds swaying in the wind, people strolling and laughing at the water’s edge, a couple walking arm in arm' },
+  { test: /\b(garden|park|field|farm|forest|meadow|flowers?|courtyard|compound|backyard|village|countryside)\b/, events: 'flowers, grass and leaves moving in the breeze, birds crossing the sky, people in the distance chatting or embracing, dappled light shifting through branches' },
+  { test: /\b(street|market|city|road|junction|bus ?stop|okada|keke|traffic|downtown|alley|estate|neighbourhood|neighborhood)\b/, events: 'passers-by walking and talking, a vendor calling out, children running past, cars and motorbikes crossing, the wind moving clothes, awnings and signs' },
+  { test: /\b(car|bus|train|taxi|plane|danfo)\b/, events: 'the world streaming past the windows, light and shadow sliding across faces, other passengers moving and talking' },
+  { test: /\b(office|studio|salon|barber|shop|restaurant|cafe|café|canteen|kitchen)\b/, events: 'people working and talking in the background, someone laughing, a door opening, steam or smoke drifting, light changing as people pass the window' },
+  { test: /\b(bedroom|living ?room|parlour|parlor|apartment|flat|home|house|room|hotel|suite|balcony|window)\b/, events: 'sheer curtains moving softly in a draught, a ceiling fan turning, steam rising from a cup, a phone or TV glowing, someone passing through a doorway behind' },
+];
+const DEFAULT_LIFE = 'people in the background talking, laughing and moving about their business, leaves or fabric stirring in the air, light shifting';
+
+const lifeEvents = (input: Pick<PromptInput, 'scene' | 'place'>): string => {
+  const text = `${input.place ?? ''} ${input.scene}`.toLowerCase();
+  return LIFE_BY_PLACE.find((item) => item.test.test(text))?.events ?? DEFAULT_LIFE;
+};
+
+/** The moving shot: real life going on around the people, never frozen extras. */
+export function backgroundLife(input: Pick<PromptInput, 'scene' | 'place' | 'lipSync'>): string {
+  return (
+    `The world around them is alive, real life caught in passing: ${lifeEvents(input)}. ` +
+    'Background people are real individuals busy with their own lives (never frozen extras, never staring into the lens); something real moves in every second, so the shot holds the eye.' +
+    (input.lipSync ? ' Nothing and no one passes between the camera and the singer’s face.' : '')
+  );
+}
+
+/** The first frame: the same life, caught mid-moment. */
+export function backgroundStill(input: Pick<PromptInput, 'scene' | 'place'>): string {
+  return `The place is lived in, life caught mid-moment around them: ${lifeEvents(input)}; real people with real expressions, softly out of focus behind the subject.`;
+}
 
 /**
  * Lip-synced shots: the footage the lip-sync pass needs.
@@ -492,13 +534,6 @@ export function keyframePrompt(input: PromptInput): string {
   return fitParts([
     { text: drawn ? `Create a single frame of an animated film, the first frame of this shot, in this look: ${look}` : 'Create a single photorealistic film still: the first frame of this shot.', keep: 0 },
     {
-      // Same place, same place: the set is rebuilt from an earlier frame of it, the people come from the photos.
-      text: input.placeReference
-        ? 'Reference image 1 is the location: a frame from an earlier scene of this video at this same place. Rebuild exactly that place (architecture, set dressing, props, colours, the direction and colour of the light) from a new camera position as the shot asks; take no person from it. The people come from the reference images after it.'
-        : '',
-      keep: 0,
-    },
-    {
       text: input.featuresSubject
         ? drawn
           ? 'The person in the reference photos is the subject, drawn as a character in this style yet instantly recognisable as that exact person: same face shape, eyes, nose, lips, jawline, skin tone, hairline, hair, body frame and signature features, translated into the style.'
@@ -527,6 +562,9 @@ export function keyframePrompt(input: PromptInput): string {
       text: input.hook ? 'The opening frame of the video: a bold, graphic composition with depth and a strong angle that grabs attention at once; the moment is already in motion.' : '',
       keep: 0,
     },
+    // Real people feeling the moment, in a place where life goes on around them.
+    { text: !drawn && (input.featuresSubject || input.lipSync) && !input.lipSync ? FACE_STILL : '', keep: 6 },
+    { text: drawn ? '' : backgroundStill(input), keep: 5 },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
     { text: lessonsLine(input.lessons), keep: 1 },
@@ -752,6 +790,9 @@ export function motionPrompt(input: PromptInput): string {
     { text: !input.lipSync ? flowLine(input.flow) : '', keep: 6 },
     { text: placeLine(input.place), keep: 6 },
     { text: input.musicVideo ? SHORT_FILM : '', keep: 4 },
+    // Real faces and a living world outlast the boilerplate (a frozen background reads as generated).
+    { text: !animated(input.visual) && (input.featuresSubject || input.lipSync) ? FACES_ALIVE : '', keep: 8 },
+    { text: backgroundLife(input), keep: 8 },
     { text: LIFE, keep: 3 },
     { text: input.creative && !input.energy ? CREATIVE_CAMERA : '', keep: 2 },
     // The camera's energy outranks the realism boilerplate: it is what makes the shot.

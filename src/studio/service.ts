@@ -760,23 +760,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     );
   }
 
-  // Scene continuity, the place: a scene at a location already seen in a picked shot (same time of day)
-  // rebuilds that place from its first frame, so the set, light and colours don't change between shots.
-  const placeRows =
-    project.kind === 'MUSIC_VIDEO'
-      ? await sql<{ sceneId: string; location: string | null; timeOfDay: string | null; keyframeKey: string }[]>`
-          SELECT s.id AS scene_id, s.location, s.time_of_day, t.keyframe_key FROM studio_scenes s
-          JOIN studio_takes t ON t.id = s.selected_take_id AND t.status = 'READY' AND t.keyframe_key IS NOT NULL
-          WHERE s.project_id = ${projectId} AND s.location IS NOT NULL
-          ORDER BY (s.shot_approved_at IS NULL), (s.approved_at IS NULL), s.position`
-      : [];
-  const placeName = (value: string | null | undefined): string => (value ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const placeKeyFor = (scene: SceneRow): string | undefined => {
-    const where = placeName(scene.location);
-    if (!where) return undefined;
-    const when = placeName(scene.timeOfDay);
-    return placeRows.find((row) => row.sceneId !== scene.id && placeName(row.location) === where && (!when || !row.timeOfDay || placeName(row.timeOfDay) === when))?.keyframeKey;
-  };
+  // (Places stay consistent through their written description: an earlier generated frame is never fed
+  // back in as a reference, it would carry its rendering into every later shot.)
   // Movement flows through the cuts: each shot knows the camera moves either side of it.
   const moveOf = (item: SceneRow | undefined): string | null => {
     if (!item) return null;
@@ -837,10 +822,6 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         ...(modelPicks ? { modelPicks } : {}),
         ...(look === 'glossy' ? { look } : {}),
         performanceEngine,
-        ...(() => {
-          const placeKey = sceneKey ? undefined : placeKeyFor(scene);
-          return placeKey ? { placeKey } : {};
-        })(),
         ...(() => {
           const flow = flowFor(scene);
           return flow ? { flow } : {};
