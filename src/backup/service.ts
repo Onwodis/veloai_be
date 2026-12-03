@@ -26,6 +26,7 @@ import { getStudioSettings } from '../studio/settings.js';
 import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
+import { readUrl } from '../services/storage.service.js';
 
 const GB = 1024 ** 3;
 
@@ -186,6 +187,41 @@ export async function backupNow(auth: AuthContext, workspaceId: string, projectI
   else await record();
   logger.info({ projectId, files: useful.length, bytes, newBytes: pending.newBytes, tokens }, 'project backed up');
   return backupStatus(auth, workspaceId, projectId);
+}
+
+/** Backup state for several projects at once (the project lists: what can be pulled to this device). */
+export async function backupSummaries(auth: AuthContext, workspaceId: string, projectIds: string[]) {
+  await workspaceAccess(auth, workspaceId, false);
+  if (!projectIds.length) return { projects: [] };
+  const rows = await sql<{ id: string; title: string; backupEnabled: boolean; backupAt: Date | null; bytes: string | null }[]>`
+    SELECT p.id, p.title, p.backup_enabled, p.backup_at, b.bytes::text
+    FROM studio_projects p
+    LEFT JOIN LATERAL (SELECT bytes FROM project_backups WHERE project_id = p.id ORDER BY created_at DESC LIMIT 1) b ON true
+    WHERE p.workspace_id = ${workspaceId} AND p.id = ANY(${projectIds}::uuid[]) AND p.deleted_at IS NULL`;
+  return {
+    projects: rows.map((row) => ({
+      projectId: row.id,
+      title: row.title,
+      enabled: row.backupEnabled,
+      backedUp: row.backupEnabled && row.backupAt !== null,
+      lastBackupAt: row.backupAt?.toISOString() ?? null,
+      /** Size of the last backup (null for a project backed up before backups were recorded). */
+      bytes: row.bytes === null ? null : Number(row.bytes),
+    })),
+  };
+}
+
+/**
+ * What pulling a backed-up project to a device downloads: its useful files, at the addresses the
+ * device keeps copies of (the media the editor plays). Working files stream on demand instead.
+ */
+export async function backupFiles(auth: AuthContext, workspaceId: string, projectId: string) {
+  await workspaceAccess(auth, workspaceId, false);
+  const project = await load(workspaceId, projectId);
+  if (!project.backupEnabled || !project.backupAt) throw new AppError(409, 'BACKUP_REQUIRED', 'This project isn’t backed up to the cloud, so there is nothing to pull. Open it on the device it was made on and back it up there.', { projectId });
+  const { useful } = await projectFiles(project);
+  const files = await Promise.all(useful.map(async (file) => ({ url: await readUrl(file.key), bytes: file.bytes })));
+  return { files, bytes: files.reduce((sum, file) => sum + file.bytes, 0) };
 }
 
 /** True when the project may be pushed and shared. */
