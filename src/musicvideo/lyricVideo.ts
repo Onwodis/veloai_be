@@ -127,6 +127,8 @@ export const lyricVideoPlanSchema = z.strictObject({
         fadeOut: z.number().min(0).max(30).optional(),
         /** Locked on the timeline (can't be moved, trimmed, cut or deleted until unlocked). */
         locked: z.boolean().optional(),
+        /** The timeline row it was dropped on (display only; unset = the first row free at its time). */
+        lane: z.number().int().min(0).max(3).optional(),
       }),
     )
     .max(500)
