@@ -19,6 +19,7 @@ import { getObjectRange, readUrl } from '../services/storage.service.js';
 import { sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { decodeShareToken, encodeShareToken, type ShareMode } from './token.js';
+import { requireBackup } from '../backup/service.js';
 
 export type AssetKind = 'PROJECT_OUTPUT' | 'TAKE' | 'AD_VERSION' | 'ASSET' | 'SHOWCASE';
 const MAX_ACTIVE_PER_PROJECT = 100;
@@ -227,6 +228,8 @@ export async function createLink(
   input: { projectId: string; assetKind: AssetKind; assetRef: string; mode: ShareMode; expiresInDays?: number | null | undefined },
 ) {
   const project = await ownProject(auth, workspaceId, input.projectId, true);
+  // A link hands the project's files to other people: they play the cloud copy.
+  await requireBackup(input.projectId, input.assetKind === 'SHOWCASE' ? 'share its live preview' : 'share it');
   if (input.assetKind === 'SHOWCASE') {
     // A work in progress is for watching only: never a download.
     input = { ...input, mode: 'VIEW', assetRef: '' };

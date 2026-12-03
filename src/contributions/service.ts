@@ -16,6 +16,7 @@ import { workspaceAccess } from '../commercials/companies.js';
 import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { diffSnapshots, restoreSnapshot, summarise, takeSnapshot, type Snapshot } from './snapshot.js';
+import { isBackedUp, requireBackup } from '../backup/service.js';
 
 type PushKind = 'PUSH' | 'AUTO' | 'REVERT' | 'RESTORE';
 type PushStatus = 'OPEN' | 'ACCEPTED' | 'REVERTED';
@@ -118,6 +119,12 @@ export async function listPushes(auth: AuthContext, workspaceId: string, project
 
 export async function push(auth: AuthContext, workspaceId: string, projectId: string, message: string, auto: boolean) {
   const row = await project(auth, workspaceId, projectId, true);
+  // Pushes are for the team, who work from the cloud copy: a project that isn't backed up stays on
+  // its device ("push for me" skips quietly; a push by hand says why).
+  if (!(await isBackedUp(projectId))) {
+    if (auto) return { push: null };
+    await requireBackup(projectId, 'push it');
+  }
   const created = await record(auth, row, auto ? 'AUTO' : 'PUSH', message);
   if (!created) {
     if (auto) return { push: null };

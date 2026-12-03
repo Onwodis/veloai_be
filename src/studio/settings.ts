@@ -107,6 +107,8 @@ export const studioSettingsSchema = z.strictObject({
     characterStill: z.number().int().min(0).max(100_000),
     /** Commercials: spoken lines (tokens per second of speech, min 1 s). */
     ttsPerSecond: z.number().int().min(0).max(100_000),
+    /** Cloud backup: tokens per GB of new useful data a backup keeps (backup/service.ts; at least 1 when anything is new). */
+    backupPerGb: z.number().int().min(0).max(100_000),
   }),
   limits: z.strictObject({
     maxScenes: z.number().int().min(1).max(120),
@@ -150,7 +152,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
     // Chatterbox: text + audio_url (the reference voice) in, audio.url out, in one call.
     voiceClone: { endpoint: 'fal-ai/chatterbox/text-to-speech', durations: [], extra: { exaggeration: 0.35, cfg: 0.5, temperature: 0.7 }, enabled: true },
   },
-  costs: { keyframe: 8, videoPerSecond: 12, lipSyncPerSecond: 6, upscalePerSecond: 4, assemblyPerMinute: 20, identity: 15, director: 10, likenessAnalysis: 20, likenessTraining: 150, image: 8, imageEdit: 8, imageUpscale: 6, mvCasting: 15, mvScene: 2, mvChat: 3, mvStoryboard: 12, mvLyricsPerMinute: 10, mvMix: 5, foleyPerSecond: 2, videoEditPerSecond: 190, characterStill: 45, ttsPerSecond: 1 },
+  costs: { keyframe: 8, videoPerSecond: 12, lipSyncPerSecond: 6, upscalePerSecond: 4, assemblyPerMinute: 20, identity: 15, director: 10, likenessAnalysis: 20, likenessTraining: 150, image: 8, imageEdit: 8, imageUpscale: 6, mvCasting: 15, mvScene: 2, mvChat: 3, mvStoryboard: 12, mvLyricsPerMinute: 10, mvMix: 5, foleyPerSecond: 2, videoEditPerSecond: 190, characterStill: 45, ttsPerSecond: 1, backupPerGb: 5 },
   // maxPhotos covers a whole music-video cast (several photos per character).
   limits: { maxScenes: 40, maxTakesPerRequest: 4, maxPhotos: 120, concurrency: 3 },
 };
