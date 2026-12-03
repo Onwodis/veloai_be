@@ -16,10 +16,11 @@ import { constants } from 'node:fs';
 import { copyFile, mkdir, readdir, rename, rm, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 
-const ROOT = join(process.env['FILE_CACHE_DIR']?.trim() || tmpdir(), 'reelest-file-cache');
-const LIMIT = Math.max(64, Number(process.env['FILE_CACHE_MB'] ?? 2048) || 2048) * 1024 * 1024;
+const ROOT = join(env.FILE_CACHE_DIR ?? tmpdir(), 'reelest-file-cache');
+const LIMIT = env.FILE_CACHE_MB * 1024 * 1024;
 /** Fills in progress (two jobs wanting the same song share one download). */
 const filling = new Map<string, Promise<string>>();
 let lastSweep = 0;

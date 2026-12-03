@@ -107,6 +107,9 @@ const envSchema = z
     CF_R2_BUCKET_NAME: z.string().min(3).max(63).optional(),
     /** Public bucket URL (r2.dev or a custom domain) used for previews. Private signed URLs are used when unset. */
     CF_R2_PUBLIC_URL: z.url().optional(),
+    /** Server-side cache of downloaded storage objects (services/fileCache.ts): size cap in MB and folder (default: the OS temp folder). */
+    FILE_CACHE_MB: z.coerce.number().int().min(64).max(1_000_000).default(2048),
+    FILE_CACHE_DIR: z.string().trim().min(1).optional(),
     /**
      * Upload relay (default on): browser uploads go to this API, which streams
      * them into R2, so no bucket CORS rule is needed. Set false to upload

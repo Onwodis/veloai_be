@@ -41,6 +41,7 @@ import { Upload } from '@aws-sdk/lib-storage';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env.js';
 import { track, untrack, untrackPrefix } from '../storage/ledger.js';
+import { throughCache } from './fileCache.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 
@@ -211,8 +212,31 @@ export async function headObject(key: string): Promise<{ size: number; contentTy
   }
 }
 
+/**
+ * The object at `filePath`. Kept in this server's file cache (services/fileCache.ts): a file read
+ * again (the song for every analysis and assembly, takes, reference photos) is copied locally
+ * instead of downloaded again, after a HEAD confirms it is still the same version (ETag).
+ */
 export async function downloadToFile(key: string, filePath: string): Promise<void> {
-  const object = await s3().send(new GetObjectCommand({ Bucket: bucket(), Key: key }));
+  const head = await s3()
+    .send(new HeadObjectCommand({ Bucket: bucket(), Key: key }))
+    .catch(() => null);
+  const etag = head?.ETag;
+  const size = head?.ContentLength;
+  if (etag && typeof size === 'number') {
+    try {
+      await throughCache(key, { etag, size }, filePath, (path) => fetchObject(key, path, etag));
+      return;
+    } catch (error) {
+      logger.warn({ err: error, key }, 'file cache unavailable; downloading directly');
+    }
+  }
+  await fetchObject(key, filePath);
+}
+
+/** One download (pinned to the version the cache asked for, when it asked for one). */
+async function fetchObject(key: string, filePath: string, etag?: string): Promise<void> {
+  const object = await s3().send(new GetObjectCommand({ Bucket: bucket(), Key: key, ...(etag ? { IfMatch: etag } : {}) }));
   await pipeline(object.Body as Readable, createWriteStream(filePath));
 }
 

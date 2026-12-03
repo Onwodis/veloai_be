@@ -28,6 +28,8 @@ export type ErrorCode =
   | 'INSUFFICIENT_TOKENS'
   | 'DAILY_CAP'
   | 'STORAGE_FULL'
+  /** Pushing or sharing a project that is not backed up to the cloud (backup/service.ts). */
+  | 'BACKUP_REQUIRED'
   | 'PAYMENT_FAILED'
   | 'DATABASE_UNAVAILABLE'
   | 'INTERNAL_ERROR';
