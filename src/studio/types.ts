@@ -222,9 +222,20 @@ export interface TakeSpec {
    * Music videos: each on-screen character's photos, kept per person (R2 keys, best first),
    * so the video model gets one identity reference element per character, not a pooled set.
    */
-  identityElements?: { name: string; keys: string[] }[] | undefined;
+  identityElements?: { name: string; keys: string[]; expressions?: string[] | undefined }[] | undefined;
   /** Scene photo to start from (R2 key), if any. */
   sceneKey?: string | undefined;
+  /**
+   * `sceneKey` is a real photo of the venue (the artist's, possibly from another scene at the same
+   * place) and the cast is drawn into it: the keyframe takes the place from it and no person.
+   */
+  sceneIsVenue?: boolean | undefined;
+  /** Music videos: the venue and time of day, held the same in every scene shot there. */
+  venue?: string | undefined;
+  /** Music videos: what the cast wears in this scene, word for word (never trimmed from a prompt). */
+  wardrobe?: string | undefined;
+  /** Lip-synced shots: how the singer really sings, studied from their own videos (mouth, brows, head). */
+  singing?: string | undefined;
   /** Music video lip sync: song key + where this scene sits in it. */
   music?:
     | {

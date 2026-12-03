@@ -70,8 +70,12 @@ export interface CharacterRow {
 export interface SceneCast {
   referenceKeys: string[];
   /** Per-character photos in cast order (identity reference elements for the video model). */
-  elements: { name: string; keys: string[] }[];
+  elements: { name: string; keys: string[]; expressions?: string[] }[];
   profile: string;
+  /** What the cast wears in this scene (its own prompt line, so it is never trimmed off the profile). */
+  wardrobe?: string | undefined;
+  /** How each singer sings, studied from their own videos (for lip-synced and sung shots). */
+  singing?: string | undefined;
   style?: string | undefined;
   /** Cast members with no photos yet: nothing would hold their face from shot to shot. */
   missing?: string[];
@@ -106,14 +110,18 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
     const perCharacter = Math.max(1, Math.floor(MAX_REFERENCES / cast.length));
     // Each person's own photos, grouped by person, in the order the people are listed.
     const referenceKeys = cast.flatMap((character) => character.referenceKeys.slice(0, perCharacter)).slice(0, MAX_REFERENCES);
+    // Their own way of singing, studied from their videos: the face moves like THEM, not a generic
+    // singer. Its own field (the lip-sync and performance prompts carry it), so the profile stays
+    // short enough that the identity lines below are never trimmed.
+    const singing = cast
+      .filter((character) => character.performance?.trim())
+      .map((character) => `${cast.length > 1 ? `${character.name}: ` : ''}${character.performance!.trim().slice(0, 600)}`)
+      .join(' ');
     const profile = cast
       .map((character, index) => {
         const description = character.prompt || character.profile || '';
-        // Their own way of singing, studied from their videos: the face moves like THEM, not a generic singer.
-        const performance = character.performance ? ` When singing, as seen in their own videos: ${character.performance.slice(0, 600)}` : '';
-        return `Person ${index + 1}, ${character.name} (${ROLE_LABEL[character.role]}${character.isArtist ? ', the artist' : ''}): ${description}${performance}`;
+        return `Person ${index + 1}, ${character.name} (${ROLE_LABEL[character.role]}${character.isArtist ? ', the artist' : ''}): ${description}`;
       })
-      .concat(scene.costume ? [`Wardrobe in this scene: ${scene.costume}`] : [])
       .concat(['Faces must match the reference photos exactly (same face shape, features, skin, marks, hairline); do not beautify or idealise.'])
       .concat([
         'The same person in every scene of this video: age, skin tone, hair length, colour and style, facial hair, height and body build never change between shots; only the wardrobe the scene asks for changes.',
@@ -121,10 +129,25 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
       .concat(['A real human being photographed for real: living skin texture, real eyes with moisture and catchlights, genuine emotion in the face; never a cartoon, doll, mannequin, 3D model or painting of them.'])
       .concat(cast.length > 1 ? ['Reference photos are given in the same order as the people above; keep every person distinct and recognisable.'] : [])
       .join('\n');
-    // The video model's identity elements: each person's real photos (never a generated frame).
-    const elements = cast.filter((character) => character.referenceKeys.length > 0).map((character) => ({ name: character.name, keys: character.referenceKeys.slice(0, 4) }));
+    // The video model's identity elements: each person's real photos (never a generated frame), plus
+    // stills of their peak expressions from the videos the artist uploaded of them (real footage of the
+    // same face mid-song: how THEIR brows, eyes and mouth move), used on the singing shots.
+    const elements = cast
+      .filter((character) => character.referenceKeys.length > 0)
+      .map((character) => ({
+        name: character.name,
+        keys: character.referenceKeys.slice(0, 4),
+        ...((character.expressionKeys ?? []).length ? { expressions: character.expressionKeys!.slice(0, 2) } : {}),
+      }));
     const missing = cast.filter((character) => character.referenceKeys.length === 0).map((character) => character.name);
-    out.set(scene.id, { referenceKeys, elements, profile, ...(missing.length ? { missing } : {}) });
+    out.set(scene.id, {
+      referenceKeys,
+      elements,
+      profile,
+      ...(scene.costume?.trim() ? { wardrobe: scene.costume.trim().slice(0, 500) } : {}),
+      ...(singing ? { singing } : {}),
+      ...(missing.length ? { missing } : {}),
+    });
   }
   return out;
 }

@@ -40,12 +40,27 @@ class Canceled extends Error {}
 type CostSpec = Pick<TakeSpec, 'featuresSubject' | 'identityKeys' | 'identityElements' | 'musicVideo' | 'sceneKey' | 'lipSync' | 'music' | 'durationSec' | 'edit'>;
 
 /**
- * Music-video shots with cast animate through the reference model (start frame +
- * one identity element per character); everything else through plain image- or
- * text-to-video.
+ * Shots with a real person in them (a music video's cast, or the creator in any other project)
+ * animate through the reference model: start frame + one identity element per person, so the face
+ * is held by their real photos in every frame, not only in frame one. Everything else goes through
+ * plain image- or text-to-video.
  */
 function usesReferences(settings: StudioSettings, spec: Pick<TakeSpec, 'identityElements' | 'musicVideo'>): boolean {
-  return Boolean(spec.musicVideo && spec.identityElements?.length && settings.models.referenceVideo.enabled);
+  return Boolean(spec.identityElements?.length && settings.models.referenceVideo.enabled);
+}
+
+type IdentityElement = NonNullable<TakeSpec['identityElements']>[number];
+
+/**
+ * A person's identity images for a video model: their real photos, best first. On a singing shot
+ * one still of them singing, taken from a video the artist uploaded of them, takes the last photo's
+ * place: real footage of the same face mid-song, so the model learns how THEIR brows, eyes, cheeks
+ * and mouth move instead of inventing a generic singer. Never a generated frame.
+ */
+export function identityImages(person: IdentityElement, count: number, singing: boolean): string[] {
+  const photos = person.keys.slice(0, count);
+  const still = singing ? person.expressions?.[0] : undefined;
+  return still && photos.length >= 2 ? [...photos.slice(0, -1), still] : photos;
 }
 
 function animationModel(settings: StudioSettings, spec: CostSpec, hasFrame: boolean): StudioModel {
@@ -106,15 +121,16 @@ const REFERENCE_IMAGE_LIMIT = 7;
  */
 async function referenceRequest(
   model: StudioModel,
-  input: { frameKey: string; elements: NonNullable<TakeSpec['identityElements']>; prompt: PromptInput; duration: string | null; aspect: Aspect },
+  input: { frameKey: string; elements: NonNullable<TakeSpec['identityElements']>; prompt: PromptInput; duration: string | null; aspect: Aspect; singing?: boolean },
 ): Promise<Record<string, unknown>> {
   const frameUrl = await readUrl(input.frameKey);
   const aspectRatio = ASPECTS[input.aspect].model;
+  const singing = Boolean(input.singing);
   if (/grok-imagine/.test(model.endpoint)) {
     // Grok reference mode: one flat list, tagged <IMAGE_n> in the prompt.
     const people = input.elements.slice(0, 3);
     const perPerson = Math.max(1, Math.floor((REFERENCE_IMAGE_LIMIT - 1) / people.length));
-    const groups = people.map((person) => person.keys.slice(0, perPerson));
+    const groups = people.map((person) => identityImages(person, perPerson, singing));
     const urls = [frameUrl, ...(await Promise.all(groups.flat().map((key) => referenceUrl(key))))];
     let index = 1;
     const named = people.map((person, i) => {
@@ -135,7 +151,7 @@ async function referenceRequest(
   const perPerson = Math.min(4, Math.max(2, Math.floor((REFERENCE_IMAGE_LIMIT - 1) / people.length)));
   const elements = await Promise.all(
     people.map(async (person) => {
-      const [frontal, ...rest] = person.keys.slice(0, perPerson);
+      const [frontal, ...rest] = identityImages(person, perPerson, singing);
       const frontalUrl = await referenceUrl(frontal!);
       const others = await Promise.all(rest.map((key) => referenceUrl(key)));
       // The model needs at least one reference image besides the frontal one.
@@ -143,7 +159,9 @@ async function referenceRequest(
     }),
   );
   const named = people.map((person, i) => `@Element${i + 1} is ${person.name}`).join('; ');
-  const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame.`;
+  const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame${
+    singing && people.some((person) => person.expressions?.length) ? ', and their face moves while singing the way it does in their element’s singing still' : ''
+  }.`;
   return {
     ...model.extra,
     prompt: motionPrompt({ ...input.prompt, references }),

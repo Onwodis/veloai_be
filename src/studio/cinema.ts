@@ -289,7 +289,30 @@ export interface PromptInput {
    * through each cut instead of stopping and restarting (a cut that flows with the music).
    */
   flow?: { before: string | null; after: string | null } | undefined;
+  /** Music videos: the venue (and time of day); every scene shot there shows the same set. */
+  venue?: string | undefined;
+  /** Music videos: the cast's wardrobe in this scene, word for word. */
+  wardrobe?: string | undefined;
+  /** Lip-synced shots: how this singer really sings, studied from their own videos. */
+  singing?: string | undefined;
+  /** Keyframe: what each reference image is (location photo, identity photos, expression stills), in order. */
+  referenceGuide?: string | undefined;
 }
+
+/** The venue held from scene to scene: the same place must look like the same place. */
+const venueLine = (venue: string | undefined): string =>
+  venue
+    ? `Venue: ${clampText(venue, 160).replace(/\.$/, '')}, the same real place in every scene shot here: same layout, furniture, props, colours and direction of light.`
+    : '';
+
+/** The costume held from scene to scene: never left for the model to invent. */
+const wardrobeLine = (wardrobe: string | undefined): string =>
+  wardrobe
+    ? `Wardrobe, exactly as written: ${clampText(wardrobe, 320).replace(/\.$/, '')}. The same garments, colours, accessories, hair and make-up throughout; nothing added, removed or swapped.`
+    : '';
+
+/** The singer's own way of singing, so the face moves like theirs (not a generic singer). */
+const singingLine = (singing: string | undefined): string => (singing ? `How they really sing, studied from their own videos (match it): ${clampText(singing, 380)}` : '');
 
 /**
  * Shots the audio-driven performance engine films well (the singer's face and upper body large and
@@ -311,14 +334,17 @@ export function performancePrompt(input: PromptInput): string {
     [
       `The person in the image sings this song to the camera ${delivery}${input.lyric ? `: "${clampText(input.lyric, 160)}"` : ''}.`,
       emotion ? `Expression: ${emotion}.` : '',
-      'A real singer: a breath before each phrase, jaw and lips shaped by every vowel and consonant, brows, eyes and cheeks moving on the stressed words, natural head movement and a small sway of the shoulders with the rhythm, hands gesturing as singers do.',
+      'A real singer: a breath before each phrase, jaw and lips shaped by every vowel and consonant (lips fully close on m, b and p), brows, eyes and cheeks moving on the stressed words, natural head movement and a small sway of the shoulders with the rhythm, hands gesturing as singers do.',
+      singingLine(input.singing),
       input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
       'The same person, face, hair, outfit, place and light as in the image throughout; the camera holds steady with a slow, subtle push-in; nobody else sings or talks.',
-      drawn ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.` : 'Photorealistic: real skin texture and pores, no beautifying, no morphing, natural hands.',
+      drawn
+        ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.`
+        : 'Real live-action footage of a real person, indistinguishable from a camera recording: real skin with pores and small imperfections, moist eyes with real catchlights, natural blinks and micro-expressions, teeth and tongue stable, no beautifying, no smoothing, no morphing, natural hands.',
     ]
       .filter(Boolean)
       .join(' '),
-    900,
+    1200,
   );
 }
 
@@ -543,9 +569,13 @@ export function keyframePrompt(input: PromptInput): string {
         : '',
       keep: 0,
     },
+    { text: input.referenceGuide ?? '', keep: 0 },
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 3 },
     { text: `Shot: ${SHOTS[input.shot]}.`, keep: 0 },
     { text: `Scene: ${input.scene}`, keep: 0, scene: true },
+    // Costume and venue are set by this first frame (the video continues it): never trimmed.
+    { text: wardrobeLine(input.wardrobe), keep: 0 },
+    { text: venueLine(input.venue), keep: 6 },
     { text: input.style ? `Look and mood: ${clampText(input.style, 300)}.` : '', keep: 0 },
     // The first frame sets who is around the subject and where: the cast mix and location land here.
     { text: placeLine(input.place), keep: 5 },
@@ -746,6 +776,11 @@ export function motionPrompt(input: PromptInput): string {
       keep: 0,
     },
     { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
+    // The lip-sync pass copies the performer's style from this footage: it should be THEIR style.
+    { text: input.lipSync ? singingLine(input.singing) : '', keep: 9 },
+    // Same outfit and same set as the first frame and as every other shot in this place.
+    { text: wardrobeLine(input.wardrobe), keep: 8 },
+    { text: venueLine(input.venue), keep: 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     { text: input.featuresSubject || input.lipSync ? BLOCKING : '', keep: 0 },
     {

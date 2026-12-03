@@ -777,10 +777,25 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   // Lip-synced performances: sung from the vocal (default) or filmed then synced (Production options).
   const performanceEngine = mvOptions ? parseDirection(mvOptions.direction).performance : 'sung';
 
+  // Venues stay the same from scene to scene: a REAL photo the artist gave for one scene at a venue
+  // is the location reference of every scene shot there (the cast drawn into it). Generated frames
+  // never are: they would carry their rendering into every later shot.
+  const venueOf = (scene: Pick<SceneRow, 'location'>): string => (scene.location ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const venuePhotos = new Map<string, string>();
+  for (const scene of all) {
+    const venue = venueOf(scene);
+    const photo = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
+    if (venue && photo && !venuePhotos.has(venue)) venuePhotos.set(venue, photo);
+  }
+
   const specs = wanted.map((scene) => {
     const cast = casts.get(scene.id);
     if (cast) {
-      const sceneKey = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
+      const ownPhoto = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
+      // Borrowed only when the keyframe model composes the cast into it (otherwise it would be the frame itself).
+      const borrowed = !ownPhoto && settings.models.keyframe.enabled ? venuePhotos.get(venueOf(scene)) : undefined;
+      const sceneKey = ownPhoto ?? borrowed;
+      const venue = scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined;
       if (scene.lipSync && !music) throw AppError.badRequest(`Scene ${scene.position + 1} is lip-synced: upload the song first.`);
       const sceneStart = (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0);
       // Lip-sync audio covers the whole clip the model renders (it can run past the scene; trimmed at assembly).
@@ -810,6 +825,11 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         identityKeys: cast.referenceKeys,
         identityElements: cast.elements.length ? cast.elements : undefined,
         sceneKey,
+        // The cast is drawn into the venue photo (their own or the venue's): the place from it, no person.
+        ...(sceneKey && cast.referenceKeys.length > 0 ? { sceneIsVenue: true } : {}),
+        ...(venue ? { venue } : {}),
+        ...(cast.wardrobe ? { wardrobe: cast.wardrobe } : {}),
+        ...(scene.lipSync && cast.singing ? { singing: cast.singing } : {}),
         music: scene.lipSync && music ? { key: music.key, start: sceneStart, ...(sung ? { vocals: sung.vocals } : {}) } : undefined,
         // Danced, vibed or played on screen but not sung: the music under it rides along (engines that
         // take audio move to it; the finished clip is beat-aligned either way).
@@ -854,6 +874,9 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       style: project.brief.style,
       identityProfile: featuresSubject ? identityProfile : undefined,
       identityKeys: featuresSubject ? identityKeys : [],
+      // The person's real photos as the video model's identity reference too (not only the first
+      // frame), so the face holds in every frame of the shot instead of drifting.
+      ...(featuresSubject && identityKeys.length ? { identityElements: [{ name: 'the subject', keys: identityKeys.slice(0, 4) }] } : {}),
       sceneKey,
       music: scene.lipSync && music ? { key: music.key, start: (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0) } : undefined,
       ...(useLora ? { likeness: { loraKey: useLora.key, triggerWord: useLora.triggerWord } } : {}),
