@@ -26,8 +26,10 @@ import type { AssetRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { getStudioSettings } from '../studio/settings.js';
+import type { Lyrics } from './audio.js';
 import { analyseRhythm, RHYTHM_VERSION, type Rhythm } from './rhythm.js';
 import { access, charged, load, touch } from './service.js';
+import { phrasesOf } from './phrases.js';
 import { readSong, type SongReading } from './songReading.js';
 import { linesIn, songContext } from './songmap.js';
 
@@ -89,6 +91,38 @@ export const lyricVideoPlanSchema = z.strictObject({
   bars: z.boolean().optional(),
   /** The part of the song to export (mix seconds); null = the whole video. */
   range: z.strictObject({ start: z.number().min(0).max(3600), end: z.number().min(0).max(3600) }).nullable().optional(),
+  /**
+   * The arranged lyric cards: the timeline's lyric track, set when the director arranged the song
+   * (which lines share a card, which stand alone, when each comes and goes) or the artist edited a
+   * card. null / missing = built from the lyrics automatically.
+   */
+  cards: z
+    .array(
+      z.strictObject({
+        id: z.string().min(1).max(40),
+        start: z.number().min(0).max(3600),
+        end: z.number().min(0).max(3600),
+        rows: z
+          .array(
+            z.strictObject({
+              text: z.string().max(200),
+              /** The project lyric line it shows (fixes made to that line follow); null = written here. */
+              source: z.number().int().min(0).max(5000).nullable(),
+              /** That line's text when the row was made: a later fix replaces the row unless it was edited here. */
+              sourceText: z.string().max(400).nullable(),
+              /** Each word's [start, end] on the mix (the singer's own timing when it was heard). */
+              words: z.array(z.tuple([z.number().min(0).max(3600), z.number().min(0).max(3600)])).max(80),
+              /** Words (by position) the director marked as carrying the line: lit in the accent colour. */
+              strong: z.array(z.number().int().min(0).max(80)).max(8).optional(),
+            }),
+          )
+          .min(1)
+          .max(2),
+      }),
+    )
+    .max(500)
+    .nullable()
+    .optional(),
 });
 export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
 
@@ -130,6 +164,30 @@ async function saveField(projectId: string, field: 'rhythm' | 'reading', value: 
 }
 
 /** A fingerprint of the lyrics a reading was made from. */
+/**
+ * Each line's heard words (the speech model's own timings, from the transcription), moved onto the
+ * mix with their line: what the cards light word by word, and where the singer breathes.
+ */
+export function heardWordsOf(lyrics: Pick<Lyrics, 'lines' | 'words'> | null | undefined): (line: { start: number; source?: number }) => [number, number][] | null {
+  const heard = lyrics?.words ?? null;
+  const original = lyrics?.lines ?? [];
+  return (line) => {
+    const from = line.source === undefined ? undefined : original[line.source];
+    if (!heard?.length || !from) return null;
+    const inside = heard.filter((word) => word.s >= from.start - 0.25 && word.s < from.end + 0.05);
+    return inside.length ? inside.map((word) => [+(line.start + word.s - from.start).toFixed(3), +(line.start + word.e - from.start).toFixed(3)]) : null;
+  };
+}
+
+/** The video's lyric lines on the mix, each with its project line (source) and its heard words. */
+function videoLinesOf(context: { lines: { start: number; end: number; text: string }[] }, lyrics: Pick<Lyrics, 'lines' | 'words'> | null | undefined) {
+  const wordsOf = heardWordsOf(lyrics);
+  return context.lines.map((line) => {
+    const source = (line as { source?: number }).source;
+    return { start: +line.start.toFixed(3), end: +line.end.toFixed(3), text: line.text, source: source ?? null, words: wordsOf({ start: line.start, ...(source === undefined ? {} : { source }) }) };
+  });
+}
+
 const lyricsKeyOf = (lines: { start: number; text: string }[]): string => {
   let hash = 0;
   for (const line of lines) for (const char of `${line.start.toFixed(1)}|${line.text}\n`) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) | 0;
@@ -165,15 +223,7 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
   const analysis = context.analysis;
   const rhythm = await rhythmFor(projectId, state, mix);
   const { costs } = await getStudioSettings();
-  // Each line's heard words (the speech model's own timings), moved onto the mix with their line.
-  const heard = mv.lyrics?.words ?? null;
-  const original = mv.lyrics?.lines ?? [];
-  const wordsOf = (line: { start: number; source?: number }): [number, number][] | null => {
-    const from = line.source === undefined ? undefined : original[line.source];
-    if (!heard?.length || !from) return null;
-    const inside = heard.filter((word) => word.s >= from.start - 0.25 && word.s < from.end + 0.05);
-    return inside.length ? inside.map((word) => [+(line.start + word.s - from.start).toFixed(3), +(line.start + word.e - from.start).toFixed(3)]) : null;
-  };
+  const videoLines = videoLinesOf(context, mv.lyrics);
   // The amplitude envelope, 2000 points (each the loudest sample of its slice): kicks and swells for the visuals.
   const envelope = analysis?.peaks?.length
     ? (() => {
@@ -208,10 +258,11 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     title: project.title,
     song: mix ? { url: await readUrl(mix.key), durationSec: context.songSeconds ?? mix.meta.durationSec ?? null, start: context.songStart } : null,
     /** On the mix timeline; `source` = the line's index in the project's lyrics (edits go there); `words` = heard word timings. */
-    lines: context.lines.map((line) => {
-      const source = (line as { source?: number }).source;
-      return { start: +line.start.toFixed(3), end: +line.end.toFixed(3), text: line.text, source: source ?? null, words: wordsOf({ start: line.start, ...(source === undefined ? {} : { source }) }) };
-    }),
+    lines: videoLines,
+    /** What the singer sings in one breath (phrases.ts): the units the cards are made of. */
+    phrases: phrasesOf(videoLines),
+    /** The words carry the singer's own timing (else they are estimated: "time the words to the singer"). */
+    wordsTimed: videoLines.some((line) => (line.words?.length ?? 0) > 0),
     /** Drum hits and bass / mid / high curves of the mix (null while it can't be measured). */
     rhythm: rhythm ? { fps: rhythm.fps, low: rhythm.low, mid: rhythm.mid, high: rhythm.high, hits: rhythm.hits } : null,
     /** The director's reading (emotions, key moments); stale once the lyrics changed. */
@@ -257,6 +308,8 @@ export async function readLyricVideoSong(auth: AuthContext, workspaceId: string,
   const rhythm = await rhythmFor(projectId, state, mix);
   const span = { start: context.songStart, end: context.songSeconds ?? analysis.duration };
   const { costs } = await getStudioSettings();
+  // The song as the singer sings it: phrases (one breath each) with their heard timing.
+  const phrases = phrasesOf(videoLinesOf(context, mv.lyrics));
   const result = await charged(auth, workspaceId, projectId, 'MV_LYRIC_READING', costs.mvChat, `Music video · ${project.title.slice(0, 50)}: song reading (lyric video)`, () =>
     readSafely({
       title: project.title,
@@ -269,10 +322,12 @@ export async function readLyricVideoSong(auth: AuthContext, workspaceId: string,
       energy: analysis.energy,
       downbeats: analysis.downbeats,
       hits: rhythm?.hits ?? [],
-      lines: context.lines.map((line) => ({ start: line.start, end: line.end, text: line.text })),
+      lines: phrases.map((phrase) => ({ start: phrase.start, end: phrase.end, text: phrase.text, sungFrom: phrase.heard ? phrase.start : null, sungTo: phrase.heard ? phrase.end : null, heard: phrase.heard ? phrase.words.length : 0 })),
+      heardWords: phrases.some((phrase) => phrase.heard),
     }),
   );
-  const reading: SongReading = { ...result, at: new Date().toISOString(), lyricsKey: lyricsKeyOf(context.lines) };
+  // The phrases it read are kept with it: its card and emphasis indices point into them.
+  const reading: SongReading = { ...result, phrases, at: new Date().toISOString(), lyricsKey: lyricsKeyOf(context.lines) };
   await saveField(projectId, 'reading', reading);
   logger.info({ projectId, arc: reading.arc.length, cues: reading.cues.length }, 'song read for the lyric video');
   return lyricVideoView(auth, workspaceId, projectId);
