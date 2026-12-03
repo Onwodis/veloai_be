@@ -45,6 +45,7 @@ export const COST_UNIT: Record<CostKey, string> = {
   videoEditPerSecond: 'second of video edited',
   characterStill: 'character photo',
   ttsPerSecond: 'second of speech',
+  backupPerGb: 'GB of new data backed up',
 };
 
 const usd = z.number().min(0).max(1000);
@@ -91,6 +92,8 @@ export const DEFAULT_ECONOMICS: StudioEconomicsSettings = {
     characterStill: 0.04,
     // Multilingual TTS is billed per character (~15 characters a second of speech).
     ttsPerSecond: 0.0015,
+    // Cloud storage (R2, $0.015 per GB-month) for a year: what keeping a backed-up GB costs.
+    backupPerGb: 0.18,
   },
 };
 

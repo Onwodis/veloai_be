@@ -31,6 +31,7 @@ import { logger } from '../utils/logger.js';
 import { charactersSentToMe } from '../musicvideo/characterShare.js';
 import { busyReasons } from './busy.js';
 import { cloneProject } from './clone.js';
+import { requireBackup } from '../backup/service.js';
 
 export type OfferKind = 'COPY' | 'TRANSFER';
 export type OfferStatus = 'PENDING' | 'ACCEPTED' | 'RUNNING' | 'DONE' | 'FAILED' | 'DECLINED' | 'CANCELED' | 'EXPIRED';
@@ -172,6 +173,8 @@ export async function createOffer(
   if (project.kind === 'COMMERCIAL') throw AppError.badRequest('Ads belong to a company and its products, so they can’t be sent to another account yet.');
   if (input.confirmTitle.trim().toLowerCase() !== project.title.trim().toLowerCase()) throw AppError.badRequest('Type the project’s name exactly to confirm.');
   const recipient = await resolveExchangeId(auth, input.exchangeId);
+  // Sending it to someone else hands them the cloud copy (a copy for yourself doesn't need one).
+  if (recipient.userId !== auth.userId) await requireBackup(projectId, 'send it to someone');
   if (input.kind === 'TRANSFER') {
     if (!input.code) throw AppError.badRequest('Enter the 6-digit code from your authenticator app to confirm the transfer.');
     await confirmTotp(auth.userId, input.code);
