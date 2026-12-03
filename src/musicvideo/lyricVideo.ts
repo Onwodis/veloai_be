@@ -118,6 +118,15 @@ export const lyricVideoPlanSchema = z.strictObject({
           )
           .min(1)
           .max(2),
+        /** Kept on the timeline but never shown in the video. */
+        hidden: z.boolean().optional(),
+        /** Seconds after the card comes in before its second row does (default 0.5). */
+        rowDelay: z.number().min(0.5).max(60).optional(),
+        /** How long it takes to come in / to go (unset = the style's own entrance and exit). */
+        fadeIn: z.number().min(0).max(30).optional(),
+        fadeOut: z.number().min(0).max(30).optional(),
+        /** Locked on the timeline (can't be moved, trimmed, cut or deleted until unlocked). */
+        locked: z.boolean().optional(),
       }),
     )
     .max(500)
