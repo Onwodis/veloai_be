@@ -34,6 +34,7 @@ import { familyOf, lessonsForShot } from './lessons.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { sceneCasts, type SceneCast } from '../musicvideo/cast.js';
+import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
 import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity, type ProjectRow, type SceneRow, type TakeRow, type TakeSpec } from './types.js';
@@ -51,8 +52,12 @@ interface StoredAnalysis {
 }
 
 async function songAnalysis(projectId: string, assetId: string): Promise<StoredAnalysis | null> {
-  const [row] = await sql<{ audioAnalysis: Record<string, StoredAnalysis> | null }[]>`SELECT audio_analysis FROM mv_projects WHERE project_id = ${projectId}`.catch(() => []);
-  return row?.audioAnalysis?.[assetId] ?? null;
+  const [row] = await sql<{ audioAnalysis: Record<string, StoredAnalysis & { version?: number }> | null }[]>`SELECT audio_analysis FROM mv_projects WHERE project_id = ${projectId}`.catch(() => []);
+  const stored = row?.audioAnalysis?.[assetId] ?? null;
+  if (stored && (stored.version ?? 1) >= ANALYSIS_VERSION) return stored;
+  // Outdated (before v4 every energy value was null and the song one section): measure it again.
+  const context = await songContext(projectId).catch(() => null);
+  return context?.analysis ?? stored;
 }
 
 /** Tempo, section and energy of the song under a shot (energy curve is 0.5 s windows). */
@@ -60,7 +65,8 @@ function rhythmAt(analysis: StoredAnalysis | null, start: number, duration: numb
   if (!analysis) return undefined;
   const from = Math.max(0, Math.floor(start / 0.5));
   const to = Math.min(analysis.energy.length, Math.ceil((start + duration) / 0.5));
-  const window = analysis.energy.slice(from, Math.max(from + 1, to));
+  // Only measured values (a stored null is "unknown", not silence).
+  const window = analysis.energy.slice(from, Math.max(from + 1, to)).filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
   const energy = window.length ? window.reduce((sum, value) => sum + value, 0) / window.length : 0.5;
   const section = analysis.sections.find((item) => start + duration / 2 >= item.start && start + duration / 2 < item.end)?.label ?? 'Verse';
   // The beats and bar starts under the shot, as seconds from its first frame: what dancers, players

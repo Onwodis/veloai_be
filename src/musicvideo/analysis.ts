@@ -19,12 +19,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ffmpeg, ffmpegLog } from '../media/ffmpeg.js';
 import { downloadToFile } from '../services/storage.service.js';
+import { logger } from '../utils/logger.js';
 
 const RATE = 11025;
 /** Waveform resolution: enough detail to stay sharp at 4× zoom on a 5-minute song. */
 const PEAKS = 8000;
-/** Bump when the analysis format changes so cached results are recomputed. */
-export const ANALYSIS_VERSION = 3;
+/**
+ * Bump when the analysis format changes so cached results are recomputed.
+ * 4: the energy curve was read at fractional sample indices (11025 / 2 = 5512.5 per window), which
+ *    made every energy value NaN (stored as null) and every song one "Intro" section; all earlier
+ *    analyses are recomputed on their next use.
+ */
+export const ANALYSIS_VERSION = 4;
 
 export interface AudioAnalysis {
   version?: number;
@@ -329,6 +335,16 @@ export async function analyseAudio(key: string): Promise<AudioAnalysis> {
     await ffmpeg(['-i', source, '-vn', '-ac', '1', '-ar', String(RATE), '-f', 'f32le', pcm]);
     const buffer = await readFile(pcm);
     const data = new Float32Array(buffer.buffer, buffer.byteOffset, Math.floor(buffer.byteLength / 4));
+    // A damaged stream can decode to NaN / ±Infinity samples: silence them, or one bad sample
+    // poisons every sum below (energy, loudness, tempo, key).
+    let damaged = 0;
+    for (let i = 0; i < data.length; i += 1) {
+      if (!Number.isFinite(data[i]!)) {
+        data[i] = 0;
+        damaged += 1;
+      }
+    }
+    if (damaged) logger.warn({ key, damaged }, 'song decoded with non-finite samples (silenced for the analysis)');
     const duration = data.length / RATE;
 
     const block = Math.max(1, Math.floor(data.length / PEAKS));
@@ -347,16 +363,24 @@ export async function analyseAudio(key: string): Promise<AudioAnalysis> {
       samplePeak = Math.max(samplePeak, max, -min);
       peaks.push([+min.toFixed(4), +max.toFixed(4)]);
     }
+    // RMS per 0.5 s. Window edges are whole sample indices (11025 / 2 is not one) placed at exact
+    // half seconds, so the curve never drifts from the song's clock.
     const energy: number[] = [];
-    const window = RATE / 2;
-    for (let start = 0; start < data.length; start += window) {
+    for (let index = 0; ; index += 1) {
+      const start = Math.round(index * RATE * 0.5);
+      if (start >= data.length) break;
+      const end = Math.min(data.length, Math.round((index + 1) * RATE * 0.5));
       let sum = 0;
-      const end = Math.min(data.length, start + window);
-      for (let i = start; i < end; i += 4) sum += data[i]! * data[i]!;
-      energy.push(Math.sqrt(sum / Math.max(1, (end - start) / 4)));
+      let count = 0;
+      for (let i = start; i < end; i += 4) {
+        sum += data[i]! * data[i]!;
+        count += 1;
+      }
+      energy.push(Math.sqrt(sum / Math.max(1, count)));
     }
-    const top = Math.max(1e-6, ...energy);
-    const normalised = energy.map((value) => +(value / top).toFixed(3));
+    let top = 1e-6;
+    for (const value of energy) if (Number.isFinite(value) && value > top) top = value;
+    const normalised = energy.map((value) => (Number.isFinite(value) ? +(value / top).toFixed(3) : 0));
 
     // EBU R128 loudness on the full-quality file.
     let integrated: number | null = null;
