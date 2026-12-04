@@ -103,6 +103,10 @@ export const REALISM =
   'Real people with real imperfections: visible pores, uneven skin tone, small blemishes, moles, fine lines, slight under-eye shadows, flyaway hairs, a little shine on the skin, natural asymmetry of the face. ' +
   'Real clothes with natural folds and fabric texture; a real location, dressed and lived in, with depth and detail.';
 
+/** REALISM in brief, for singing shots (their lip-sync guidance takes most of the prompt). */
+export const REALISM_SINGING =
+  'Real live-action footage of real people: skin with pores and small imperfections, moist eyes with real catchlights, flyaway hairs, real fabric; never smoothed, retouched or AI-looking.';
+
 /**
  * Production value: what separates a premium music video from a phone clip, at every camera energy
  * (natural included). Still real life (real light sources, real places, real skin): never the glossy
@@ -181,6 +185,9 @@ export const BLOCKING =
   'Blocking and continuity: the people move and face exactly as the scene describes, turned toward the camera or toward the action they are playing; ' +
   'nobody turns their back to the camera, faces a wall or door, walks away or leaves frame unless the scene says so. ' +
   'Doors, props, furniture and vehicles stay where the scene puts them; nobody appears or vanishes; wardrobe, hair and anything held stay the same for the whole shot.';
+
+/** BLOCKING for a singing shot, whose lip-sync guidance already keeps the face to the camera. */
+export const BLOCKING_SINGING = 'Continuity: nobody appears or vanishes; the set, props, wardrobe, hair and anything held stay exactly the same for the whole shot.';
 
 /** Extra negatives for a shot with a person in it whose scene doesn't ask them to face away. */
 export function facingNegative(scene: string | undefined): string {
@@ -312,7 +319,7 @@ const wardrobeLine = (wardrobe: string | undefined): string =>
     : '';
 
 /** The singer's own way of singing, so the face moves like theirs (not a generic singer). */
-const singingLine = (singing: string | undefined): string => (singing ? `How they really sing, studied from their own videos (match it): ${clampText(singing, 380)}` : '');
+const singingLine = (singing: string | undefined, max = 380): string => (singing ? `How they really sing, studied from their own videos (match it): ${clampText(singing, max)}` : '');
 
 /**
  * Shots the audio-driven performance engine films well (the singer's face and upper body large and
@@ -335,12 +342,13 @@ export function performancePrompt(input: PromptInput): string {
       `The person in the image sings this song to the camera ${delivery}${input.lyric ? `: "${clampText(input.lyric, 160)}"` : ''}.`,
       emotion ? `Expression: ${emotion}.` : '',
       'A real singer: a breath before each phrase, jaw and lips shaped by every vowel and consonant (lips fully close on m, b and p), brows, eyes and cheeks moving on the stressed words, natural head movement and a small sway of the shoulders with the rhythm, hands gesturing as singers do.',
-      singingLine(input.singing),
-      input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
       'The same person, face, hair, outfit, place and light as in the image throughout; the camera holds steady with a slow, subtle push-in; nobody else sings or talks.',
       drawn
         ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.`
         : 'Real live-action footage of a real person, indistinguishable from a camera recording: real skin with pores and small imperfections, moist eyes with real catchlights, natural blinks and micro-expressions, teeth and tongue stable, no beautifying, no smoothing, no morphing, natural hands.',
+      input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
+      // Last: the one part cut short when the prompt is long.
+      singingLine(input.singing),
     ]
       .filter(Boolean)
       .join(' '),
@@ -436,12 +444,10 @@ export function backgroundStill(input: Pick<PromptInput, 'scene' | 'place'>): st
  *  - No shouted, exaggerated shapes: they have to be redrawn and smear.
  */
 export const LIP_SYNC =
-  'Real singing performance shot for lip sync: the face is large in frame (head and shoulders fill at least a third of the frame height), well lit, turned toward the camera ' +
-  '(never more than a three-quarter view), mouth fully visible and unobstructed (no microphone, hand, hair or object in front of the lips). ' +
-  'The whole face is alive the way a singer’s face is: brows lift and pinch with the phrasing, forehead lines and eye creases form and release, cheeks lift, nostrils flare on the breaths, the throat moves. ' +
-  'The mouth opens only as much as the voice in the song does: relaxed and small on conversational or soft lines, wider only on belted, held notes; between phrases it rests or closes. ' +
-  'Never a constantly open or gaping mouth, never shapes held for the camera; the tension of the voice (strained, tender, cool, joyful) shows in the jaw, lips and eyes the way it would on a real singer. ' +
-  'Head and shoulders move with the phrasing.';
+  'Real singing performance for lip sync: face large in frame (head and shoulders at least a third of the frame height), well lit, toward the camera (at most a three-quarter view), ' +
+  'mouth unobstructed (no microphone, hand or hair over the lips). The face is alive like a singer’s: brows lift and pinch with the phrasing, forehead lines and eye creases form and release, ' +
+  'cheeks lift, nostrils flare on the breaths, the throat moves. The mouth opens only as much as the voice does: small on soft or conversational lines, wider only on belted, held notes, ' +
+  'resting or closed between phrases; never gaping or held open for the camera; the voice’s tension shows in the jaw, lips and eyes. Head and shoulders move with the phrasing.';
 
 /**
  * Soft passages (humming, low choruses, "ooh"s, cool laid-back lines): a real
@@ -777,12 +783,14 @@ export function motionPrompt(input: PromptInput): string {
     },
     { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
     // The lip-sync pass copies the performer's style from this footage: it should be THEIR style.
-    { text: input.lipSync ? singingLine(input.singing) : '', keep: 9 },
-    // Same outfit and same set as the first frame and as every other shot in this place.
-    { text: wardrobeLine(input.wardrobe), keep: 8 },
+    { text: input.lipSync ? singingLine(input.singing, 160) : '', keep: 10 },
+    // Same outfit and same set as the first frame and as every other shot in this place (the first
+    // frame carries them in full; here a compact reminder that outlasts the boilerplate).
+    { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 110 : 160).replace(/\.$/, '')}.` : '', keep: 10 },
     { text: venueLine(input.venue), keep: 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
-    { text: input.featuresSubject || input.lipSync ? BLOCKING : '', keep: 0 },
+    // (A singing shot's lip-sync guidance already holds the face to the camera: only the continuity half.)
+    { text: input.lipSync ? BLOCKING_SINGING : input.featuresSubject ? BLOCKING : '', keep: 0 },
     {
       // The emotion, as what the face does, plus how far to take it.
       text: input.lipSync
@@ -817,8 +825,11 @@ export function motionPrompt(input: PromptInput): string {
     {
       text: animated(input.visual)
         ? `${VISUAL_STYLES[input.visual!].look} Every frame keeps that one style; characters stay recognisable as the people in the references, with believable weight and acting.`
-        : REALISM,
-      keep: animated(input.visual) ? 0 : 7,
+        : input.lipSync
+          ? REALISM_SINGING
+          : REALISM,
+      // Real people with real skin is the standard every shot is judged on: it outlasts the boilerplate.
+      keep: animated(input.visual) ? 0 : 10,
     },
     { text: rhythmLine(input.rhythm, input.scene), keep: grooveKind(input.scene) ? 9 : 6 },
     // The cut flows: the motion carries over from the shot before and into the shot after (not on

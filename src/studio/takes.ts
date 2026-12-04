@@ -110,6 +110,32 @@ export async function referenceUrl(key: string): Promise<string> {
   }
 }
 
+/** Reference images the keyframe model gets (location photo + the cast's photos + a singing still). */
+const KEYFRAME_REFERENCES = 5;
+
+/** Tells the keyframe model what each reference image is, in the order they are given. */
+export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean }): string {
+  if (!input.photos) return '';
+  const parts: string[] = [];
+  let next = 1;
+  if (input.place) {
+    parts.push(
+      input.venue
+        ? `Reference image 1 is a real photo of the location: take the place, set, props and light from it and draw the cast into it; take no person from it.`
+        : `Reference image 1 is the scene photo the creator gave: follow its place, composition and light.`,
+    );
+    next = 2;
+  }
+  const last = next + input.photos - 1;
+  parts.push(input.photos === 1 ? `Reference image ${next} is a real photo of the cast: the identity.` : `Reference images ${next} to ${last} are real photos of the cast: the identity.`);
+  if (input.still) {
+    parts.push(
+      `Reference image ${last + 1} is a still of the same person singing, from their own video: it shows how their face really moves when they sing; use it for the expression only (not the wardrobe, place or light).`,
+    );
+  }
+  return parts.join(' ');
+}
+
 /** Kling O1 reference-to-video: start frame + elements share a 7-image budget. */
 const REFERENCE_IMAGE_LIMIT = 7;
 
@@ -356,6 +382,9 @@ export async function runTake(takeId: string): Promise<void> {
     lessons: spec.lessons,
     look: spec.look,
     flow: spec.flow,
+    venue: spec.venue,
+    wardrobe: spec.wardrobe,
+    singing: syncing ? spec.singing : undefined,
   };
 
   try {
@@ -385,9 +414,17 @@ export async function runTake(takeId: string): Promise<void> {
         } else if (useIdentity) {
           // The scene's own reference (when the artist gave one) and the cast's real photos. Never an
           // earlier generated frame: rebuilding from one copies its rendering and drifts toward an AI look.
-          const references = [...(spec.sceneKey ? [spec.sceneKey] : []), ...spec.identityKeys].slice(0, 5);
+          // A singing shot of one person also gets a still of them singing from their own video (real
+          // footage, never a generated frame) so the first frame's expression is theirs.
+          const place = spec.sceneKey ? [spec.sceneKey] : [];
+          const singer = syncing && (spec.identityElements?.length ?? 0) <= 1 ? spec.identityElements?.[0]?.expressions?.[0] : undefined;
+          const room = KEYFRAME_REFERENCES - place.length;
+          const still = singer && room >= 3 && spec.identityKeys.length >= 2 ? [singer] : [];
+          const photos = spec.identityKeys.slice(0, room - still.length);
+          const references = [...place, ...photos, ...still];
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt(promptInput), image_urls: urls });
+          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0 });
+          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, referenceGuide: guide }), image_urls: urls });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;
         } else {
@@ -525,7 +562,7 @@ export async function runTake(takeId: string): Promise<void> {
         const elements = spec.identityElements;
         input = seedanceReferenceRequest(model, {
           frameUrl: await readUrl(frameKey),
-          people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(person.keys.slice(0, 3).map((key) => referenceUrl(key))) }))),
+          people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(identityImages(person, 3, syncing).map((key) => referenceUrl(key))) }))),
           prompt: (references) => motionPrompt({ ...promptInput, references }),
           negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look }),
           duration: duration.param,
@@ -537,8 +574,8 @@ export async function runTake(takeId: string): Promise<void> {
         nativeVocal = Boolean(vocal);
         engines.push(`identity: ${elements.length} reference(s)${vocal ? ' + the vocal as @Audio1 (native lip sync)' : ''}`);
       } else if (frameKey && model === models.referenceVideo && spec.identityElements?.length) {
-        input = await referenceRequest(model, { frameKey, elements: spec.identityElements, prompt: promptInput, duration: duration.param, aspect: spec.aspect });
-        engines.push(`identity: ${spec.identityElements.length} reference element(s)`);
+        input = await referenceRequest(model, { frameKey, elements: spec.identityElements, prompt: promptInput, duration: duration.param, aspect: spec.aspect, singing: syncing });
+        engines.push(`identity: ${spec.identityElements.length} reference element(s)${syncing && spec.identityElements.some((person) => person.expressions?.length) ? ' + singing stills from their own videos' : ''}`);
       } else {
         input = animationRequest(model, {
           prompt: motionPrompt(promptInput),
@@ -575,7 +612,7 @@ export async function runTake(takeId: string): Promise<void> {
             : videoFamily(extendModel.endpoint) === 'seedance2'
               ? seedanceReferenceRequest(extendModel, {
                   frameUrl: await readUrl(frameKey),
-                  people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(person.keys.slice(0, 3).map((key) => referenceUrl(key))) }))),
+                  people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(identityImages(person, 3, syncing).map((key) => referenceUrl(key))) }))),
                   prompt: (references) => `${motionPrompt({ ...promptInput, references })}${continuation}`,
                   negative,
                   duration: clip.param,
@@ -584,7 +621,7 @@ export async function runTake(takeId: string): Promise<void> {
                   grooveUrl: null,
                   singer: elements[0]?.name ?? null,
                 })
-              : await referenceRequest(extendModel, { frameKey, elements, prompt: { ...promptInput, scene: `${promptInput.scene}${continuation}` }, duration: clip.param, aspect: spec.aspect });
+              : await referenceRequest(extendModel, { frameKey, elements, prompt: { ...promptInput, scene: `${promptInput.scene}${continuation}` }, duration: clip.param, aspect: spec.aspect, singing: syncing });
           const result = await run(`EXTEND_${index}`, extendModel.endpoint, request);
           const segment = join(workDir, `segment-${index}.mp4`);
           await downloadUrl(fal.outputUrl(result, 'video'), segment);

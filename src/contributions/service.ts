@@ -113,7 +113,8 @@ export async function listPushes(auth: AuthContext, workspaceId: string, project
     unpushed: pending ? pending.length : null,
     unpushedSummary: pending?.length ? summarise(pending, false) : null,
     canReview: isCreator(auth, row),
-    autoPush: prefs?.autoPush ?? false,
+    // "Push for me" is on unless the user turned it off.
+    autoPush: prefs?.autoPush ?? true,
   };
 }
 
