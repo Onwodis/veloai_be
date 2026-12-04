@@ -6,6 +6,7 @@
  */
 import { sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
+import { captureFor, lineMatch, type CharacterCapture } from './capturePlan.js';
 import { impliedCast } from './impliedCast.js';
 
 export interface CharacterAttributes {
@@ -117,7 +118,12 @@ export async function fillImpliedCast(projectId: string, scenes: Pick<SceneRow, 
   return cast;
 }
 
-export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume'>[]): Promise<Map<string, SceneCast>> {
+/**
+ * `sung`: the words heard under each scene. A lip-synced scene whose singer did a performance
+ * capture starts from the capture's stills of those very lines (how THEIR face sings them) and
+ * carries what their face does on each line.
+ */
+export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume' | 'lipSync'>[], sung?: (sceneId: string) => string): Promise<Map<string, SceneCast>> {
   const out = new Map<string, SceneCast>();
   const wanted = scenes.filter((scene) => (scene.characterIds ?? []).length > 0);
   if (wanted.length === 0) return out;
@@ -136,9 +142,21 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
     // Their own way of singing, studied from their videos: the face moves like THEM, not a generic
     // singer. Its own field (the lip-sync and performance prompts carry it), so the profile stays
     // short enough that the identity lines below are never trimmed.
+    // The lines this scene sings, as each captured singer sang them.
+    const heard = scene.lipSync && sung ? sung(scene.id) : '';
+    const captured = new Map(
+      cast.map((character) => {
+        const capture = (character as CharacterRow & { capture?: CharacterCapture | null }).capture;
+        return [character.id, heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] }] as const;
+      }),
+    );
     const singing = cast
-      .filter((character) => character.performance?.trim())
-      .map((character) => `${cast.length > 1 ? `${character.name}: ` : ''}${character.performance!.trim().slice(0, 600)}`)
+      .filter((character) => character.performance?.trim() || captured.get(character.id)?.notes.length)
+      .map((character) => {
+        const notes = captured.get(character.id)?.notes ?? [];
+        const line = [character.performance?.trim().slice(0, 600), notes.length ? `On these lines: ${notes.slice(0, 3).join(' ')}`.slice(0, 500) : ''].filter(Boolean).join(' ');
+        return `${cast.length > 1 ? `${character.name}: ` : ''}${line}`;
+      })
       .join(' ');
     const profile = cast
       .map((character, index) => {
@@ -160,7 +178,11 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
       .map((character) => ({
         name: character.name,
         keys: character.referenceKeys.slice(0, 4),
-        ...((character.expressionKeys ?? []).length ? { expressions: character.expressionKeys!.slice(0, 2) } : {}),
+        // This scene's own captured lines first (the expression for exactly these words), then their best stills.
+        ...(() => {
+          const expressions = [...new Set([...(captured.get(character.id)?.stills ?? []), ...(character.expressionKeys ?? [])])].slice(0, 2);
+          return expressions.length ? { expressions } : {};
+        })(),
       }));
     const missing = cast.filter((character) => character.referenceKeys.length === 0).map((character) => character.name);
     out.set(scene.id, {

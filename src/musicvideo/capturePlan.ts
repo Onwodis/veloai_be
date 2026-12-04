@@ -168,3 +168,17 @@ export function lineMatch(captured: readonly { text: string }[], sung: string): 
     return shared / words.length >= 0.6 ? [index] : [];
   });
 }
+
+/** What the character keeps from an approved capture: a still and a note per sung line. */
+export interface CharacterCapture {
+  captureId: string;
+  at: string;
+  lines: { text: string; still: string; note: string }[];
+}
+
+/** Captured lines a lip-synced scene sings: their stills (first) and what the face does on them. */
+export function captureFor(capture: CharacterCapture | null | undefined, matches: number[]): { stills: string[]; notes: string[] } {
+  if (!capture) return { stills: [], notes: [] };
+  const lines = matches.map((index) => capture.lines[index]).filter((line): line is CharacterCapture['lines'][number] => Boolean(line));
+  return { stills: lines.map((line) => line.still), notes: lines.filter((line) => line.note.trim()).map((line) => `On “${line.text.slice(0, 80)}”: ${line.note}`) };
+}

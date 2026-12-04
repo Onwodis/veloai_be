@@ -70,6 +70,7 @@ import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as textCard from './textCard.js';
 import * as intake from './intake.js';
+import * as capture from './capture.js';
 import * as cleanup from '../handover/cleanup.js';
 import * as handover from '../handover/service.js';
 import * as studioModels from '../studio/videoModels.js';
@@ -400,6 +401,25 @@ musicVideoRouter.post('/:projectId/scenes', validate({ params: projectParams, bo
   const { workspaceId, projectId } = p(res, projectParams);
   return { project: await director.addScene(requireAuth(req), workspaceId, projectId, validBody(req, newSceneSchema)) };
 }));
+// Performance capture (musicvideo/capture.ts): the singer records their singing on an emailed link.
+const captureParams = projectParams.extend({ captureId: uuid });
+musicVideoRouter.get('/:projectId/captures', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { captures: await capture.listCaptures(requireAuth(req), workspaceId, projectId) };
+}));
+musicVideoRouter.post('/:projectId/characters/:characterId/capture', validate({ params: characterParams, body: capture.startSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return { captures: await capture.startCapture(requireAuth(req), workspaceId, projectId, characterId, validBody(req, capture.startSchema)) };
+}));
+musicVideoRouter.post('/:projectId/captures/:captureId/resend', validate({ params: captureParams }), send(async (req, res) => {
+  const { workspaceId, projectId, captureId } = p(res, captureParams);
+  return { captures: await capture.resendCapture(requireAuth(req), workspaceId, projectId, captureId) };
+}));
+musicVideoRouter.delete('/:projectId/captures/:captureId', validate({ params: captureParams }), send(async (req, res) => {
+  const { workspaceId, projectId, captureId } = p(res, captureParams);
+  return { captures: await capture.cancelCapture(requireAuth(req), workspaceId, projectId, captureId) };
+}));
+
 // Artist upload link (musicvideo/intake.ts): the public link the artist fills in once.
 musicVideoRouter.get('/:projectId/intake', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);

@@ -723,8 +723,6 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   // A scene whose script has a cast member (or the artist) in it but nobody ticked would be filmed
   // with no identity at all: a stranger. Its cast is read from its words first (and saved).
   if (project.kind === 'MUSIC_VIDEO') await fillImpliedCast(projectId, wanted, !dryRun);
-  // Music video director: each scene's cast (characters + costume) drives identity.
-  const casts = project.kind === 'MUSIC_VIDEO' ? await sceneCasts(projectId, wanted) : new Map<string, SceneCast>();
   // The song's analysis (tempo, sections, energy) so each shot moves with its part of the song.
   const analysis = project.kind === 'MUSIC_VIDEO' && project.musicAssetId ? await songAnalysis(projectId, project.musicAssetId) : null;
   const [mvOptions] =
@@ -756,6 +754,15 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       vocals: lines.map((line) => ({ start: Math.max(0, line.start - start), end: Math.min(seconds, line.end - start) })),
     };
   };
+
+  // Music video director: each scene's cast (characters + costume) drives identity; a lip-synced
+  // scene also gets its singer's performance capture of the very lines it sings.
+  const sungUnder = (sceneId: string): string => {
+    const scene = all.find((item) => item.id === sceneId);
+    if (!scene) return '';
+    return sungIn((project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0), scene.durationSec)?.text ?? '';
+  };
+  const casts = project.kind === 'MUSIC_VIDEO' ? await sceneCasts(projectId, wanted, sungUnder) : new Map<string, SceneCast>();
 
   // Character consistency: a cast member without photos would be a different person in every shot.
   const faceless = [...new Set([...casts.values()].flatMap((cast) => cast.missing ?? []))];

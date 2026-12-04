@@ -56,6 +56,8 @@ const LEFT_OUT = new Set([
   'project_undo',
   'share_links',
   'mv_intake_links',
+  // Performance capture sessions: the singer's raw recordings and links (the approved guide lives on the character).
+  'mv_captures',
   'watermark_removals',
   'mv_character_shares',
   'project_offers',
