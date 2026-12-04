@@ -145,19 +145,28 @@ export const VISUAL_STYLES = {
   human: { label: 'Real people (live action)', look: '' },
   'animated-3d': {
     label: '3D animated film',
-    look: 'Stylised 3D animated feature-film look: appealing characters with slightly exaggerated, expressive proportions, smooth sculpted forms, soft global illumination and warm rim light, rich saturated colour, detailed stylised sets.',
+    look:
+      'Stylised 3D animated feature-film look: appealing characters with slightly exaggerated, expressive proportions, smooth sculpted forms, soft global illumination and warm rim light, rich saturated colour, detailed stylised sets. ' +
+      'Breathtaking, alive environments that grab the eye in the first second: deep layered depth with atmospheric perspective, volumetric light shafts through the set, sky and weather with drama (towering clouds lit gold, a huge moon, a storm breaking), particles drifting in the light (dust, embers, petals, snow), everything in the background moving gently.',
   },
   anime: {
     label: 'Anime',
-    look: 'Hand-drawn anime look: clean confident line art, cel shading with soft gradients, expressive eyes, richly painted backgrounds, dynamic composition, the polish of a high-end animated film.',
+    look:
+      'Hand-drawn anime look: clean confident line art, cel shading with soft gradients, expressive eyes, dynamic composition, the polish of a high-end anime feature film. ' +
+      'Breathtaking hand-painted backgrounds that grab the eye: vast luminous skies with towering cumulus clouds rim-lit by the sun, golden-hour or deep star-filled night skies, crepuscular light rays, lens-glow and sparkles, cherry petals or leaves swirling on the wind, glittering city lights, deep layered parallax; the background is always alive (clouds drifting, petals falling, light flickering). ' +
+      'On the big musical moments: impact frames with radial speed lines and a burst of light.',
   },
   comic: {
     label: 'Comic book',
-    look: 'Comic-book look: bold ink outlines, halftone shading, flat punchy blocks of colour, dramatic graphic framing, kinetic and stylised.',
+    look:
+      'Comic-book look: bold ink outlines, halftone shading, flat punchy blocks of colour, dramatic graphic framing, kinetic and stylised. ' +
+      'Explosive graphic backgrounds: sunburst rays, Ben-Day dot skies, dramatic perspective cityscapes, speed lines and action bursts on the big moments, colour that pops off the page.',
   },
   clay: {
     label: 'Clay animation',
-    look: 'Stop-motion clay animation look: handmade plasticine characters and miniature sets with visible fingerprints and texture, miniature lighting, charming tactile imperfection.',
+    look:
+      'Stop-motion clay animation look: handmade plasticine characters and miniature sets with visible fingerprints and texture, miniature lighting, charming tactile imperfection. ' +
+      'Enchanting miniature worlds: handcrafted skies of cotton-wool clouds and paper stars, tiny practical lights glowing in the set, rich layered depth, little moving details everywhere (a turning windmill, a flickering lamp, drifting paper snow).',
   },
 } as const;
 export type VisualStyle = keyof typeof VISUAL_STYLES;
@@ -210,7 +219,9 @@ export function negativePrompt(
   } = {},
 ): string {
   const artifacts = options.look === 'glossy' ? NEGATIVE_ARTIFACTS.replace(/glowing light, |neon overload, |excessive haze, |heavy bloom, /g, '') : NEGATIVE_ARTIFACTS;
-  const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + artifacts + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
+  // Painted light (glows, haze, sparkle, saturated colour) is the point of an animated look: only live action avoids it.
+  const drawn = animated(options.visual) ? artifacts.replace(/glowing light, |excessive haze, |heavy bloom, |neon overload, |oversaturated, |lens flare overload, |epic cinematic look, /g, '') : artifacts;
+  const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + drawn + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
   // Lip-synced shots already ban every turned-away view; other shots with people get it unless the scene asks.
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
   return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + base;

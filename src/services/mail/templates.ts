@@ -229,7 +229,7 @@ export function artistIntakeMail(params: { project: string; from: string; song: 
 
 /* ------------------------------------------------------------------ performance capture */
 
-/** To the singer: the recording link (30 minutes), first time or for the parts to sing again. */
+/** To the singer: the recording link (a 30-minute window for recording the guide only), first time or for the parts to sing again. */
 export function captureInviteMail(params: {
   singer: string;
   from: string;
@@ -244,14 +244,14 @@ export function captureInviteMail(params: {
   const heading = again ? 'A few parts to sing again' : `${params.from} invites you to a performance capture`;
   const list = again ? params.retakes!.map((item) => `Part ${item.part + 1}: ${item.reason}`).join(' · ') : '';
   const intro = again
-    ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. Your earlier link no longer works; this one is open for ${params.minutes} minutes.`
+    ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. Your earlier link no longer works. This one gives you ${params.minutes} minutes to record those parts; nothing else about the video is on a clock.`
     : `For the music video “${params.project}”, record yourself singing along to the song on camera, in ${params.parts} short part${params.parts === 1 ? '' : 's'}. ` +
       `It guides how your face and lips move in the singing shots (your look on screen comes from your casting photos). Use a phone or laptop with a camera, wear headphones, face a window or a lamp. ` +
-      `The link is open for ${params.minutes} minutes.${params.message ? ` Note from ${params.from}: ${params.message}` : ''}`;
+      `This link gives you ${params.minutes} minutes from this email to record the singing guide (about ${Math.max(5, params.parts * 2)} minutes of actual singing). That window is only for the recording: the video itself is made afterwards, with no deadline for you.${params.message ? ` Note from ${params.from}: ${params.message}` : ''}`;
   return {
     template: again ? 'capture_retakes' : 'capture_invite',
     subject: again ? `${env.APP_NAME}: ${params.retakes!.length} part${params.retakes!.length === 1 ? '' : 's'} to sing again for “${params.project}”` : `${env.APP_NAME}: record your performance for “${params.project}”`,
-    html: layout({ heading, intro, cta: { label: again ? 'Record the parts again' : 'Start recording', url: params.url }, outro: `The link stops working after ${params.minutes} minutes. If it runs out, ask ${params.from} for a new one.` }),
+    html: layout({ heading, intro, cta: { label: again ? 'Record the parts again' : 'Start recording', url: params.url }, outro: `The ${params.minutes}-minute window is for recording the guide only. If it runs out before you finish, ask ${params.from} for a new link: the parts you already passed are kept.` }),
     text: `${intro}
 
 ${params.url}`,

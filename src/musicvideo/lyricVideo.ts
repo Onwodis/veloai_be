@@ -59,6 +59,8 @@ export const lyricVideoPlanSchema = z.strictObject({
   oneBackground: id.nullable(),
   font: id,
   textSize: z.number().min(0.5).max(2),
+  /** The gap between words, times the default (0.3 em at least); optional: older plans use 1. */
+  wordSpacing: z.number().min(0.6).max(2.5).optional(),
   position: z.enum(['center', 'lower', 'upper']),
   uppercase: z.boolean(),
   glow: z.number().min(0).max(2),

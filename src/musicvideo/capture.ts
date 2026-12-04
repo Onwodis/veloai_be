@@ -1,7 +1,9 @@
 /**
  * Performance capture: the lead singer's real expressions and lip movement, recorded on a link.
  *
- * The creator sends the singer a link by email (open 30 minutes; one link at a time). On it, with no
+ * The creator sends the singer a link by email (one link at a time). The link's 30 minutes are only the
+ * window for recording the singing guide, never a limit on the project: the checks, the director's
+ * review and everything made from it afterwards take as long as they take. On it, with no
  * account, the singer records themselves on camera singing along to the song, part by part (consecutive
  * lines, up to ~30 s each), coached by the director on the parts that need care (fast lines, ad-libs,
  * pidgin, held notes). Every part is checked as soon as it is sent:
@@ -44,6 +46,8 @@ import { access, charged, load, loadCharacter } from './service.js';
 
 /** How long a link stays open. */
 export const LINK_MINUTES = 30;
+/** A part recorded just before the window closed can still be sent (and the session finished) this long after. */
+export const SEND_GRACE_MINUTES = 10;
 /** Links the director sends on its own for retakes; after that the creator resends. */
 const AUTO_ROUNDS = 4;
 const UPLOAD_GRANTS = 80;
@@ -170,7 +174,8 @@ const ReviewSchema = z.object({
 const linkUrl = (token: string): string => `${env.WEB_APP_URL}/performance-capture/${token}`;
 const folder = (row: Pick<CaptureRow, 'workspaceId' | 'projectId' | 'id'>): string => `${keys.studio(row.workspaceId, row.projectId)}/captures/${row.id}/`;
 const newToken = (): string => randomBytes(24).toString('base64url');
-const isOpen = (row: CaptureRow): boolean => row.status === 'OPEN' && Boolean(row.token) && Boolean(row.expiresAt && row.expiresAt.getTime() > Date.now());
+const isOpen = (row: CaptureRow, graceMinutes = 0): boolean =>
+  row.status === 'OPEN' && Boolean(row.token) && Boolean(row.expiresAt && row.expiresAt.getTime() + graceMinutes * 60_000 > Date.now());
 
 async function byId(captureId: string): Promise<CaptureRow> {
   const [row] = await sql<CaptureRow[]>`SELECT * FROM mv_captures WHERE id = ${captureId}`;
@@ -373,10 +378,15 @@ async function byToken(token: string): Promise<CaptureRow | { replaced: true }> 
   throw AppError.notFound('Recording link');
 }
 
-async function openRow(token: string): Promise<CaptureRow> {
+/** The link, open for recording (`sending`: also in the grace after the window, to send what was recorded in time). */
+async function openRow(token: string, sending = false): Promise<CaptureRow> {
   const row = await byToken(token);
   if ('replaced' in row) throw AppError.conflict('This link was replaced by a newer one: check your email for the latest link.');
-  if (!isOpen(row)) throw AppError.conflict(row.status === 'OPEN' ? 'This link has expired (links last 30 minutes). Ask for a new one.' : 'This link is closed.');
+  if (!isOpen(row, sending ? SEND_GRACE_MINUTES : 0)) {
+    throw AppError.conflict(
+      row.status === 'OPEN' ? `The ${LINK_MINUTES}-minute window for recording the singing guide has closed. Ask for a new link: the parts that passed are kept.` : 'This link is closed.',
+    );
+  }
   return row;
 }
 
@@ -389,7 +399,7 @@ export async function publicCapture(token: string) {
   const [project] = await sql<{ title: string; artistName: string | null }[]>`
     SELECT p.title, m.artist_name FROM studio_projects p LEFT JOIN mv_projects m ON m.project_id = p.id WHERE p.id = ${row.projectId}`;
   const owner = await prisma.user.findUnique({ where: { id: row.createdBy }, select: { displayName: true } });
-  const status = row.status === 'OPEN' && !isOpen(row) ? 'EXPIRED' : row.status;
+  const status = row.status === 'OPEN' && !isOpen(row, SEND_GRACE_MINUTES) ? 'EXPIRED' : row.status;
   return {
     status,
     project: { title: project?.title ?? 'Music video', artist: project?.artistName ?? '' },
@@ -425,7 +435,7 @@ export async function captureConsent(token: string, name: string, ip: string | n
 
 /** A one-shot upload address for one part's recording. */
 export async function captureUpload(token: string, partIndex: number, input: z.infer<typeof uploadSchema>) {
-  const row = await openRow(token);
+  const row = await openRow(token, true);
   if (!row.consentAt) throw AppError.badRequest('Agree to how the recording is used first.');
   if (!row.askParts.includes(partIndex)) throw AppError.badRequest('This link does not ask for that part.');
   const type = input.contentType.toLowerCase().split(';')[0]!.trim();
@@ -440,7 +450,7 @@ export async function captureUpload(token: string, partIndex: number, input: z.i
 
 /** A part's recording arrived: it is checked now (the page follows its status). */
 export async function captureDone(token: string, partIndex: number, input: z.infer<typeof doneSchema>) {
-  const row = await openRow(token);
+  const row = await openRow(token, true);
   if (!row.askParts.includes(partIndex)) throw AppError.badRequest('This link does not ask for that part.');
   if (!input.key.startsWith(`${folder(row)}part-${partIndex}/`)) throw AppError.badRequest('That recording does not belong to this part. Record it again.');
   if (!(await headObject(input.key))) throw AppError.badRequest('The recording has not finished uploading.');
@@ -459,7 +469,7 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
 
 /** Every part passed: the director reviews the whole session. */
 export async function captureFinish(token: string) {
-  const row = await openRow(token);
+  const row = await openRow(token, true);
   const waiting = row.askParts.filter((index) => row.takes[String(index)]?.status !== 'OK');
   if (waiting.length) throw AppError.badRequest(`Part ${waiting.map((index) => index + 1).join(', ')} still need${waiting.length === 1 ? 's' : ''} a take that passes the check.`);
   await sql`UPDATE mv_captures SET status = 'REVIEWING', reviewing_at = now(), updated_at = now() WHERE id = ${row.id} AND status = 'OPEN'`;
