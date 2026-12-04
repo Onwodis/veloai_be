@@ -45,11 +45,23 @@ const COPIED = [
   'mv_remixes',
   'ad_projects',
   'ad_messages',
+  // The project's own lessons (studio/lessons.ts: corrections its next prompts carry); global ones have no project and stay shared.
+  'studio_lessons',
 ] as const;
 type CopiedTable = (typeof COPIED)[number];
 
 /** Deliberately not copied: the sender's history, public links, upload links, payments, share records, hand-overs. */
-const LEFT_OUT = new Set(['project_pushes', 'project_undo', 'share_links', 'mv_intake_links', 'watermark_removals', 'mv_character_shares', 'project_offers']);
+const LEFT_OUT = new Set([
+  'project_pushes',
+  'project_undo',
+  'share_links',
+  'mv_intake_links',
+  'watermark_removals',
+  'mv_character_shares',
+  'project_offers',
+  // The sender's paid cloud restore points (backup/service.ts): the copy makes its own.
+  'project_backups',
+]);
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 /** Storage keys inside row text (keys only ever hold these characters: names are sanitised on upload). */

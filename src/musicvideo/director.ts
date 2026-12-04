@@ -17,7 +17,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { PERFORMANCE_EMOTION_IDS, PERFORMANCE_EMOTIONS, SHOT_IDS, SHOTS, TRANSITION_IDS, VISUAL_STYLES, type VisualStyle } from '../studio/cinema.js';
 import { craftFor } from '../studio/craft.js';
-import { parse, photoBlock } from '../studio/director.js';
+import { parse, photoBlock, realFootage } from '../studio/director.js';
 import { logger } from '../utils/logger.js';
 import { ROLE_LABEL, type CharacterRow } from './cast.js';
 import { groundBeats, type GroundLine } from './grounding.js';
@@ -368,11 +368,25 @@ const shotGuide = `Shot ids: ${Object.entries(SHOTS)
   .map(([id, text]) => `${id} = ${text}`)
   .join('; ')}.`;
 
-export async function expandScene(context: DirectorContext, draft: { kind: string; description: string; notes?: string | undefined }): Promise<PlannedMvScene & { engine: string }> {
+/** The one-scene plan also says how many shots the idea really needs (shotSplit.ts: the artist is offered a split). */
+const ExpandSchema = PlannedScene.extend({
+  beats: z.array(z.string()).describe("Every distinct moment of the artist's idea, in order, a few words each (one per action or place). Nothing left out."),
+  shotsNeeded: z
+    .number()
+    .int()
+    .describe('How many separate shots (one clear action each, up to 10 s) it takes to show EVERYTHING the idea says. 1 when it fits one shot.'),
+});
+
+export async function expandScene(
+  context: DirectorContext,
+  draft: { kind: string; description: string; notes?: string | undefined },
+): Promise<PlannedMvScene & { engine: string; beats: string[]; shotsNeeded: number }> {
   const { data, engine } = await parse(
     'music-video',
-    PlannedScene,
-    `You are a music-video director turning the artist's scene idea into a shootable plan for photoreal AI video. Keep their intent; add what a DP needs. ${RULES} ${shotGuide}`,
+    ExpandSchema,
+    `You are a music-video director turning the artist's scene idea into a shootable plan for photoreal AI video. Keep their intent; add what a DP needs. ` +
+      'One scene is one shot. Never squeeze or summarise the idea: when it holds more moments than one shot can show, still write every moment of it, in order, and set shotsNeeded to the shots it needs ' +
+      `(the artist is then offered a split into one scene per shot, with the same cast, wardrobe and place). ${RULES} ${shotGuide}`,
     [
       {
         type: 'text',
@@ -382,7 +396,106 @@ export async function expandScene(context: DirectorContext, draft: { kind: strin
     { cache: true },
   );
   const { characterIndexes, ...rest } = data;
-  return { ...rest, durationSec: clampDuration(rest.durationSec), characterIds: idsFor(characterIndexes, context), engine };
+  return { ...rest, shotsNeeded: Math.max(1, Math.min(6, rest.shotsNeeded)), durationSec: clampDuration(rest.durationSec), characterIds: idsFor(characterIndexes, context), engine };
+}
+
+/* ------------------------------------------------------------------ one scene → several shots */
+
+const SplitPartSchema = PlannedScene.pick({
+  title: true,
+  subtitle: true,
+  description: true,
+  prompt: true,
+  shot: true,
+  transition: true,
+  durationSec: true,
+  characterIndexes: true,
+  lipSync: true,
+  lyric: true,
+  mode: true,
+  emotion: true,
+  intensity: true,
+}).extend({ beats: z.array(z.number().int()).describe('Indexes (B0, B1…) of the moments this shot shows') });
+
+const SplitSchema = z.object({
+  beats: z.array(z.string()).describe('Every distinct moment of the script, in order, a few words each (one per action or place). Nothing left out, nothing added.'),
+  verdict: z.enum(['ONE_SHOT', 'SPLIT']).describe('ONE_SHOT when one shot of up to 10 s shows the whole script clearly; SPLIT when it needs more'),
+  why: z.string().describe('For the artist, 2-4 plain sentences: how many moments the script holds, why one shot can or cannot show them, and how the split keeps the story and the people the same.'),
+  parts: z.array(SplitPartSchema).describe('When SPLIT: 2-6 consecutive scenes, one shot each, in story order, together showing every moment. When ONE_SHOT: empty.'),
+});
+
+export interface SceneToSplit {
+  kind: string;
+  description: string;
+  prompt: string;
+  durationSec: number;
+  characterIds: string[];
+  costume: string | null;
+  location: string | null;
+  timeOfDay: string | null;
+  lyric: string | null;
+  mode: string | null;
+  lipSync: boolean;
+}
+
+export interface SplitResult {
+  verdict: 'ONE_SHOT' | 'SPLIT';
+  beats: string[];
+  why: string;
+  parts: (Omit<z.infer<typeof SplitPartSchema>, 'characterIndexes' | 'beats'> & { characterIds: string[]; shows: string[] })[];
+  engine: string;
+}
+
+const SPLIT_ROLE =
+  'You are a music-video director and script supervisor. A video model films ONE shot per scene: up to 10 s, one clear action. A script with more moments than that is squeezed: ' +
+  'the model summarises it, skips moments or acts out only the first. Read the scene and list its moments. If one shot shows them all clearly, the verdict is ONE_SHOT. ' +
+  'If not, break it into consecutive scenes, one shot each, that together show EVERY moment of the script in its order: never summarise, merge away or drop a moment, never add new story. ' +
+  'Continuity is everything: the same people (only from the scene\'s cast), the SAME wardrobe written word for word in every part\'s prompt, the same place, time of day and light; ' +
+  'each part starts exactly where the previous one ends (say where the person is, what they hold and which way they face at the hand-off) and the transition between parts is a cut or a match cut. ' +
+  'Vary the shot size or angle from part to part. Each part 3-10 s; together about the scene\'s current length, more only when the moments need it. ' +
+  "Give each part the lyric heard under it, in order. A lip-synced part follows the lip-sync rules; the others keep the scene's mode.";
+
+/** The director splits one scene's script into one scene per shot (or says it fits one shot). */
+export async function splitScene(context: DirectorContext, scene: SceneToSplit): Promise<SplitResult> {
+  const cast = scene.characterIds.map((id) => context.characters.findIndex((character) => character.id === id)).filter((index) => index >= 0);
+  const block =
+    `<scene kind="${scene.kind}" seconds="${scene.durationSec}" mode="${scene.mode ?? ''}" lip_sync="${scene.lipSync}">\n` +
+    `<script>${scene.prompt}</script>\n<what_happens>${scene.description}</what_happens>\n` +
+    `<cast>${cast.length ? cast.map((index) => `C${index} ${context.characters[index]!.name}`).join(', ') : 'nobody (an atmosphere shot)'}</cast>\n` +
+    `<wardrobe>${scene.costume ?? ''}</wardrobe>\n<place>${scene.location ?? ''}</place>\n<time_of_day>${scene.timeOfDay ?? ''}</time_of_day>\n<lyric>${scene.lyric ?? ''}</lyric>\n</scene>`;
+  const ask = async (feedback?: string) =>
+    parse('music-video', SplitSchema, `${SPLIT_ROLE} ${RULES} ${shotGuide}`, [
+      { type: 'text', text: `${contextText(context)}\n\n${block}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
+    ], { cache: true });
+  let { data, engine } = await ask();
+  const lost = (result: typeof data): number[] => {
+    const shown = new Set(result.parts.flatMap((part) => part.beats));
+    return result.beats.map((_, index) => index).filter((index) => !shown.has(index));
+  };
+  // One repair pass when the split drops a moment (the whole point is that nothing is lost).
+  if (data.verdict === 'SPLIT' && data.parts.length >= 2 && lost(data).length) {
+    const missing = lost(data);
+    logger.info({ missing: missing.length }, 'scene split: a moment was dropped, asking again');
+    const second = await ask(`Your split left out ${missing.map((index) => `B${index} "${data.beats[index]}"`).join(', ')}. Every moment must be shown by a part, in order.`).catch(() => null);
+    if (second && lost(second.data).length < missing.length) ({ data, engine } = second);
+  }
+  const allowed = new Set(scene.characterIds);
+  const parts =
+    data.verdict === 'SPLIT'
+      ? data.parts.slice(0, 6).map(({ characterIndexes, beats, ...part }) => {
+          // Only the scene's own cast (a part may focus on fewer of them); an atmosphere scene stays without people.
+          const ids = idsFor(characterIndexes, context).filter((id) => allowed.has(id));
+          return {
+            ...part,
+            prompt: realFootage(part.prompt),
+            durationSec: clampDuration(part.durationSec),
+            characterIds: ids,
+            lipSync: part.lipSync && ids.length > 0,
+            shows: beats.flatMap((index) => (data.beats[index] ? [data.beats[index]!] : [])),
+          };
+        })
+      : [];
+  return { verdict: parts.length >= 2 ? 'SPLIT' : 'ONE_SHOT', beats: data.beats, why: data.why, parts, engine };
 }
 
 const clampDuration = (value: number): number => Math.min(10, Math.max(3, Math.round(value * 2) / 2));
@@ -714,6 +827,8 @@ export async function storyboard(
         const scene = written[offset] ? { ...written[offset]!, kind: item.kind, startSec: item.startSec } : fromBeat(item);
         // Only people who exist: a scene that names anyone outside the cast takes its (grounded) beat's cast.
         if (scene.characterIndexes.some((index) => !Number.isInteger(index) || index < 0 || index >= context.characters.length)) scene.characterIndexes = [...item.characterIndexes];
+        // Real footage, described: no "cinematic / epic / 8k" words pulling the model toward the AI look.
+        scene.prompt = realFootage(scene.prompt);
         // Continuity: the sequence's wardrobe and set are the same in every scene of it.
         const look = lookFor(outline, item);
         if (look) {
@@ -801,7 +916,7 @@ export async function rewriteScenes(
       const before = board.scenes[index - 1];
       const samePlace = before?.location && key(before.location) === key(scene.location);
       const costume = samePlace && before?.costume ? before.costume : scene.costume;
-      out.set(index, { ...scene, costume, characterIds: idsFor(characterIndexes, context) });
+      out.set(index, { ...scene, prompt: realFootage(scene.prompt), costume, characterIds: idsFor(characterIndexes, context) });
       titles.set(index, scene.title);
       // The board now shows the new script, so the next batch builds on it.
       board.scenes[index] = { ...board.scenes[index]!, description: scene.description, prompt: scene.prompt, location: scene.location, costume };

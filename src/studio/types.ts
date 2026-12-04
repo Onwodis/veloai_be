@@ -185,6 +185,10 @@ export interface SceneRow {
   transitionMode: 'MANUAL' | 'AI';
   /** Music videos: burn the lyric subtitles over this scene (when subtitles are on). */
   subtitles?: boolean;
+  /** Music videos: how this scene's lyrics are drawn (musicvideo/lyricStyles.ts; null = the project's). */
+  lyricStyle?: string | null;
+  /** Music videos: one scene = one shot: advice, the director's split, or "keep as one" (migration 065). */
+  split?: import('../musicvideo/shotSplit.js').SplitState | null;
   /** The creator's reference video for this scene (migration 051): see sceneReference.ts. */
   reference?: import('./sceneReference.js').SceneReference | null;
   /** CapCut-style clip edits (migration 016): see clipEdits.ts. */

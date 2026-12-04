@@ -33,7 +33,8 @@ import { getVideoModelSettings, withModelPicks } from './videoModels.js';
 import { familyOf, lessonsForShot } from './lessons.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
-import { sceneCasts, type SceneCast } from '../musicvideo/cast.js';
+import { fillImpliedCast, sceneCasts, type SceneCast } from '../musicvideo/cast.js';
+import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
@@ -239,6 +240,9 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         lyric: scene.lyric ?? null,
         transitionMode: scene.transitionMode ?? 'AI',
         subtitles: scene.subtitles ?? true,
+        lyricStyle: scene.lyricStyle ?? null,
+        // One scene = one shot: the free advice and the director's split, while they fit the script.
+        split: { advice: splitAdvice(scene), proposal: currentProposal(scene) },
         edits: parseEdits(scene.edits),
         mode: scene.mode ?? null,
         emotion: scene.emotion ?? null,
@@ -716,6 +720,9 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   const music = project.musicAssetId ? byId.get(project.musicAssetId) : undefined;
   const starts = sceneStarts(all);
 
+  // A scene whose script has a cast member (or the artist) in it but nobody ticked would be filmed
+  // with no identity at all: a stranger. Its cast is read from its words first (and saved).
+  if (project.kind === 'MUSIC_VIDEO') await fillImpliedCast(projectId, wanted, !dryRun);
   // Music video director: each scene's cast (characters + costume) drives identity.
   const casts = project.kind === 'MUSIC_VIDEO' ? await sceneCasts(projectId, wanted) : new Map<string, SceneCast>();
   // The song's analysis (tempo, sections, energy) so each shot moves with its part of the song.

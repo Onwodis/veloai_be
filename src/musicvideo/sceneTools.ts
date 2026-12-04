@@ -13,6 +13,10 @@
  *               and points"). Lip sync can be switched on so the new shot
  *               sings this scene's part of the song. It is shot like any
  *               scene (price shown first).
+ *   split       one scene = one shot: the director proposes breaking a script
+ *               that holds several moments into one scene per moment (same
+ *               cast, wardrobe, place and light, every moment kept), and the
+ *               artist applies it or keeps the scene as one shot (shotSplit.ts).
  */
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -24,7 +28,11 @@ import { copyObject, deleteObject, downloadToFile, keys, listObjects, uploadFile
 import * as studio from '../studio/service.js';
 import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
-import { access, assertStage, load, normalizeOrder, SCENE_STAGES, stopSequence, touch, view } from './service.js';
+import { getStudioSettings } from '../studio/settings.js';
+import { ACTIVE_TAKE, type SceneRow, type TakeRow } from '../studio/types.js';
+import { splitScene } from './director.js';
+import { access, assertStage, charged, directorContext, load, normalizeOrder, SCENE_STAGES, stopSequence, touch, view } from './service.js';
+import { currentProposal, scriptBasis, type SplitPart, type SplitState } from './shotSplit.js';
 
 /** Columns a copy must not carry over (identity, order, approvals, the chosen take, timestamps). */
 const SKIP_SCENE = new Set(['id', 'position', 'selected_take_id', 'approved_at', 'shot_approved_at', 'created_at', 'updated_at']);
@@ -213,4 +221,124 @@ export async function deleteAllVideos(
   }
   await touch(projectId);
   return { project: await view(auth, workspaceId, projectId), deleted: { takes: finished.length, masters, clips, coldOpen } };
+}
+
+/* ------------------------------------------------------------------ one scene → several shots */
+
+async function splitSceneRow(projectId: string, sceneId: string): Promise<SceneRow> {
+  const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
+  if (!scene) throw AppError.notFound('Scene');
+  return scene;
+}
+
+/** The director reads the script and proposes one scene per shot (or says it fits one). Charged like a scene plan. */
+export async function proposeSplit(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string) {
+  await access(auth, workspaceId, true);
+  const { project, mv } = await load(workspaceId, projectId);
+  assertStage(mv, ...SCENE_STAGES);
+  const scene = await splitSceneRow(projectId, sceneId);
+  const script = (scene.prompt ?? '').trim() || scene.description.trim();
+  if (script.length < 10) throw AppError.badRequest('This scene has no script yet: plan it first, then ask for a split.');
+  const context = await directorContext(project, mv);
+  const { costs } = await getStudioSettings();
+  const result = await charged(auth, workspaceId, projectId, 'MV_SCENE', costs.mvScene, `Music video · ${project.title.slice(0, 50)}: scene ${scene.position + 1} split`, () =>
+    splitScene(context, {
+      kind: scene.kind,
+      description: scene.description,
+      prompt: script,
+      durationSec: scene.durationSec,
+      characterIds: scene.characterIds ?? [],
+      costume: scene.costume ?? null,
+      location: scene.location ?? null,
+      timeOfDay: scene.timeOfDay ?? null,
+      lyric: scene.lyric ?? null,
+      mode: scene.mode ?? null,
+      lipSync: scene.lipSync,
+    }),
+  );
+  const parts: SplitPart[] = result.parts.map((part) => ({
+    title: part.title.slice(0, 80),
+    subtitle: part.subtitle.slice(0, 120),
+    description: part.description.slice(0, 1000),
+    prompt: part.prompt.slice(0, 2000),
+    shot: part.shot,
+    transition: part.transition,
+    durationSec: part.durationSec,
+    lyric: part.lyric.slice(0, 300),
+    mode: part.lipSync ? 'PERFORMANCE' : part.mode === 'PERFORMANCE' ? (part.characterIds.length ? 'NARRATIVE' : 'BROLL') : part.mode,
+    lipSync: part.lipSync,
+    emotion: part.lipSync ? part.emotion : null,
+    intensity: Math.min(3, Math.max(1, Math.round(part.intensity))),
+    characterIds: part.characterIds,
+    shows: part.shows.map((beat) => beat.slice(0, 120)),
+  }));
+  const state: SplitState = {
+    ...(scene.split ?? {}),
+    // A director who looked and found one shot enough: the free advice stops for this script.
+    ...(result.verdict === 'ONE_SHOT' ? { kept: scriptBasis(scene) } : {}),
+    proposal: { basis: scriptBasis(scene), at: new Date().toISOString(), verdict: result.verdict, beats: result.beats.slice(0, 12).map((beat) => beat.slice(0, 120)), why: result.why.slice(0, 1200), parts },
+  };
+  await sql`UPDATE studio_scenes SET split = ${json(state)} WHERE id = ${sceneId}`;
+  return view(auth, workspaceId, projectId);
+}
+
+/**
+ * Applies the director's split: the scene becomes the first part (its id, takes, photos and
+ * settings stay with it) and the other parts are inserted right after it as copies of the scene
+ * (same cast, wardrobe, place, time of day, venue photos, lyric settings), each with its own
+ * script, shot, length and lyric. Approval carries over: the artist approved the moment and
+ * agreed to the split.
+ */
+export async function applySplit(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string) {
+  await access(auth, workspaceId, true);
+  const { mv } = await load(workspaceId, projectId);
+  assertStage(mv, ...SCENE_STAGES);
+  const scene = await splitSceneRow(projectId, sceneId);
+  const proposal = currentProposal(scene);
+  if (!proposal || proposal.verdict !== 'SPLIT' || proposal.parts.length < 2) throw AppError.badRequest('Ask the director for the split first (or the script changed since: ask again).');
+  const [busy] = await sql<{ id: string }[]>`SELECT id FROM studio_takes WHERE scene_id = ${sceneId} AND status IN ${sql(ACTIVE_TAKE as TakeRow['status'][])} LIMIT 1`;
+  if (busy) throw AppError.badRequest('This scene is being filmed: stop it or let it finish, then split it.');
+  const { limits } = await getStudioSettings();
+  const [{ count } = { count: 0 }] = await sql<{ count: number }[]>`SELECT count(*)::int AS count FROM studio_scenes WHERE project_id = ${projectId}`;
+  const room = limits.maxScenes - count + 1;
+  if (proposal.parts.length > room) throw AppError.badRequest(`A project holds up to ${limits.maxScenes} scenes: delete ${proposal.parts.length - room} first, or keep this one as one shot.`);
+
+  const columnsOf = (part: SplitPart) => ({
+    title: part.title,
+    subtitle: part.subtitle,
+    description: part.description,
+    prompt: part.prompt,
+    shot: part.shot,
+    transition: part.transition,
+    duration_sec: part.durationSec,
+    lyric: part.lyric || null,
+    mode: part.mode,
+    lip_sync: part.lipSync,
+    features_subject: part.characterIds.length > 0,
+    emotion: part.emotion,
+    intensity: part.intensity,
+    transition_mode: 'AI',
+  });
+  const last = proposal.parts.length - 1;
+  // Intro stays on the first part, outro on the last; the parts between are story.
+  const kindOf = (index: number): SceneRow['kind'] => (scene.kind === 'INTRO' && index === 0 ? 'INTRO' : scene.kind === 'OUTRO' && index === last ? 'OUTRO' : 'STORY');
+  const [first, ...rest] = proposal.parts;
+  let after = sceneId;
+  for (const [offset, part] of rest.entries()) {
+    const id = await copySceneRow(sceneId, { ...columnsOf(part), kind: kindOf(offset + 1), reference: null, edits: null, split: null, approved_at: scene.approvedAt });
+    await sql`UPDATE studio_scenes SET character_ids = ${part.characterIds}::uuid[] WHERE id = ${id}`;
+    await placeAfter(projectId, id, after);
+    after = id;
+  }
+  await sql`UPDATE studio_scenes SET ${sql({ ...columnsOf(first!), kind: kindOf(0) } as unknown as Record<string, never>)}, character_ids = ${first!.characterIds}::uuid[], split = NULL, updated_at = now() WHERE id = ${sceneId}`;
+  await touch(projectId);
+  return view(auth, workspaceId, projectId);
+}
+
+/** The artist keeps the scene as one shot: no more split advice for this script. Free. */
+export async function keepOneShot(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string) {
+  await access(auth, workspaceId, true);
+  const scene = await splitSceneRow(projectId, sceneId);
+  await sql`UPDATE studio_scenes SET split = ${json({ ...(scene.split ?? {}), proposal: null, kept: scriptBasis(scene) })} WHERE id = ${sceneId}`;
+  return view(auth, workspaceId, projectId);
 }

@@ -227,6 +227,51 @@ export function artistIntakeMail(params: { project: string; from: string; song: 
   };
 }
 
+/* ------------------------------------------------------------------ performance capture */
+
+/** To the singer: the recording link (30 minutes), first time or for the parts to sing again. */
+export function captureInviteMail(params: {
+  singer: string;
+  from: string;
+  project: string;
+  minutes: number;
+  parts: number;
+  retakes?: { part: number; reason: string }[] | undefined;
+  message?: string | undefined;
+  url: string;
+}): RenderedMail {
+  const again = Boolean(params.retakes?.length);
+  const heading = again ? 'A few parts to sing again' : `${params.from} invites you to a performance capture`;
+  const list = again ? params.retakes!.map((item) => `Part ${item.part + 1}: ${item.reason}`).join(' · ') : '';
+  const intro = again
+    ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. Your earlier link no longer works; this one is open for ${params.minutes} minutes.`
+    : `For the music video “${params.project}”, record yourself singing along to the song on camera, in ${params.parts} short part${params.parts === 1 ? '' : 's'}. ` +
+      `It guides how your face and lips move in the singing shots (your look on screen comes from your casting photos). Use a phone or laptop with a camera, wear headphones, face a window or a lamp. ` +
+      `The link is open for ${params.minutes} minutes.${params.message ? ` Note from ${params.from}: ${params.message}` : ''}`;
+  return {
+    template: again ? 'capture_retakes' : 'capture_invite',
+    subject: again ? `${env.APP_NAME}: ${params.retakes!.length} part${params.retakes!.length === 1 ? '' : 's'} to sing again for “${params.project}”` : `${env.APP_NAME}: record your performance for “${params.project}”`,
+    html: layout({ heading, intro, cta: { label: again ? 'Record the parts again' : 'Start recording', url: params.url }, outro: `The link stops working after ${params.minutes} minutes. If it runs out, ask ${params.from} for a new one.` }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
+/** To whoever started it: the singer's capture is approved and in use. */
+export function captureDoneMail(params: { singer: string; character: string; project: string; summary: string; url: string }): RenderedMail {
+  const heading = `${params.singer} completed the performance capture`;
+  const intro = `${params.singer} finished recording “${params.project}” and ${env.BOT_NAME} approved it. ${params.summary} ${params.character}'s singing shots now follow their real expressions and lip movement.`;
+  return {
+    template: 'capture_done',
+    subject: `${env.APP_NAME}: lip-sync capture complete for “${params.project}”`,
+    html: layout({ heading, intro, cta: { label: 'Open the project', url: params.url } }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
 /* ------------------------------------------------------------------ super admin: AI provider errors */
 
 export function aiErrorMail(params: { service: string; endpoint: string; error: string; where: string; count: number; since: string; url: string }): RenderedMail {

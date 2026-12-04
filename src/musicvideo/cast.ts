@@ -6,6 +6,7 @@
  */
 import { sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
+import { impliedCast } from './impliedCast.js';
 
 export interface CharacterAttributes {
   gender?: string;
@@ -93,6 +94,28 @@ export const ROLE_LABEL: Record<CharacterRow['role'], string> = {
 
 /** The model accepts up to 5 reference images per keyframe; share them across the cast. */
 const MAX_REFERENCES = 5;
+
+/**
+ * Scenes about to be filmed with nobody ticked, whose own words put a cast member (or the artist)
+ * in the shot, get that cast, saved on the scene so the storyboard shows it. Without this they
+ * are filmed with no identity references and the model invents a stranger. Returns the scene
+ * numbers it cast. With save false (a price check) the cast is only applied in memory.
+ */
+export async function fillImpliedCast(projectId: string, scenes: Pick<SceneRow, 'id' | 'position' | 'characterIds' | 'prompt' | 'description' | 'lipSync' | 'mode'>[], save = true): Promise<number[]> {
+  const open = scenes.filter((scene) => !(scene.characterIds ?? []).length);
+  if (open.length === 0) return [];
+  const characters = await sql<{ id: string; name: string; isArtist: boolean }[]>`SELECT id, name, is_artist FROM mv_characters WHERE project_id = ${projectId}`;
+  if (characters.length === 0) return [];
+  const cast: number[] = [];
+  for (const scene of open) {
+    const ids = impliedCast(scene, characters);
+    if (!ids.length) continue;
+    if (save) await sql`UPDATE studio_scenes SET character_ids = ${ids}::uuid[], updated_at = now() WHERE id = ${scene.id} AND project_id = ${projectId} AND cardinality(character_ids) = 0`;
+    scene.characterIds = ids;
+    cast.push(scene.position + 1);
+  }
+  return cast;
+}
 
 export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume'>[]): Promise<Map<string, SceneCast>> {
   const out = new Map<string, SceneCast>();

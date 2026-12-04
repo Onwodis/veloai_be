@@ -20,10 +20,11 @@
  * Billing: the assembly hold is charged per output minute plus the upscale
  * seconds actually delivered.
  */
+import { lyricsAss, resolveStyle, type LyricCue } from '../musicvideo/lyricStyles.js';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { canBurnSubtitles, ffmpeg, filterPath, probe, subtitlesFilter } from '../media/ffmpeg.js';
+import { canBurnSubtitles, ffmpeg, probe, subtitlesFilter } from '../media/ffmpeg.js';
 import { mixPieces, mixPositions, type AudioEdits } from '../musicvideo/audio.js';
 import { deleteObject, downloadToFile, headObject, keys, readUrl, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
@@ -187,8 +188,8 @@ export async function runAssembly(projectId: string): Promise<void> {
     if (project.kind === 'MUSIC_VIDEO' && !music) throw new Error('Upload the song before assembling the music video.');
     const [mv] =
       project.kind === 'MUSIC_VIDEO'
-        ? await sql<{ subtitles: boolean; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[] } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
-            SELECT subtitles, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
+        ? await sql<{ subtitles: boolean; lyricStyle: string | null; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
+            SELECT subtitles, lyric_style, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
         : [];
     // Music video sync: each shot gets its own piece of the song (lip-synced shots the exact words
     // they were synced to); left-out scenes make the song jump with the picture (see musicvideo/sync.ts).
@@ -492,38 +493,37 @@ export async function runAssembly(projectId: string): Promise<void> {
     // Lyric subtitles: the (edited) lyrics, moved onto the edited song's timeline, burned in.
     let subtitleFilter = '';
     if (mv?.subtitles && mv.lyrics?.lines.length) {
-      const srt = join(workDir, 'lyrics.srt');
+      const assFile = join(workDir, 'lyrics.ass');
       const [original] = mv.originalSongId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${mv.originalSongId}` : [];
       // Every place a lyric is heard in the mix (events copied on the storyboard repeat their lines).
       const pieces = original?.meta.durationSec ? mixPieces(original.meta.durationSec, mv.audioEdits) : [{ from: 0, to: Number.MAX_SAFE_INTEGER, at: 0 }];
-      const stamp = (seconds: number): string => {
-        const ms = Math.max(0, Math.round(seconds * 1000));
-        const pad = (value: number, size = 2): string => String(value).padStart(size, '0');
-        return `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)},${pad(ms % 1000, 3)}`;
-      };
-      // Scenes with subtitles switched off stay clean.
-      const muted: { from: number; to: number }[] = [];
+      // Each scene's place in the film: lyrics off there stay off; its style draws the words (lyricStyles.ts).
+      const spans: { from: number; to: number; scene: (typeof scenes)[number] }[] = [];
       scenes.reduce((at, scene) => {
-        if (scene.subtitles === false) muted.push({ from: at, to: at + scene.durationSec });
+        spans.push({ from: at, to: at + scene.durationSec, scene });
         return at + scene.durationSec;
       }, 0);
-      const cues = mv.lyrics.lines
+      const heard = mv.lyrics.words ?? [];
+      const cues: LyricCue[] = mv.lyrics.lines
         .flatMap((line) => {
           if (!line.text.trim()) return [];
           return mixPositions(pieces, line.start).flatMap((start) => {
             // Where the line is heard in the film (null: its part of the song is left out).
             const begin = toVideo(start - songStart);
-            if (begin === null) return [];
+            if (begin === null || begin < 0 || begin >= total) return [];
             const end = Math.min(begin + Math.max(0.6, line.end - line.start), total);
-            if (muted.some((range) => begin >= range.from && begin < range.to)) return [];
-            return begin >= 0 && begin < total ? [{ begin, end, text: line.text.trim() }] : [];
+            const place = spans.find((item) => begin >= item.from && begin < item.to);
+            if (!place || place.scene.subtitles === false) return [];
+            // The words as the singer sang them, moved with the line onto the film.
+            const words = heard.filter((word) => word.s >= line.start - 0.25 && word.s < line.end + 0.05).map((word) => ({ s: begin + word.s - line.start, e: begin + word.e - line.start }));
+            const style = resolveStyle(place.scene.lyricStyle, mv.lyricStyle, { kind: place.scene.kind, mode: place.scene.mode, lipSync: place.scene.lipSync });
+            return [{ begin, end, text: line.text.trim(), style, words: words.length ? words : null }];
           });
         })
         .sort((a, b) => a.begin - b.begin);
-      if (cues.length) await writeFile(srt, cues.map((cue, index) => `${index + 1}\n${stamp(cue.begin)} --> ${stamp(cue.end)}\n${cue.text}\n`).join('\n'), 'utf8');
-      if (cues.length && (await canBurnSubtitles(srt).catch(() => false))) {
-        const size = Math.round(height / 22);
-        subtitleFilter = `subtitles=${filterPath(srt)}:force_style='FontName=Arial,Bold=1,FontSize=${Math.round(size / 2.2)},PrimaryColour=&H00FFFFFF,OutlineColour=&H99000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=${Math.round(height / 18 / 2.2)}'`;
+      if (cues.length) await writeFile(assFile, lyricsAss(cues, { width, height }), 'utf8');
+      if (cues.length && (await canBurnSubtitles(assFile).catch(() => false))) {
+        subtitleFilter = subtitlesFilter(assFile);
       } else if (cues.length) {
         log.push({ at: new Date().toISOString(), stage, engine: 'subtitles skipped', ms: 0, detail: "this server's ffmpeg has no subtitle (libass) support" });
       }

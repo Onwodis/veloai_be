@@ -43,6 +43,8 @@ import { dismissReview, reviewTake } from './review.js';
 import type { ProjectCategory } from '../config/categories.js';
 import { aiMaster } from './mastering.js';
 import { ANALYSIS_VERSION, analyseAudio, type AudioAnalysis } from './analysis.js';
+import type { LyricStyle } from './lyricStyles.js';
+import { scriptBasis } from './shotSplit.js';
 import { directionSchema, lockToSong, parseDirection, placeText, songContext, songMapText, type Direction } from './songmap.js';
 import { parseTitles, titlesSchema, type Titles } from './titles.js';
 import { TEXT_TEMPLATES } from '../media/textfx.js';
@@ -90,6 +92,8 @@ interface MvRow {
   cameraEnergy: 'natural' | 'bold' | 'wild';
   visualStyle: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay';
   subtitles: boolean;
+  /** How the lyrics are drawn on the video (lyricStyles.ts, migration 064). */
+  lyricStyle: string;
   foley: boolean;
   autoApprove: boolean;
   autoBy: { userId: string; role: AuthContext['role'] } | null;
@@ -205,7 +209,7 @@ async function characterView(character: CharacterRow, assets: Map<string, AssetR
 const MV_VIEW_COLUMNS = [
   'project_id', 'workspace_id', 'genre', 'vision', 'mood', 'lead_act', 'stage', 'approvals', 'original_song_id', 'audio_edits', 'mix_rendered_at',
   'loudness_lufs', 'lyrics', 'auto_mode', 'auto_by', 'created_at', 'updated_at', 'artist_name', 'lyrics_job', 'story_job', 'polish', 'sequence', 'creative_mode', 'camera_energy', 'visual_style',
-  'subtitles', 'foley', 'auto_approve', 'titles', 'direction',
+  'subtitles', 'lyric_style', 'foley', 'auto_approve', 'titles', 'direction',
 ];
 
 export async function view(auth: AuthContext, workspaceId: string, projectId: string) {
@@ -257,7 +261,7 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
       // Scenes that are copies of an earlier one (left by an old bug): the page offers a free rewrite.
       copiedScenes: copiedSceneCount(base.scenes),
       autoMode: mv.autoMode,
-      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, foley: mv.foley, autoApprove: mv.autoApprove },
+      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, lyricStyle: mv.lyricStyle ?? 'auto', foley: mv.foley, autoApprove: mv.autoApprove },
       polish: mv.polish,
       sequence: mv.sequence,
       effects: await Promise.all(
@@ -374,13 +378,13 @@ export async function setOptions(
   auth: AuthContext,
   workspaceId: string,
   projectId: string,
-  input: { creativeMode?: boolean | undefined; cameraEnergy?: 'natural' | 'bold' | 'wild' | undefined; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay' | undefined; subtitles?: boolean | undefined; foley?: boolean | undefined; autoApprove?: boolean | undefined },
+  input: { creativeMode?: boolean | undefined; cameraEnergy?: 'natural' | 'bold' | 'wild' | undefined; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay' | undefined; subtitles?: boolean | undefined; lyricStyle?: LyricStyle | undefined; foley?: boolean | undefined; autoApprove?: boolean | undefined },
 ) {
   await access(auth, workspaceId, true);
   await load(workspaceId, projectId);
   await sql`
     UPDATE mv_projects SET creative_mode = COALESCE(${input.creativeMode ?? null}::boolean, creative_mode), camera_energy = COALESCE(${input.cameraEnergy ?? null}::varchar, camera_energy), visual_style = COALESCE(${input.visualStyle ?? null}::varchar, visual_style), subtitles = COALESCE(${input.subtitles ?? null}::boolean, subtitles),
-      foley = COALESCE(${input.foley ?? null}::boolean, foley), auto_approve = COALESCE(${input.autoApprove ?? null}::boolean, auto_approve), updated_at = now()
+      lyric_style = COALESCE(${input.lyricStyle ?? null}::varchar, lyric_style), foley = COALESCE(${input.foley ?? null}::boolean, foley), auto_approve = COALESCE(${input.autoApprove ?? null}::boolean, auto_approve), updated_at = now()
     WHERE project_id = ${projectId}`;
   if (input.autoApprove) await autoApprove(projectId);
   return view(auth, workspaceId, projectId);
@@ -794,11 +798,17 @@ export async function smartSaveLyrics(auth: AuthContext, workspaceId: string, pr
   return { project: await view(auth, workspaceId, projectId), fixed, changed };
 }
 
-/** Per-scene lyric subtitles (any stage: it only affects the burned-in captions). */
-export async function setSceneSubtitles(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, on: boolean) {
+/**
+ * Per-scene lyrics on the video (any stage: it only affects the burned-in words): shown or not, and
+ * the style (null = the project's; lyricStyles.ts). Either may be left out to keep it.
+ */
+export async function setSceneSubtitles(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, on: boolean | undefined, style?: LyricStyle | null) {
   await access(auth, workspaceId, true);
   await load(workspaceId, projectId);
-  const rows = await sql`UPDATE studio_scenes SET subtitles = ${on}, updated_at = now() WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
+  const rows = await sql`
+    UPDATE studio_scenes SET subtitles = COALESCE(${on ?? null}::boolean, subtitles),
+      lyric_style = CASE WHEN ${style !== undefined} THEN ${style ?? null}::varchar ELSE lyric_style END, updated_at = now()
+    WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
   if (rows.length === 0) throw AppError.notFound('Scene');
   return view(auth, workspaceId, projectId);
 }
@@ -1459,6 +1469,12 @@ export async function expand(auth: AuthContext, workspaceId: string, projectId: 
     false,
   );
   await applySpeedEffect(sceneId, plan.speed, plan.lipSync);
+  // How many shots the idea needs (one scene = one shot): the artist is offered a split (shotSplit.ts).
+  const [planned] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId}`;
+  if (planned) {
+    const hint = plan.shotsNeeded >= 2 ? { shots: plan.shotsNeeded, beats: plan.beats.slice(0, 8).map((beat) => beat.slice(0, 120)), basis: scriptBasis(planned) } : null;
+    await sql`UPDATE studio_scenes SET split = ${json({ hint, proposal: null, kept: null })} WHERE id = ${sceneId}`;
+  }
   await autoApprove(projectId);
   // The director says what it did and why (shown on the scene card).
   return { project: await view(auth, workspaceId, projectId), why: plan.why.slice(0, 1200) };

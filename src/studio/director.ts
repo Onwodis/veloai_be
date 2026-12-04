@@ -291,11 +291,23 @@ const SceneSchema = z.object({
   lipSync: z.boolean().describe('True only for music-video performance shots where the creator sings to camera'),
   photoIndex: z.number().int().describe('Index of the uploaded scene photo to build this shot from, or -1'),
 });
-const ShotListSchema = z.object({ scenes: z.array(SceneSchema) });
+const ShotListSchema = z.object({
+  look: z
+    .string()
+    .describe(
+      "The subject's one look for the whole video, as the camera sees it (skin tone, hair, make-up and glam level, outfit with colours and fabrics, shoes, jewellery), " +
+        'repeated in every shot they appear in. A change of look only where the creator asks for one, named by scene number. Empty when there is no recurring subject.',
+    ),
+  scenes: z.array(SceneSchema),
+});
 export type PlannedScene = z.infer<typeof SceneSchema>;
 
 const DIRECTOR_SYSTEM =
   'You are a music-video and commercial director planning shots for photoreal AI video generation. Your goal is footage indistinguishable from a real shoot: ' +
+  'real people with real skin (pores, small imperfections, natural asymmetry), real places with real light sources named (window, street lamp, practicals, sun), real fabrics. ' +
+  'Glamour, when the brief asks for it (luxury, nightlife, red carpet, a star look), comes from styling, wardrobe, make-up, jewellery, locations and lighting craft, never from smoothed or glowing skin. ' +
+  'Never write quality or mood buzzwords (cinematic, epic, stunning, breathtaking, ethereal, dreamy, magical, hyper-realistic, 8k, masterpiece): describe what the camera sees. ' +
+  'Continuity like a real production: the subject has one look (written once in "look") that every shot repeats word for word, and a place that returns keeps the same set and light. ' +
   'grounded locations, motivated light, believable wardrobe, physically plausible action, one clear action per shot (video models fail at complex choreography), ' +
   'varied shot sizes, and aerial drone shots used for scale, establishing and reveals. Avoid crowds of detailed faces, readable signage, and fast complex hand movements. ' +
   '"@me" in the creator’s text means the creator themself: those shots feature the subject (featuresSubject true). ' +
@@ -319,6 +331,21 @@ export interface PlanRequest {
   photoCaptions?: string[];
 }
 
+/** Words that pull a video model toward the glossy "AI" look; a real shoot is described, not praised. */
+const BUZZWORDS =
+  /\b(?:ultra[- ]?|hyper[- ]?)?(?:cinematic|epic|stunning|breathtaking|ethereal|dreamy|dreamlike|magical|otherworldly|masterpiece|award[- ]winning|photo[- ]?realistic|hyper[- ]?realistic|ultra[- ]?realistic|ultra[- ]?detailed|hyper[- ]?detailed|8k|4k|16k|octane render|unreal engine)\b,? ?/gi;
+
+/** The prompt as real footage: buzzwords out, spacing and punctuation tidied. */
+export function realFootage(prompt: string): string {
+  return prompt
+    .replace(BUZZWORDS, '')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/([,;:])\1+/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/(^|[.!?]\s+)([a-z])/g, (_match, lead: string, letter: string) => lead + letter.toUpperCase())
+    .trim();
+}
+
 export async function planScenes(request: PlanRequest): Promise<{ scenes: PlannedScene[]; engine: string }> {
   const lines = [
     `Format: ${request.kind === 'MUSIC_VIDEO' ? 'music video' : 'short film / ad from a script'}, aspect ${request.aspect}.`,
@@ -330,7 +357,9 @@ export async function planScenes(request: PlanRequest): Promise<{ scenes: Planne
   ];
   if (request.scenes?.length) {
     lines.push(
-      `The creator described these scenes. Keep their order, count, intent and any shot/transition/duration they chose; write the cinematic prompt and fill in what they left out:\n<creator_scenes>\n${request.scenes
+      'The creator described these scenes. Keep their order, count, intent and any shot/transition/duration they chose. Keep each description as the creator wrote it ' +
+        '(fix spelling only). Write each prompt as real footage of exactly that moment, with the same look for the subject in every shot, and fill in only what they left out:' +
+        `\n<creator_scenes>\n${request.scenes
         .map((scene, index) => `${index + 1}. ${scene.description}${scene.shot ? ` [shot: ${scene.shot}]` : ''}${scene.transition ? ` [transition: ${scene.transition}]` : ''}${scene.durationSec ? ` [${scene.durationSec}s]` : ''}`)
         .join('\n')}\n</creator_scenes>`,
     );
@@ -338,6 +367,18 @@ export async function planScenes(request: PlanRequest): Promise<{ scenes: Planne
     lines.push(`Break this into a shot list:\n<script>\n${request.script ?? ''}\n</script>`);
   }
   const { data, engine } = await parse('director', ShotListSchema, DIRECTOR_SYSTEM, [{ type: 'text', text: lines.filter(Boolean).join('\n\n') }]);
-  const scenes = data.scenes.map((scene) => ({ ...scene, durationSec: Math.min(10, Math.max(3, Math.round(scene.durationSec * 2) / 2)) }));
+  const look = data.look.trim();
+  const scenes = data.scenes.map((scene, index) => {
+    let prompt = realFootage(scene.prompt);
+    // The subject's one look in every shot they are in (unless the prompt already carries it).
+    if (look && scene.featuresSubject && !prompt.toLowerCase().includes(look.slice(0, 40).toLowerCase())) prompt = `${prompt} The subject's look, the same in every shot: ${look.slice(0, 320)}`;
+    return {
+      ...scene,
+      // Refine keeps the creator's own words: only the prompt is the director's.
+      description: request.scenes?.[index]?.description?.trim() || scene.description,
+      prompt,
+      durationSec: Math.min(10, Math.max(3, Math.round(scene.durationSec * 2) / 2)),
+    };
+  });
   return { scenes, engine };
 }

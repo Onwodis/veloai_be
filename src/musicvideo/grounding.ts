@@ -107,7 +107,7 @@ export function groundBeats<T extends GroundBeat>(beats: readonly T[], input: Gr
         if (!line || !line.text.trim()) issues.push(`${name} cites L${cited}, which is not a line in the song map.`);
         else if (line.end <= start - SLACK || line.start >= end + SLACK) issues.push(`${name} runs ${fmt(start)}–${fmt(end)} but cites L${cited} ("${line.text.trim().slice(0, 60)}"), sung at ${fmt(line.start)}.`);
       }
-      if (beat.mode === 'PERFORMANCE' && seconds < SUNG_ENOUGH) issues.push(`${name} is a PERFORMANCE (lip-synced) beat, but nothing is sung between ${fmt(start)} and ${fmt(end)}: make it STORY or BROLL, or move it onto sung lines.`);
+      if (beat.mode === 'PERFORMANCE' && seconds < SUNG_ENOUGH) issues.push(`${name} is a PERFORMANCE (lip-synced) beat, but nothing is sung between ${fmt(start)} and ${fmt(end)}: make it NARRATIVE or BROLL, or move it onto sung lines.`);
       // Grounded: the real lines and words under it.
       beat.lines = sung.map((item) => item.index);
       beat.lyricCue = sung.length

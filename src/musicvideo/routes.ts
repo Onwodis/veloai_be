@@ -50,6 +50,7 @@
  * Uploads (song, photos, videos, effect audio), take picking, cancel and
  * delete use the studio routes: /workspaces/:workspaceId/studio/:projectId/…
  */
+import { LYRIC_STYLES } from './lyricStyles.js';
 import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -293,10 +294,13 @@ musicVideoRouter.post('/:projectId/lyrics/smart-save', validate({ params: projec
   const body = validBody(req, smartSaveSchema);
   return director.smartSaveLyrics(requireAuth(req), workspaceId, projectId, body.lines, body.pairs, body.ai);
 }));
-const subtitlesSchema = z.strictObject({ on: z.boolean() });
+const subtitlesSchema = z
+  .strictObject({ on: z.boolean().optional(), style: z.enum(LYRIC_STYLES).nullable().optional() })
+  .refine((body) => body.on !== undefined || body.style !== undefined, { error: 'Send on and/or style' });
 musicVideoRouter.put('/:projectId/scenes/:sceneId/subtitles', validate({ params: sceneParams, body: subtitlesSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
-  return { project: await director.setSceneSubtitles(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, subtitlesSchema).on) };
+  const body = validBody(req, subtitlesSchema);
+  return { project: await director.setSceneSubtitles(requireAuth(req), workspaceId, projectId, sceneId, body.on, body.style) };
 }));
 musicVideoRouter.put('/:projectId/lyrics', validate({ params: projectParams, body: lyricsSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
@@ -378,7 +382,7 @@ musicVideoRouter.put('/:projectId/characters/:characterId/me', validate({ params
   const { workspaceId, projectId, characterId } = p(res, characterParams);
   return { project: await director.setCharacterMe(requireAuth(req), workspaceId, projectId, characterId, validBody(req, meSchema).on, req.ip ?? null) };
 }));
-const optionsSchema = z.strictObject({ creativeMode: z.boolean().optional(), cameraEnergy: z.enum(['natural', 'bold', 'wild']).optional(), visualStyle: z.enum(VISUAL_STYLE_IDS).optional(), subtitles: z.boolean().optional(), foley: z.boolean().optional(), autoApprove: z.boolean().optional() });
+const optionsSchema = z.strictObject({ creativeMode: z.boolean().optional(), cameraEnergy: z.enum(['natural', 'bold', 'wild']).optional(), visualStyle: z.enum(VISUAL_STYLE_IDS).optional(), subtitles: z.boolean().optional(), lyricStyle: z.enum(LYRIC_STYLES).optional(), foley: z.boolean().optional(), autoApprove: z.boolean().optional() });
 musicVideoRouter.put('/:projectId/options', validate({ params: projectParams, body: optionsSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
   return { project: await director.setOptions(requireAuth(req), workspaceId, projectId, validBody(req, optionsSchema)) };
@@ -854,6 +858,24 @@ const duplicateSchema = z.strictObject({ withVideo: z.boolean().default(true), a
 musicVideoRouter.post('/:projectId/scenes/:sceneId/duplicate', validate({ params: sceneParams, body: duplicateSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return { project: await sceneTools.duplicateScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, duplicateSchema)) };
+}));
+/*
+ * One scene = one shot (shotSplit.ts):
+ *   POST /:projectId/scenes/:sceneId/split          the director proposes one scene per shot (token-gated)
+ *   POST /:projectId/scenes/:sceneId/split/apply    apply the proposal (free)
+ *   POST /:projectId/scenes/:sceneId/split/keep     keep it as one shot (free)
+ */
+musicVideoRouter.post('/:projectId/scenes/:sceneId/split', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await sceneTools.proposeSplit(requireAuth(req), workspaceId, projectId, sceneId) };
+}));
+musicVideoRouter.post('/:projectId/scenes/:sceneId/split/apply', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await sceneTools.applySplit(requireAuth(req), workspaceId, projectId, sceneId) };
+}));
+musicVideoRouter.post('/:projectId/scenes/:sceneId/split/keep', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await sceneTools.keepOneShot(requireAuth(req), workspaceId, projectId, sceneId) };
 }));
 const tweakSchema = z.strictObject({
   instruction: text(600).min(4, { error: 'Describe what should change (an expression, a motion…)' }),
