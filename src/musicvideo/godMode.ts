@@ -8,6 +8,9 @@
  *   story      the director writes the whole storyboard, timed to the song, every scene approved
  *   director   the director reviews it for the hook and the rhythm of the cuts; its fixes applied
  *   titles     artist and song title in the music-intro look, publishing rights at the end
+ *   lyricvideo the lyrics video prepared: every word timed to the singer, the song read by the
+ *              director (emotions, key moments); the stage builds and arranges the cards from it
+ *              and exports in one click with the recommended settings (the render runs in the browser)
  *   film       every scene filmed (one take each, picked and locked as it lands) …
  *   master     … and the final cut mastered when the last one is in (auto mode does both)
  *
@@ -38,9 +41,10 @@ import {
   transcribeLyrics,
   view,
 } from './service.js';
+import { lyricVideoView, markLyricVideoPrepared, readLyricVideoSong } from './lyricVideo.js';
 import { parseTitles } from './titles.js';
 
-export const GOD_STEPS = ['lyrics', 'song', 'cast', 'story', 'director', 'titles', 'film', 'master'] as const;
+export const GOD_STEPS = ['lyrics', 'song', 'cast', 'story', 'director', 'titles', 'lyricvideo', 'film', 'master'] as const;
 export type GodStep = (typeof GOD_STEPS)[number];
 export type GodStepState = 'waiting' | 'running' | 'done' | 'skipped' | 'failed';
 
@@ -95,11 +99,16 @@ export async function godEstimate(workspaceId: string, projectId: string): Promi
     { label: "Director's review", tokens: costs.mvChat },
     { label: `Filming ~${scenes} scenes`, tokens: scenes * shot + performances * 7 * costs.lipSyncPerSecond },
     { label: 'Master', tokens: Math.max(1, Math.ceil(seconds / 60)) * costs.assemblyPerMinute },
+    // Lyrics video: the words timed to the singer (when they are not yet) and the director's reading.
+    { label: 'Lyrics video', tokens: (mv.lyrics?.words?.length ? 0 : costs.mvLyricsPerMinute * Math.max(1, Math.ceil(seconds / 60))) + costs.mvChat },
   ];
   return { total: parts.reduce((sum, part) => sum + part.tokens, 0), parts };
 }
 
-const stepsFrom = (state: GodState | null): Record<GodStep, GodStepState> => state?.steps ?? (Object.fromEntries(GOD_STEPS.map((step) => [step, 'waiting'])) as Record<GodStep, GodStepState>);
+const stepsFrom = (state: GodState | null): Record<GodStep, GodStepState> => ({
+  ...(Object.fromEntries(GOD_STEPS.map((step) => [step, 'waiting'])) as Record<GodStep, GodStepState>),
+  ...state?.steps,
+});
 
 async function save(projectId: string, state: GodState): Promise<void> {
   await sql`UPDATE mv_projects SET god_mode = ${json(state)}, updated_at = now() WHERE project_id = ${projectId}`;
@@ -249,6 +258,15 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
         await done('titles', 'skipped', 'Your own titles are kept.');
       }
 
+      /* lyrics video: words timed to the singer + the director's reading (never stops the run) */
+      await step('lyricvideo', 'Preparing the lyrics video: timing every word to the singer…');
+      await prepareLyricVideo(auth, workspaceId, projectId)
+        .then(({ outcome, note }) => done('lyricvideo', outcome, note))
+        .catch(async (error: unknown) => {
+          logger.warn({ err: error, projectId }, 'Auto Director: lyrics video not prepared');
+          await done('lyricvideo', 'failed', `The lyrics video could not be prepared (${(error instanceof Error ? error.message : String(error)).slice(0, 160)}). Filming goes on; open the Lyrics video stage to try again.`);
+        });
+
       /* film (+ master): auto mode films one take per scene, picks and locks each, then masters */
       await step('film', 'Filming every scene: each one is picked and locked as it lands.');
       await sql`
@@ -268,6 +286,39 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
 }
 
 class Stopped extends Error {}
+
+/**
+ * The lyrics video, made ready for a one-click export: the words timed to the singer (your lyrics
+ * stay word for word: they are the hint), then the director reads the song. The cards are built
+ * and arranged from that reading on the Lyrics video stage, which renders in the browser.
+ */
+async function prepareLyricVideo(auth: AuthContext, workspaceId: string, projectId: string): Promise<{ outcome: GodStepState; note: string }> {
+  let { mv } = await load(workspaceId, projectId);
+  if (!mv.lyrics?.lines.length) return { outcome: 'skipped', note: 'No lyrics: there are no words for a lyrics video.' };
+  let lyricView = await lyricVideoView(auth, workspaceId, projectId);
+  if (lyricView.status === 'SKIPPED') return { outcome: 'skipped', note: 'You turned the lyrics video off.' };
+  if (lyricView.status === 'RENDERED') return { outcome: 'skipped', note: 'Your lyrics video is already exported: it is kept as it is.' };
+
+  if (!lyricView.wordsTimed) {
+    const hint = mv.lyrics.lines.map((line) => line.text).join('\n');
+    await transcribeLyrics(auth, workspaceId, projectId, hint).catch((error: unknown) => {
+      if (!(error instanceof AppError && error.statusCode === 409)) throw error;
+    });
+    for (let waited = 0; waited < 20 * 60; waited += 4) {
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      ({ mv } = await load(workspaceId, projectId));
+      if (mv.lyricsJob?.status !== 'RUNNING') break;
+    }
+    lyricView = await lyricVideoView(auth, workspaceId, projectId);
+  }
+  const timed = lyricView.wordsTimed;
+  if (!lyricView.reading || lyricView.reading.stale) await readLyricVideoSong(auth, workspaceId, projectId);
+  await markLyricVideoPrepared(projectId);
+  return {
+    outcome: 'done',
+    note: `${timed ? 'Every word is timed to the singer' : 'The words are timed on an estimate'} and ${env.BOT_NAME} has read the song: open the Lyrics video stage to export it in one click.`,
+  };
+}
 
 /** Stops Auto Director: the step in hand finishes (paid work is kept), nothing new starts; auto filming stops too. */
 export async function stopGodMode(auth: AuthContext, workspaceId: string, projectId: string) {

@@ -187,12 +187,13 @@ export function songMapText(context: SongContext, direction: Direction): string 
     const label = (section.label ?? 'Section').toString();
     return (
       `[${start.toFixed(1)}-${end.toFixed(1)}s] ${label.toUpperCase()} energy ${energy.toFixed(2)}, ${vocal < 0.15 ? 'INSTRUMENTAL (no singing: no lip sync here)' : `vocals ${Math.round(vocal * 100)}%`}` +
-      (words.length ? `\n   ${words.map((line) => `(${(line.start - context.songStart).toFixed(1)}) ${line.text.trim()}`).join('\n   ')}` : '')
+      // Numbered as in context.lines (L0, L1…): the director cites them, grounding.ts checks them.
+      (words.length ? `\n   ${words.map((line) => `L${context.lines.indexOf(line)} (${(line.start - context.songStart).toFixed(1)}) ${line.text.trim()}`).join('\n   ')}` : '')
     );
   });
   return [
     '<song_map>',
-    `Video length ${total.toFixed(1)} s${context.analysis?.bpm ? `, ${context.analysis.bpm} BPM, one bar = ${bar!.toFixed(2)} s` : ''}. Times are seconds into the video.`,
+    `Video length ${total.toFixed(1)} s${context.analysis?.bpm ? `, ${context.analysis.bpm} BPM, one bar = ${bar!.toFixed(2)} s` : ''}. Times are seconds into the video. Lyric lines are numbered L0, L1… with the second they are sung: cite those numbers, never words that are not listed.`,
     ...rows,
     '</song_map>',
     '<direction>',

@@ -1391,6 +1391,8 @@ export async function directorContext(project: ProjectRow, mv: MvRow, withSongMa
     ...(direction.look === 'glossy' ? { look: 'glossy' as const } : {}),
     ...(lessons.length ? { lessons } : {}),
     songMap: song && (song.lines.length || song.analysis) ? songMapText(song, direction) : undefined,
+    // The same lines, numbered as in the song map, in video time: the storyboard's grounding checks (grounding.ts).
+    ...(song?.lines.length ? { lines: song.lines.map((line) => ({ start: line.start - song.songStart, end: line.end - song.songStart, text: line.text })) } : {}),
     titles: mv.titles ? parseTitles(mv.titles, mv.artistName, project.title) : null,
     title: project.title,
     artist: mv.artistName,

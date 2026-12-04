@@ -12,6 +12,7 @@ import { connectRedis, disconnectRedis } from './config/redis.js';
 import { recoverStuckProjects, startWorker, stopMedia } from './media/queue.js';
 import { recoverStudio, startStudioWorker, stopStudio } from './studio/queue.js';
 import { closeSql } from './studio/sql.js';
+import { syncCraftLibrary } from './studio/craft.js';
 import { BIN_DAYS, purgeExpiredBin } from './studio/service.js';
 import { runStorageLifecycle } from './storage/lifecycle.js';
 import { sweepOffers } from './handover/service.js';
@@ -61,6 +62,8 @@ async function main(): Promise<void> {
       logger.error({ err: error }, 'studio migrations failed at boot: studio worker NOT started (fix, then restart or run pnpm studio:migrate)');
       return false;
     });
+  // The director's craft library (studio/craft.ts): notes in code, upserted into craft_notes for full-text search.
+  if (schemaReady) await syncCraftLibrary();
 
   if (env.MEDIA_WORKER_INLINE) {
     startWorker();

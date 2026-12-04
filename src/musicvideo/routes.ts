@@ -945,7 +945,7 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: scen
  *   GET    /:projectId/lyric-video            plan, status, output, song, lyrics on the mix timeline, music analysis
  *   PUT    /:projectId/lyric-video            { plan } scenes, backgrounds, styles, transitions, look, cards → { status }
  *   POST   /:projectId/lyric-video/skip       { skip } skip the stage (or bring it back)
- *   POST   /:projectId/lyric-video/finalize   { assetId, start, durationSec } lay the song under the browser render
+ *   POST   /:projectId/lyric-video/finalize   { assetId, start, durationSec, audioKbps?, details? } lay the song under the browser render (details embedded)
  *   POST   /:projectId/lyric-video/read       the director reads the song: emotions, key moments, words to emphasise (charged like a reply)
  *   DELETE /:projectId/lyric-video            remove the rendered video (the plan stays)
  */
@@ -967,7 +967,27 @@ musicVideoRouter.post('/:projectId/lyric-video/skip', validate({ params: project
   const { workspaceId, projectId } = p(res, projectParams);
   return lyricVideo.skipLyricVideo(requireAuth(req), workspaceId, projectId, validBody(req, lyricSkipBody).skip);
 }));
-const lyricFinalizeBody = z.strictObject({ assetId: uuid, start: z.number().min(0).max(3600), durationSec: z.number().min(1).max(3600) });
+const exportText = (max: number) => z.string().trim().max(max).optional();
+/** What the export dialog collects, embedded in the MP4 (title, artist, … as standard tags) and used as its file name. */
+const lyricExportDetails = z.strictObject({
+  title: exportText(200),
+  artist: exportText(200),
+  album: exportText(200),
+  genre: exportText(80),
+  /** Release date and time, as typed (ISO, e.g. 2026-12-24T18:00). */
+  releaseAt: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/).optional(),
+  copyright: exportText(200),
+  isrc: z.string().trim().toUpperCase().regex(/^[A-Z]{2}-?[A-Z0-9]{3}-?\d{2}-?\d{5}$/, 'An ISRC looks like NG-A1B-26-00001').optional(),
+  description: exportText(1000),
+  fileName: exportText(120),
+});
+const lyricFinalizeBody = z.strictObject({
+  assetId: uuid,
+  start: z.number().min(0).max(3600),
+  durationSec: z.number().min(1).max(3600),
+  audioKbps: z.union([z.literal(192), z.literal(256), z.literal(320)]).optional(),
+  details: lyricExportDetails.optional(),
+});
 musicVideoRouter.post('/:projectId/lyric-video/finalize', validate({ params: projectParams, body: lyricFinalizeBody }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
   return lyricVideo.finalizeLyricVideo(requireAuth(req), workspaceId, projectId, validBody(req, lyricFinalizeBody));

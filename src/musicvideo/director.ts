@@ -16,8 +16,11 @@ import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { PERFORMANCE_EMOTION_IDS, PERFORMANCE_EMOTIONS, SHOT_IDS, SHOTS, TRANSITION_IDS, VISUAL_STYLES, type VisualStyle } from '../studio/cinema.js';
+import { craftFor } from '../studio/craft.js';
 import { parse, photoBlock } from '../studio/director.js';
+import { logger } from '../utils/logger.js';
 import { ROLE_LABEL, type CharacterRow } from './cast.js';
+import { groundBeats, type GroundLine } from './grounding.js';
 import { PRO_RULES } from './songmap.js';
 import { TITLE_STYLES, type Titles } from './titles.js';
 
@@ -78,7 +81,14 @@ export interface DirectorContext {
   look?: 'natural' | 'glossy';
   /** Corrections learned from earlier flagged shots (studio/lessons.ts), at most 6. */
   lessons?: string[];
+  /** The song's lines in video time, numbered as in the song map (L0, L1…): what grounding checks citations against. */
+  lines?: GroundLine[];
 }
+
+/** Room for the whole song: a long, wordy song map is ~15,000 characters; these only stop runaway input. */
+const SONG_MAP_MAX = 40_000;
+const LYRICS_MAX = 20_000;
+const clip = (text: string, max: number): string => (text.length <= max ? text : `${text.slice(0, max)}\n(… cut here: the rest of the song is not shown)`);
 
 export function contextText(context: DirectorContext): string {
   const cast = context.characters
@@ -121,7 +131,8 @@ export function contextText(context: DirectorContext): string {
     context.lessons?.length
       ? `<learned_from_earlier_shots>Generated shots of this video went wrong in these ways; write scripts and prompts that steer clear of them:\n${context.lessons.map((lesson) => `- ${lesson}`).join('\n')}</learned_from_earlier_shots>`
       : '',
-    context.songMap ? context.songMap.slice(0, 9000) : context.lyrics ? `<lyrics>\n${context.lyrics.slice(0, 6000)}\n</lyrics>` : '<lyrics>not transcribed</lyrics>',
+    // The whole song (it used to be cut at 9,000 characters, so the end of a long song was planned blind).
+    context.songMap ? clip(context.songMap, SONG_MAP_MAX) : context.lyrics ? `<lyrics>\n${clip(context.lyrics, LYRICS_MAX)}\n</lyrics>` : '<lyrics>not transcribed</lyrics>',
     `</song>`,
     context.titles?.enabled
       ? `<opening_titles>${JSON.stringify({ presenter: context.titles.presenter, label: context.titles.label, artist: context.titles.artist, song: context.titles.song, featuring: context.titles.featuring, prologue: context.titles.prologue.map((card) => card.text), style: context.titles.style, placement: context.titles.placement })}</opening_titles>`
@@ -475,7 +486,8 @@ const OutlineSchema = z.object({
       startSec: z.number().describe('Where this beat starts in the video, in seconds, on a section change or bar line from the song map'),
       title: z.string().describe('2-5 word name, different from every other beat'),
       beat: z.string().describe('What happens in this moment, concretely (action, who, where, what changes since the previous beat). 1-2 sentences, never a repeat of another beat.'),
-      lyricCue: z.string().describe('The words sung under this beat (from the song map), or the section name for instrumental parts'),
+      lyricCue: z.string().describe('The words sung under this beat, copied from the song map, or the section name for instrumental parts'),
+      lines: z.array(z.number().int()).describe('The L numbers (from the song map) of every lyric line sung under this beat; empty for instrumental parts. Only numbers that are in the song map.'),
       location: z.string().describe('Short location name'),
       sequence: z.string().describe('The lookbook sequence this beat belongs to (its exact name)'),
       mode: PlannedScene.shape.mode,
@@ -522,7 +534,11 @@ const storyboardRole = (): string =>
   "and above all the words sung in each part. Draw on the artist's vision, mood and direction settings, the director's room, the cast and the place, " +
   'and build a story that resonates with the song and moves forward with it, intercut with performance. ';
 
-async function outlineBeats(context: DirectorContext, discussion: string, count: number, feedback?: string): Promise<Outline> {
+/** The craft library notes for this project, as a prompt block (studio/craft.ts). */
+const craftBlock = (notes: readonly string[]): string =>
+  notes.length ? `\n\n<craft_library>\nHow music videos like this one are made well (use what fits this song and vision; never at the cost of the artist's own ideas):\n${notes.map((note) => `- ${note}`).join('\n')}\n</craft_library>` : '';
+
+async function outlineBeats(context: DirectorContext, discussion: string, count: number, craft: readonly string[], feedback?: string): Promise<Outline> {
   const { data } = await parse(
     'music-video',
     OutlineSchema,
@@ -532,7 +548,9 @@ async function outlineBeats(context: DirectorContext, discussion: string, count:
       'Place them on the song map with startSec in order, no gaps, the last ending at the end of the video; each beat covers its own lines, ' +
       'so what happens follows what is being sung (a line about leaving shows the leaving, a hook gets the biggest performance moment). ' +
       "The <scenes> list is the current draft and the artist's own ideas: keep the artist's ideas that fit, in spirit and order, and never repeat a scene. " +
-      'Set mode PERFORMANCE where the artist sings to camera. ' +
+      'Set mode PERFORMANCE only where the artist sings to camera and the song map shows lines sung in that time. ' +
+      'Ground every beat in the project: cite the L numbers of the lines sung under it, use only cast indexes from <cast> and sequence names from your lookbook, ' +
+      'and never invent lyrics, people or places that the song, the vision or the cast do not give you. ' +
       'Continuity like a real production: group the beats into sequences (a continuous stretch in one place and time) and write a lookbook entry for each. ' +
       "Within a sequence every person keeps exactly the same outfit, colours, hair, makeup and level of polish, and the set keeps the same venue, light and palette; " +
       'change a look or a place only at a sequence change with a story reason (a new day, a new venue, a costume change the story shows). A glamorous lead stays glamorous ' +
@@ -543,7 +561,8 @@ async function outlineBeats(context: DirectorContext, discussion: string, count:
         type: 'text',
         text:
           `${contextText(context)}\n\n<directors_room_summary>\n${discussion.slice(0, 8000) || 'no discussion'}\n</directors_room_summary>` +
-          (feedback ? `\n\n<fix>${feedback}</fix>` : ''),
+          craftBlock(craft) +
+          (feedback ? `\n\n<fix>The previous plan had these problems; fix every one of them:\n${feedback}\n</fix>` : ''),
       },
     ],
   );
@@ -572,7 +591,7 @@ function beatLines(outline: Outline, start: number, end: number): string {
     .join('\n');
 }
 
-async function writeBatch(context: DirectorContext, outline: Outline, from: number, to: number): Promise<BatchScene[]> {
+async function writeBatch(context: DirectorContext, outline: Outline, from: number, to: number, craft: readonly string[]): Promise<BatchScene[]> {
   const beats = outline.beats;
   const { data } = await parse(
     'music-video',
@@ -580,7 +599,8 @@ async function writeBatch(context: DirectorContext, outline: Outline, from: numb
     storyboardRole() +
       `Write out beats B${from} to B${to - 1} of the outline as full scenes: exactly one scene per beat, in order, keeping each beat's kind, startSec, cast and idea. ` +
       'Each scene has its own action, framing and camera move; it continues from the beat before it and leads into the next, and never repeats it. ' +
-      'The lyric field is the words under that beat. Set lipSync true exactly for PERFORMANCE scenes (singing to camera, or singing while dancing, vibing or playing: then frame from the waist or closer, face to the camera). Dance and instrument scenes without singing hit the song’s beats. ' +
+      'The lyric field is exactly the words under that beat as given (they are the words really sung there): never add, change or invent lyrics. ' +
+      'Use only the cast indexes of that beat. Set lipSync true exactly for PERFORMANCE scenes (singing to camera, or singing while dancing, vibing or playing: then frame from the waist or closer, face to the camera). Dance and instrument scenes without singing hit the song’s beats. ' +
       "Continuity: the costume field is the beat's wardrobe, word for word, and the prompt describes that same wardrobe (colours, polish, hair, makeup) and that same set and light; " +
       'never change a look or the set inside a sequence. ' +
       `${PRO_RULES} ${RULES} ${shotGuide}`,
@@ -592,7 +612,8 @@ async function writeBatch(context: DirectorContext, outline: Outline, from: numb
           (from > 0 ? `<before>\n${beatLines(outline, from - 2, from)}\n</before>\n` : '') +
           `<write_these>\n${beatLines(outline, from, to)}\n</write_these>\n` +
           (to < beats.length ? `<after>\n${beatLines(outline, to, to + 2)}\n</after>\n` : '') +
-          '</outline>',
+          '</outline>' +
+          craftBlock(craft),
       },
     ],
   );
@@ -605,7 +626,7 @@ function fromBeat(item: OutlineBeat): BatchScene {
     kind: item.kind,
     startSec: item.startSec,
     title: item.title,
-    subtitle: item.lyricCue.slice(0, 100),
+    subtitle: item.lyricCue.startsWith('instrumental:') ? '' : item.lyricCue.slice(0, 100),
     description: item.beat,
     prompt: `${item.beat} Location: ${item.location}.`,
     shot: SHOT_IDS[0],
@@ -617,7 +638,7 @@ function fromBeat(item: OutlineBeat): BatchScene {
     costume: '',
     characterIndexes: item.characterIndexes,
     lipSync: item.mode === 'PERFORMANCE' && item.characterIndexes.length > 0,
-    lyric: item.lyricCue,
+    lyric: item.lyricCue.startsWith('instrumental:') ? '' : item.lyricCue,
     mode: item.mode,
     why: '',
   } as BatchScene;
@@ -634,26 +655,47 @@ export async function storyboard(
   await onProgress?.(`${env.BOT_NAME} is listening to the song and planning the story…`, 0.05);
   const count = Math.max(3, Math.min(60, sceneCount ?? (context.songSeconds ? Math.ceil(context.songSeconds / 7) : 10)));
 
-  // 1. Outline, retried once if it came back short or repetitive.
-  const problems = (plan: Outline): string | null => {
-    const repeats = repeatedBeats(plan.beats);
-    const short = plan.beats.length < Math.ceil(count * 0.75);
-    if (!repeats.length && !short) return null;
-    return [
-      short ? `You planned ${plan.beats.length} beats; plan ${count}.` : '',
-      repeats.length ? `Beats ${repeats.map((index) => `B${index} ("${plan.beats[index]!.title}")`).join(', ')} repeat earlier beats: give each its own moment from the words sung under it.` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
+  // Craft notes that match this project (genre, place, mood, vision, words), from the craft library.
+  const craft = await craftFor({ genre: context.genre, mood: context.mood, vision: context.vision, place: context.place, lyrics: context.lyrics }, 6);
+
+  // 1. Outline, checked against the project (grounding.ts) and for repeats or a short plan; with any
+  //    problem it is planned once more with every problem named, and the plan with fewer is kept.
+  const check = (plan: Outline): { outline: Outline; issues: string[]; score: number } => {
+    const grounded = groundBeats(plan.beats, {
+      songSeconds: context.songSeconds,
+      lines: context.lines,
+      castCount: context.characters.length,
+      sequences: plan.lookbook.map((entry) => entry.sequence),
+    });
+    const repeats = repeatedBeats(grounded.beats);
+    const short = grounded.beats.length < Math.ceil(count * 0.75);
+    const issues = [
+      short ? `You planned ${grounded.beats.length} beats; plan ${count}.` : '',
+      repeats.length ? `Beats ${repeats.map((index) => `B${index} ("${grounded.beats[index]!.title}")`).join(', ')} repeat earlier beats: give each its own moment from the words sung under it.` : '',
+      ...grounded.issues,
+    ].filter(Boolean);
+    // A short plan is the worst problem (scenes go missing), then repeats, then each grounding slip.
+    return { outline: { ...plan, beats: grounded.beats }, issues, score: (short ? 100 : 0) + repeats.length * 5 + grounded.issues.length };
   };
-  let outline = await outlineBeats(context, discussion, count);
-  const issue = problems(outline);
-  if (issue) {
-    await onProgress?.(`${env.BOT_NAME} is reworking the plan so no two scenes repeat…`, 0.2);
-    const second = await outlineBeats(context, discussion, count, issue);
-    if (!problems(second) || second.beats.length > outline.beats.length) outline = second;
+  let best = check(await outlineBeats(context, discussion, count, craft));
+  const firstIssues = best.issues.length;
+  if (best.issues.length) {
+    await onProgress?.(`${env.BOT_NAME} is checking the plan against the song and reworking ${best.issues.length === 1 ? 'one detail' : `${best.issues.length} details`}…`, 0.2);
+    const feedback = best.issues
+      .slice(0, 30)
+      .map((item) => `- ${item}`)
+      .join('\n');
+    const second = await outlineBeats(context, discussion, count, craft, feedback)
+      .then(check)
+      .catch((error: unknown) => {
+        logger.warn({ err: error }, 'storyboard: repair pass failed, keeping the first plan');
+        return null;
+      });
+    if (second && second.score <= best.score) best = second;
   }
-  outline.beats.sort((a, b) => a.startSec - b.startSec);
+  // Grounded: in time order, only real cast, and each beat's lyric cue is the words really sung under it.
+  const outline = best.outline;
+  logger.info({ beats: outline.beats.length, craftNotes: craft.length, firstIssues, keptIssues: best.issues.length }, 'storyboard: outline grounded');
   await onProgress?.(`Story planned: ${outline.beats.length} scenes. ${env.BOT_NAME} is writing them…`, 0.3);
   let done = 0;
 
@@ -663,13 +705,15 @@ export async function storyboard(
   for (let from = 0; from < outline.beats.length; from += SIZE) ranges.push([from, Math.min(outline.beats.length, from + SIZE)]);
   const batches = await Promise.all(
     ranges.map(async ([from, to]) => {
-      let written = await writeBatch(context, outline, from, to).catch(() => [] as BatchScene[]);
-      if (written.length < to - from) written = await writeBatch(context, outline, from, to).catch(() => written);
+      let written = await writeBatch(context, outline, from, to, craft).catch(() => [] as BatchScene[]);
+      if (written.length < to - from) written = await writeBatch(context, outline, from, to, craft).catch(() => written);
       done += to - from;
       await onProgress?.(`Wrote scenes ${from + 1}–${to} (${done} of ${outline.beats.length})…`, 0.3 + 0.6 * (done / outline.beats.length));
       // One scene per beat, in order; anything still missing falls back to the beat itself.
       return outline.beats.slice(from, to).map((item, offset) => {
         const scene = written[offset] ? { ...written[offset]!, kind: item.kind, startSec: item.startSec } : fromBeat(item);
+        // Only people who exist: a scene that names anyone outside the cast takes its (grounded) beat's cast.
+        if (scene.characterIndexes.some((index) => !Number.isInteger(index) || index < 0 || index >= context.characters.length)) scene.characterIndexes = [...item.characterIndexes];
         // Continuity: the sequence's wardrobe and set are the same in every scene of it.
         const look = lookFor(outline, item);
         if (look) {

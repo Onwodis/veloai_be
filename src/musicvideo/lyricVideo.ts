@@ -137,6 +137,18 @@ export const lyricVideoPlanSchema = z.strictObject({
 });
 export type LyricVideoPlan = z.infer<typeof lyricVideoPlanSchema>;
 
+/** What the export dialog collected: embedded in the MP4 and used for its file name. */
+export interface ExportDetails {
+  title?: string | undefined;
+  artist?: string | undefined;
+  album?: string | undefined;
+  genre?: string | undefined;
+  releaseAt?: string | undefined;
+  copyright?: string | undefined;
+  isrc?: string | undefined;
+  description?: string | undefined;
+  fileName?: string | undefined;
+}
 interface Output {
   key: string;
   thumbKey: string;
@@ -145,6 +157,29 @@ interface Output {
   width: number;
   height: number;
   renderedAt: string;
+  details?: ExportDetails;
+}
+
+/** A safe download name ("Artist - Title (Lyric Video).mp4"). */
+const downloadName = (name: string): string => `${name.replace(/[^\w .()&,'-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || 'lyric video'}.mp4`;
+
+/** ffmpeg -metadata pairs for the standard MP4 tags (QuickTime / iTunes / players / YouTube read these). */
+function metadataArgs(details: ExportDetails | undefined): string[] {
+  if (!details) return [];
+  const clean = (value: string | undefined): string => (value ?? '').replace(/[\r\n]+/g, ' ').trim();
+  const comment = [clean(details.description), details.isrc ? `ISRC ${clean(details.isrc)}` : ''].filter(Boolean).join(' · ');
+  const pairs: [string, string][] = [
+    ['title', clean(details.title)],
+    ['artist', clean(details.artist)],
+    ['album_artist', clean(details.artist)],
+    ['album', clean(details.album)],
+    ['genre', clean(details.genre)],
+    ['date', clean(details.releaseAt)],
+    ['copyright', clean(details.copyright)],
+    ['description', clean(details.description)],
+    ['comment', comment],
+  ];
+  return pairs.filter(([, value]) => value).flatMap(([key, value]) => ['-metadata', `${key}=${value}`]);
 }
 interface Stored {
   status: 'NONE' | 'DRAFT' | 'RENDERED' | 'SKIPPED';
@@ -156,6 +191,8 @@ interface Stored {
   rhythm?: { assetId: string; data: Rhythm } | null;
   /** The director's reading of the song (songReading.ts). */
   reading?: SongReading | null;
+  /** When Auto Director prepared it (godMode.ts: words timed, song read): the stage arranges it once and offers a one-click export. */
+  preparedAt?: string | null;
 }
 
 const empty: Stored = { status: 'NONE', plan: null, output: null };
@@ -170,8 +207,13 @@ async function saveStored(projectId: string, value: Stored): Promise<void> {
   const { rhythm: _rhythm, reading: _reading, ...own } = value;
   await sql`UPDATE mv_projects SET lyric_video = COALESCE(lyric_video, '{}'::jsonb) || ${json({ ...own, updatedAt: new Date().toISOString() })}, updated_at = now() WHERE project_id = ${projectId}`;
 }
-async function saveField(projectId: string, field: 'rhythm' | 'reading', value: unknown): Promise<void> {
+async function saveField(projectId: string, field: 'rhythm' | 'reading' | 'preparedAt', value: unknown): Promise<void> {
   await sql`UPDATE mv_projects SET lyric_video = COALESCE(lyric_video, '{}'::jsonb) || ${json({ [field]: value })} WHERE project_id = ${projectId}`;
+}
+
+/** Auto Director prepared the lyrics video now (godMode.ts). */
+export async function markLyricVideoPrepared(projectId: string): Promise<void> {
+  await saveField(projectId, 'preparedAt', new Date().toISOString());
 }
 
 /** A fingerprint of the lyrics a reading was made from. */
@@ -256,13 +298,14 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     output: state.output
       ? {
           url: await readUrl(state.output.key),
-          downloadUrl: await readUrl(state.output.key, `${project.title.replace(/[^\w .-]+/g, ' ').trim() || 'lyric video'} (lyric video).mp4`),
+          downloadUrl: await readUrl(state.output.key, downloadName(state.output.details?.fileName || `${project.title} (lyric video)`)),
           thumbUrl: await readUrl(state.output.thumbKey),
           durationSec: state.output.durationSec,
           sizeBytes: state.output.sizeBytes,
           width: state.output.width,
           height: state.output.height,
           renderedAt: state.output.renderedAt,
+          details: state.output.details ?? null,
         }
       : null,
     aspect: project.aspect,
@@ -279,6 +322,8 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     /** The director's reading (emotions, key moments); stale once the lyrics changed. */
     reading: state.reading ? { ...state.reading, stale: state.reading.lyricsKey !== lyricsKeyOf(context.lines) } : null,
     readingCost: costs.mvChat,
+    /** When Auto Director prepared it (words timed, song read); null when it never did. */
+    preparedAt: state.preparedAt ?? null,
     analysis: analysis
       ? {
           bpm: analysis.bpm,
@@ -369,7 +414,12 @@ export async function skipLyricVideo(auth: AuthContext, workspaceId: string, pro
  * The browser rendered the picture (uploaded as a video asset): lay the song under it, keep it as
  * the project's lyric video, and remove the silent upload and any older lyric video.
  */
-export async function finalizeLyricVideo(auth: AuthContext, workspaceId: string, projectId: string, input: { assetId: string; start: number; durationSec: number }) {
+export async function finalizeLyricVideo(
+  auth: AuthContext,
+  workspaceId: string,
+  projectId: string,
+  input: { assetId: string; start: number; durationSec: number; audioKbps?: 192 | 256 | 320 | undefined; details?: ExportDetails | undefined },
+) {
   await access(auth, workspaceId, true);
   const { project } = await load(workspaceId, projectId);
   const [upload] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${input.assetId} AND project_id = ${projectId} AND role = 'VIDEO' AND status = 'READY'`;
@@ -388,7 +438,9 @@ export async function finalizeLyricVideo(auth: AuthContext, workspaceId: string,
       '-i', picture,
       '-ss', Math.max(0, input.start).toFixed(3), '-i', song,
       '-map', '0:v:0', '-map', '1:a:0',
-      '-c:v', 'copy', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000',
+      '-c:v', 'copy', '-c:a', 'aac', '-b:a', `${input.audioKbps ?? 256}k`, '-ar', '48000',
+      // The export dialog's details as the file's own tags (title, artist, release date, copyright, …).
+      ...metadataArgs(input.details),
       // A short fade in (an excerpt may start mid-phrase) and out (it may end mid-song).
       '-af', 'afade=t=in:st=0:d=0.15,afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
       '-shortest', '-movflags', '+faststart', out,
@@ -405,6 +457,7 @@ export async function finalizeLyricVideo(auth: AuthContext, workspaceId: string,
       width: media.width ?? 0,
       height: media.height ?? 0,
       renderedAt: new Date().toISOString(),
+      ...(input.details ? { details: input.details } : {}),
     };
     await uploadFile(output.key, out, 'video/mp4');
     await uploadFile(output.thumbKey, thumb, 'image/jpeg');

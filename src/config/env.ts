@@ -107,6 +107,11 @@ const envSchema = z
     CF_R2_BUCKET_NAME: z.string().min(3).max(63).optional(),
     /** Public bucket URL (r2.dev or a custom domain) used for previews. Private signed URLs are used when unset. */
     CF_R2_PUBLIC_URL: z.url().optional(),
+    /**
+     * The bucket's earlier public URLs (comma-separated), e.g. the r2.dev address after moving to a
+     * custom domain: devices keep finding the copies they saved under them (backup/service.ts deviceConfig).
+     */
+    CF_R2_PREVIOUS_PUBLIC_URLS: commaList.pipe(z.array(z.url())).optional(),
     /** Server-side cache of downloaded storage objects (services/fileCache.ts): size cap in MB and folder (default: the OS temp folder). */
     FILE_CACHE_MB: z.coerce.number().int().min(64).max(1_000_000).default(2048),
     FILE_CACHE_DIR: z.string().trim().min(1).optional(),

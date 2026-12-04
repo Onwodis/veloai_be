@@ -243,15 +243,21 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-/** The public media origin the browser's device copy (service worker) may keep files from. */
+/**
+ * The public media origins the browser's device copy (service worker) keeps files from: the bucket's
+ * public URL, then its earlier ones (copies saved under those are still found after a move).
+ */
 export function deviceConfig() {
   const origins: string[] = [];
   const publicUrl = env.CF_R2_PUBLIC_URL;
   if (publicUrl) {
-    try {
-      origins.push(new URL(publicUrl).origin);
-    } catch {
-      // A malformed public URL means no device copies, nothing worse.
+    for (const url of [publicUrl, ...(env.CF_R2_PREVIOUS_PUBLIC_URLS ?? [])]) {
+      try {
+        const origin = new URL(url).origin;
+        if (!origins.includes(origin)) origins.push(origin);
+      } catch {
+        // A malformed public URL means no device copies, nothing worse.
+      }
     }
   }
   return { mediaOrigins: origins };
