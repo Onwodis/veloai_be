@@ -125,6 +125,12 @@ export interface SongContext {
 }
 
 /** Lyrics on the mix timeline + the mix's analysis (computed and cached when missing). */
+/** A mix that couldn't be analysed isn't downloaded and analysed again on every view for a while. */
+const analysisFailed = new Map<string, number>();
+const ANALYSIS_RETRY_MS = 15 * 60 * 1000;
+/** One analysis per mix at a time: views opened together share it (one download, one run). */
+const analysing = new Map<string, Promise<AudioAnalysis>>();
+
 export async function songContext(projectId: string, opts: { analyse: boolean } = { analyse: true }): Promise<SongContext> {
   const [row] = await sql<{ lyrics: Lyrics | null; audioEdits: AudioEdits | null; originalSongId: string | null; audioAnalysis: Record<string, AudioAnalysis> | null; musicAssetId: string | null; brief: { songStart?: number } }[]>`
     SELECT m.lyrics, m.audio_edits, m.original_song_id, m.audio_analysis, p.music_asset_id, p.brief
@@ -138,11 +144,20 @@ export async function songContext(projectId: string, opts: { analyse: boolean } 
   const lines = mixLyrics(row.lyrics?.lines ?? [], mix && original && mix.id !== original.id ? original.meta.durationSec : undefined, row.audioEdits);
   let analysis = mix ? (row.audioAnalysis?.[mix.id] ?? null) : null;
   if (analysis && (analysis.version ?? 1) < ANALYSIS_VERSION) analysis = null;
-  if (!analysis && mix && opts.analyse) {
+  if (!analysis && mix && opts.analyse && Date.now() - (analysisFailed.get(mix.id) ?? 0) > ANALYSIS_RETRY_MS) {
     try {
-      analysis = { ...(await analyseAudio(mix.key)), version: ANALYSIS_VERSION };
-      await sql`UPDATE mv_projects SET audio_analysis = COALESCE(audio_analysis, '{}'::jsonb) || ${json({ [mix.id]: analysis })} WHERE project_id = ${projectId}`;
+      let running = analysing.get(mix.id);
+      if (!running) {
+        running = (async () => {
+          const result: AudioAnalysis = { ...(await analyseAudio(mix.key)), version: ANALYSIS_VERSION };
+          await sql`UPDATE mv_projects SET audio_analysis = COALESCE(audio_analysis, '{}'::jsonb) || ${json({ [mix.id]: result })} WHERE project_id = ${projectId}`;
+          return result;
+        })().finally(() => analysing.delete(mix.id));
+        analysing.set(mix.id, running);
+      }
+      analysis = await running;
     } catch {
+      analysisFailed.set(mix.id, Date.now());
       analysis = null;
     }
   }

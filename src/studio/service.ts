@@ -40,6 +40,7 @@ import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
 import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity, type ProjectRow, type SceneRow, type TakeRow, type TakeSpec } from './types.js';
 import { checkContent, contentAdvice, isContentFlag } from './contentCheck.js';
+import { exportTitle } from '../utils/exportTitle.js';
 
 /* ------------------------------------------------------------------ music rhythm for prompts */
 
@@ -261,7 +262,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
     output: project.outputKey
       ? {
           videoUrl: await readUrl(project.outputKey),
-          downloadUrl: await readUrl(project.outputKey, `${project.title}.mp4`),
+          downloadUrl: await readUrl(project.outputKey, `${exportTitle(project.title)}.mp4`),
           thumbUrl: project.thumbKey ? await readUrl(project.thumbKey) : null,
           durationSec: project.outputDuration,
           sizeBytes: project.outputSize ? Number(project.outputSize) : null,

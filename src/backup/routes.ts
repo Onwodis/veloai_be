@@ -37,9 +37,11 @@ backupRouter.put('/:projectId', validate({ params: projectParams, body: toggleBo
   const { workspaceId, projectId } = validParams(res, projectParams);
   return backup.setBackup(requireAuth(req), workspaceId, projectId, validBody(req, toggleBody).enabled);
 }));
-backupRouter.post('/:projectId', validate({ params: projectParams }), send(async (req, res) => {
+/** timeZone: the person's own (IANA) zone, for the time in the backup's message. */
+const backupBody = z.strictObject({ timeZone: z.string().max(64).optional() });
+backupRouter.post('/:projectId', validate({ params: projectParams, body: backupBody }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
-  return backup.backupNow(requireAuth(req), workspaceId, projectId);
+  return backup.backupNow(requireAuth(req), workspaceId, projectId, validBody(req, backupBody).timeZone);
 }));
 
 export const deviceRouter: Router = Router();

@@ -219,15 +219,22 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
       await openStage(auth, workspaceId, projectId, 'SCENES');
       await done('cast', 'done', `${cast.length} cast member${cast.length === 1 ? '' : 's'} ready.`);
 
-      /* story */
+      /* story: written once per look (a re-run keeps it, and every shot already filmed for it) */
       await step('story', `${env.BOT_NAME} is writing the storyboard, timed to the song…`);
-      await buildStoryboard(auth, workspaceId, projectId);
+      ({ mv } = await load(workspaceId, projectId));
+      const [{ count: existing } = { count: 0 }] = await sql<{ count: number }[]>`SELECT count(*)::int AS count FROM studio_scenes WHERE project_id = ${projectId}`;
+      const keepBoard = existing >= 2 && (mv.storyboardStyle ?? mv.visualStyle) === mv.visualStyle;
+      if (!keepBoard) await buildStoryboard(auth, workspaceId, projectId);
       await approveAllScenes(auth, workspaceId, projectId);
       const [{ count: scenes } = { count: 0 }] = await sql<{ count: number }[]>`SELECT count(*)::int AS count FROM studio_scenes WHERE project_id = ${projectId}`;
-      await done('story', 'done', `${scenes} scenes written and approved.`);
+      if (keepBoard) await done('story', 'skipped', `The storyboard you have (${scenes} scenes) is kept with its filmed shots: nothing was charged. Rewrite it on the Storyboard stage if you want a new one.`);
+      else await done('story', 'done', `${scenes} scenes written and approved.`);
 
-      /* director's review: the hook and the rhythm */
+      /* director's review: the hook and the rhythm (only of a storyboard just written) */
       await step('director', `${env.BOT_NAME} is reviewing the storyboard for the hook and the cuts…`);
+      if (keepBoard) {
+        await done('director', 'skipped', 'The storyboard was reviewed when it was written.');
+      } else {
       await openStage(auth, workspaceId, projectId, 'DISCUSSION');
       await sendMessage(
         auth,
@@ -237,6 +244,7 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
       );
       await applyAllProposals(auth, workspaceId, projectId).catch((error: unknown) => logger.warn({ err: error, projectId }, 'Auto Director: no proposals applied'));
       await done('director');
+      }
 
       /* titles */
       await step('titles');

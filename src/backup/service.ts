@@ -27,6 +27,7 @@ import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { readUrl } from '../services/storage.service.js';
+import { actionMessage } from '../contributions/actionMessage.js';
 
 const GB = 1024 ** 3;
 
@@ -133,8 +134,8 @@ export async function backupStatus(auth: AuthContext, workspaceId: string, proje
   const [{ useful, working }, last, history] = await Promise.all([
     projectFiles(project),
     lastBackup(projectId),
-    sql<{ createdAt: Date; files: number; bytes: string; bytesNew: string; tokens: number; by: string | null }[]>`
-      SELECT b.created_at, b.files, b.bytes::text, b.bytes_new::text, b.tokens, u.display_name AS by
+    sql<{ createdAt: Date; files: number; bytes: string; bytesNew: string; tokens: number; by: string | null; message: string }[]>`
+      SELECT b.created_at, b.files, b.bytes::text, b.bytes_new::text, b.tokens, u.display_name AS by, b.message
       FROM project_backups b LEFT JOIN users u ON u.id = b.created_by WHERE b.project_id = ${projectId} ORDER BY b.created_at DESC LIMIT 5`,
   ]);
   const pending = pendingOf(project, useful, last);
@@ -150,7 +151,7 @@ export async function backupStatus(auth: AuthContext, workspaceId: string, proje
     /** Tokens "Back up now" would cost. */
     fee: fee.tokens,
     perGbTokens: fee.perGb,
-    history: history.map((row) => ({ at: row.createdAt.toISOString(), files: row.files, bytes: Number(row.bytes), bytesNew: Number(row.bytesNew), tokens: row.tokens, by: row.by })),
+    history: history.map((row) => ({ at: row.createdAt.toISOString(), files: row.files, bytes: Number(row.bytes), bytesNew: Number(row.bytesNew), tokens: row.tokens, by: row.by, message: row.message || null })),
   };
 }
 
@@ -164,7 +165,7 @@ export async function setBackup(auth: AuthContext, workspaceId: string, projectI
 }
 
 /** Backs the project up now (turning backup on if it was off): the useful files become the restore point. */
-export async function backupNow(auth: AuthContext, workspaceId: string, projectId: string) {
+export async function backupNow(auth: AuthContext, workspaceId: string, projectId: string, timeZone?: string) {
   await workspaceAccess(auth, workspaceId, true);
   const project = await load(workspaceId, projectId);
   const { useful } = await projectFiles(project);
@@ -173,19 +174,25 @@ export async function backupNow(auth: AuthContext, workspaceId: string, projectI
   if (project.backupEnabled && project.backupAt && !pending.significant) throw AppError.badRequest('Already backed up: nothing has changed since the last backup.');
   const { tokens } = await feeFor(pending.newBytes);
   const bytes = useful.reduce((sum, file) => sum + file.bytes, 0);
+  // What this restore point holds: the last thing done since the previous one, and when.
+  const message = await actionMessage(projectId, {
+    since: last?.createdAt ?? null,
+    fallback: pending.newBytes > 0 ? `${formatBytes(pending.newBytes)} of new work` : 'Backed up the project',
+    timeZone: timeZone ?? null,
+  });
   const record = async (): Promise<void> => {
     await sql.begin(async (tx) => {
       // One backup at a time per project (two tabs pressing at once write one row, not two).
       await tx`SELECT pg_advisory_xact_lock(hashtext(${`backup:${projectId}`}))`;
       await tx`
-        INSERT INTO project_backups (project_id, workspace_id, created_by, files, bytes, bytes_new, tokens, manifest)
-        VALUES (${projectId}, ${workspaceId}, ${auth.userId}, ${useful.length}, ${bytes}, ${pending.newBytes}, ${tokens}, ${json(useful.map((file) => ({ k: file.key, b: file.bytes })))})`;
+        INSERT INTO project_backups (project_id, workspace_id, created_by, files, bytes, bytes_new, tokens, manifest, message)
+        VALUES (${projectId}, ${workspaceId}, ${auth.userId}, ${useful.length}, ${bytes}, ${pending.newBytes}, ${tokens}, ${json(useful.map((file) => ({ k: file.key, b: file.bytes })))}, ${message})`;
       await tx`UPDATE studio_projects SET backup_enabled = true, backup_at = now() WHERE id = ${projectId}`;
     });
   };
   if (tokens > 0) await charged(auth, workspaceId, projectId, 'CLOUD_BACKUP', tokens, `Cloud backup · ${project.title.slice(0, 50)}: ${formatBytes(pending.newBytes)} new`, record);
   else await record();
-  logger.info({ projectId, files: useful.length, bytes, newBytes: pending.newBytes, tokens }, 'project backed up');
+  logger.info({ projectId, files: useful.length, bytes, newBytes: pending.newBytes, tokens, message }, 'project backed up');
   return backupStatus(auth, workspaceId, projectId);
 }
 

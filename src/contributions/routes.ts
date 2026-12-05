@@ -22,7 +22,8 @@ pushesRouter.use(authenticate);
 const workspaceParams = z.strictObject({ workspaceId: z.uuid() });
 const projectParams = workspaceParams.extend({ projectId: z.uuid() });
 const pushParams = projectParams.extend({ pushId: z.uuid() });
-const pushBody = z.strictObject({ message: z.string().trim().max(300).default(''), auto: z.boolean().default(false) });
+/** timeZone: the person's own (IANA) zone, for the time in a generated message. */
+const pushBody = z.strictObject({ message: z.string().trim().max(300).default(''), auto: z.boolean().default(false), timeZone: z.string().max(64).optional() });
 
 pushesRouter.get('/', validate({ params: workspaceParams }), send(async (req, res) => contributions.inbox(requireAuth(req), validParams(res, workspaceParams).workspaceId)));
 pushesRouter.get('/:projectId', validate({ params: projectParams }), send(async (req, res) => {
@@ -32,7 +33,7 @@ pushesRouter.get('/:projectId', validate({ params: projectParams }), send(async 
 pushesRouter.post('/:projectId', validate({ params: projectParams, body: pushBody }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
   const body = validBody(req, pushBody);
-  return contributions.push(requireAuth(req), workspaceId, projectId, body.message, body.auto);
+  return contributions.push(requireAuth(req), workspaceId, projectId, body.message, body.auto, body.timeZone);
 }));
 // Undo / redo (undo.ts), per user. Registered before /:projectId/:pushId so "undo" is not read as a push id.
 pushesRouter.get('/:projectId/undo-state', validate({ params: projectParams }), send(async (req, res) => {

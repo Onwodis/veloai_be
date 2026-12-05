@@ -17,6 +17,7 @@ import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { diffSnapshots, restoreSnapshot, summarise, takeSnapshot, type Snapshot } from './snapshot.js';
 import { isBackedUp, requireBackup } from '../backup/service.js';
+import { actionMessage } from './actionMessage.js';
 
 type PushKind = 'PUSH' | 'AUTO' | 'REVERT' | 'RESTORE';
 type PushStatus = 'OPEN' | 'ACCEPTED' | 'REVERTED';
@@ -82,12 +83,16 @@ async function load(projectId: string, pushId: string): Promise<PushRow & { snap
   return row;
 }
 
-async function record(auth: AuthContext, row: ProjectRow, kind: PushKind, message: string, summaryOverride?: string) {
+async function record(auth: AuthContext, row: ProjectRow, kind: PushKind, message: string, summaryOverride?: string, timeZone?: string) {
   const snapshot = await takeSnapshot(row.id);
   const previous = await latest(row.id);
   const changes = diffSnapshots(previous?.snapshot ?? null, snapshot);
   if (previous && changes.length === 0 && (kind === 'PUSH' || kind === 'AUTO')) return null;
   const summary = summaryOverride ?? summarise(changes, !previous);
+  if (!message.trim() && (kind === 'PUSH' || kind === 'AUTO')) {
+    const [last] = await sql<{ createdAt: Date }[]>`SELECT created_at FROM project_pushes WHERE project_id = ${row.id} ORDER BY created_at DESC LIMIT 1`;
+    message = await actionMessage(row.id, { since: last?.createdAt ?? null, fallback: summary, timeZone: timeZone ?? null });
+  }
   // Others' work waits for the creator; the creator's own pushes are accepted as they land.
   const status: PushStatus = (kind === 'PUSH' || kind === 'AUTO') && !isCreator(auth, row) ? 'OPEN' : 'ACCEPTED';
   const [created] = await sql<PushRow[]>`
@@ -118,7 +123,7 @@ export async function listPushes(auth: AuthContext, workspaceId: string, project
   };
 }
 
-export async function push(auth: AuthContext, workspaceId: string, projectId: string, message: string, auto: boolean) {
+export async function push(auth: AuthContext, workspaceId: string, projectId: string, message: string, auto: boolean, timeZone?: string) {
   const row = await project(auth, workspaceId, projectId, true);
   // Pushes are for the team, who work from the cloud copy: a project that isn't backed up stays on
   // its device ("push for me" skips quietly; a push by hand says why).
@@ -126,7 +131,8 @@ export async function push(auth: AuthContext, workspaceId: string, projectId: st
     if (auto) return { push: null };
     await requireBackup(projectId, 'push it');
   }
-  const created = await record(auth, row, auto ? 'AUTO' : 'PUSH', message);
+  // No message typed (and every automatic push): the last thing done and when.
+  const created = await record(auth, row, auto ? 'AUTO' : 'PUSH', message, undefined, timeZone);
   if (!created) {
     if (auto) return { push: null };
     throw AppError.badRequest('Nothing new to push: no changes since the last checkpoint.');

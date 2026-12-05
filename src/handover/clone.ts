@@ -241,6 +241,8 @@ export async function cloneProject(options: CloneOptions): Promise<CloneResult> 
     created_at: now,
     updated_at: now,
   });
+  // A version keeps pointing at its original only inside the same workspace (migration 067).
+  if ('version_of' in project && options.targetWorkspaceId !== source.workspaceId) Object.assign(project, { version_of: null, version_label: null });
 
   await options.onPlanned?.(newProjectId);
   let created = false;

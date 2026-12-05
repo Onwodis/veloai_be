@@ -156,6 +156,12 @@ export const VISUAL_STYLES = {
       'Breathtaking hand-painted backgrounds that grab the eye: vast luminous skies with towering cumulus clouds rim-lit by the sun, golden-hour or deep star-filled night skies, crepuscular light rays, lens-glow and sparkles, cherry petals or leaves swirling on the wind, glittering city lights, deep layered parallax; the background is always alive (clouds drifting, petals falling, light flickering). ' +
       'On the big musical moments: impact frames with radial speed lines and a burst of light.',
   },
+  cartoon: {
+    label: '2D cartoon',
+    look:
+      'Classic 2D cartoon look: bold clean outlines, flat bright colours with simple two-tone shading, rounded appealing character designs with big readable expressions, lively squash-and-stretch acting and snappy timing, the polish of a top animated series. ' +
+      'Bright, joyful painted backgrounds that pop: big simple shapes, candy-coloured skies with puffy clouds, sun rays and sparkles, playful props, everything bouncing gently to the beat; on the big moments: smear frames, motion lines and a burst of colour.',
+  },
   comic: {
     label: 'Comic book',
     look:

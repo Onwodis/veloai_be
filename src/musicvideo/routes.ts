@@ -69,6 +69,7 @@ import * as god from './godMode.js';
 import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as textCard from './textCard.js';
+import * as versions from './versions.js';
 import * as intake from './intake.js';
 import * as capture from './capture.js';
 import * as cleanup from '../handover/cleanup.js';
@@ -980,6 +981,21 @@ const fixSchema = z.strictObject({ dryRun: z.boolean().default(false) });
 musicVideoRouter.post('/:projectId/scenes/:sceneId/fix', validate({ params: sceneParams, body: fixSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return director.fixScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, fixSchema).dryRun);
+}));
+
+/*
+ * Versions (musicvideo/versions.ts): the original and its copies in other looks, listed together.
+ *   GET    /:projectId/versions   the original first, then every version (from any of them)
+ *   POST   /:projectId/as-version { of, style } turn this fresh copy into a version of `of` in `style`
+ */
+musicVideoRouter.get('/:projectId/versions', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return versions.listVersions(requireAuth(req), workspaceId, projectId);
+}));
+const versionSchema = z.strictObject({ of: uuid, style: z.enum(VISUAL_STYLE_IDS) });
+musicVideoRouter.post('/:projectId/as-version', validate({ params: projectParams, body: versionSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { project: await versions.makeVersion(requireAuth(req), workspaceId, projectId, validBody(req, versionSchema)) };
 }));
 
 /*

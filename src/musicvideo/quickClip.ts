@@ -48,6 +48,7 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { access, load } from './service.js';
 import { songContext } from './songmap.js';
+import { exportTitle } from '../utils/exportTitle.js';
 
 export const MAX_CLIP_SCENES = 3;
 const FPS = 24;
@@ -299,7 +300,8 @@ export async function clipDownload(auth: AuthContext, workspaceId: string, proje
   const [row] = await sql<ClipRow[]>`SELECT * FROM mv_clips WHERE id = ${clipId} AND project_id = ${projectId} AND workspace_id = ${workspaceId}`;
   if (!row) throw AppError.notFound('Clip');
   if (row.status !== 'READY' || !row.outputKey) throw AppError.conflict('The clip is not ready yet.');
-  return { url: await readUrl(row.outputKey, `${row.name}.mp4`), fileName: `${row.name}.mp4` };
+  const name = exportTitle(row.name);
+  return { url: await readUrl(row.outputKey, `${name}.mp4`), fileName: `${name}.mp4` };
 }
 
 /* ------------------------------------------------------------------ job */

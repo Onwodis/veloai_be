@@ -90,7 +90,9 @@ interface MvRow {
   autoMode: boolean;
   creativeMode: boolean;
   cameraEnergy: 'natural' | 'bold' | 'wild';
-  visualStyle: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay';
+  visualStyle: 'human' | 'animated-3d' | 'anime' | 'cartoon' | 'comic' | 'clay';
+  /** The look the storyboard was written for (migration 067); null = never written (or before it). */
+  storyboardStyle: string | null;
   subtitles: boolean;
   /** How the lyrics are drawn on the video (lyricStyles.ts, migration 064). */
   lyricStyle: string;
@@ -340,7 +342,7 @@ export async function list(
 
 /* ------------------------------------------------------------------ create + song */
 
-export async function create(auth: AuthContext, workspaceId: string, input: { title: string; artistName: string; aspect: '16:9' | '9:16' | '1:1'; category: ProjectCategory; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay' | undefined }) {
+export async function create(auth: AuthContext, workspaceId: string, input: { title: string; artistName: string; aspect: '16:9' | '9:16' | '1:1'; category: ProjectCategory; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'cartoon' | 'comic' | 'clay' | undefined }) {
   const project = await studio.createProject(auth, workspaceId, { kind: 'MUSIC_VIDEO', category: input.category, title: input.title, aspect: input.aspect, brief: {} });
   await sql`INSERT INTO mv_projects (project_id, workspace_id, artist_name, visual_style) VALUES (${project.id}, ${workspaceId}, ${input.artistName}, ${input.visualStyle ?? 'human'}) ON CONFLICT DO NOTHING`;
   return view(auth, workspaceId, project.id);
@@ -378,7 +380,7 @@ export async function setOptions(
   auth: AuthContext,
   workspaceId: string,
   projectId: string,
-  input: { creativeMode?: boolean | undefined; cameraEnergy?: 'natural' | 'bold' | 'wild' | undefined; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'comic' | 'clay' | undefined; subtitles?: boolean | undefined; lyricStyle?: LyricStyle | undefined; foley?: boolean | undefined; autoApprove?: boolean | undefined },
+  input: { creativeMode?: boolean | undefined; cameraEnergy?: 'natural' | 'bold' | 'wild' | undefined; visualStyle?: 'human' | 'animated-3d' | 'anime' | 'cartoon' | 'comic' | 'clay' | undefined; subtitles?: boolean | undefined; lyricStyle?: LyricStyle | undefined; foley?: boolean | undefined; autoApprove?: boolean | undefined },
 ) {
   await access(auth, workspaceId, true);
   await load(workspaceId, projectId);
@@ -1723,6 +1725,8 @@ export async function buildStoryboard(
   });
   await studio.dropTakeFiles(workspaceId, projectId, oldTakes);
   await sql`UPDATE studio_projects SET brief = ${json({ ...project.brief, script: board.logline.slice(0, 12_000) })}, updated_at = now() WHERE id = ${projectId}`;
+  // Written for this look: Auto Director only writes it again when the look changes.
+  await sql`UPDATE mv_projects SET storyboard_style = ${mv.visualStyle} WHERE project_id = ${projectId}`;
   await autoApprove(projectId);
   return view(auth, workspaceId, projectId);
 }

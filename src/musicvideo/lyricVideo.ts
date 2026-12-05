@@ -29,9 +29,10 @@ import { getStudioSettings } from '../studio/settings.js';
 import type { Lyrics } from './audio.js';
 import { analyseRhythm, RHYTHM_VERSION, type Rhythm } from './rhythm.js';
 import { access, charged, load, touch } from './service.js';
-import { phrasesOf } from './phrases.js';
+import { phrasesOf, type Phrase } from './phrases.js';
 import { readSong, type SongReading } from './songReading.js';
 import { linesIn, songContext } from './songmap.js';
+import { exportTitle } from '../utils/exportTitle.js';
 
 const id = z.string().trim().min(1).max(40);
 export const lyricVideoPlanSchema = z.strictObject({
@@ -249,16 +250,56 @@ const lyricsKeyOf = (lines: { start: number; text: string }[]): string => {
   return `${lines.length}:${(hash >>> 0).toString(36)}`;
 };
 
+/**
+ * A saved reading moved onto new word timings, when only the timings changed (the words timed to the
+ * singer, a line nudged): the same words in the same phrases on the same lines, so every index in
+ * it still holds and the song needn't be read (and paid for) again. Null when the words changed.
+ */
+function retimed(reading: SongReading, now: Phrase[]): Phrase[] | null {
+  const old = reading.phrases;
+  if (!old?.length) return null;
+  const norm = (token: string): string => token.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const flat = now.flatMap((phrase) => phrase.text.split(' ').map((token, index) => ({ token: norm(token), at: phrase.words[index], line: phrase.line, heard: phrase.heard })));
+  const before = old.flatMap((phrase) => phrase.text.split(' ').map((token) => ({ token: norm(token), line: phrase.line })));
+  if (flat.length !== before.length) return null;
+  for (const [index, word] of before.entries()) {
+    const match = flat[index]!;
+    if (match.token !== word.token || match.line !== word.line || !match.at) return null;
+  }
+  let at = 0;
+  return old.map((phrase) => {
+    const words = flat.slice(at, at + phrase.text.split(' ').length);
+    at += words.length;
+    const times = words.map((word) => word.at!);
+    return { ...phrase, start: times[0]![0], end: times.at(-1)![1], words: times, heard: words.every((word) => word.heard) };
+  });
+}
+
 /** The mix's rhythm detail: cached per mix, measured the first time it is needed (never throws). */
+/** A mix whose rhythm couldn't be measured isn't downloaded and measured again on every view for a while. */
+const rhythmFailed = new Map<string, number>();
+const RETRY_AFTER_MS = 15 * 60 * 1000;
+/** One measurement per mix at a time (views opened together share it). */
+const measuring = new Map<string, Promise<Rhythm>>();
+
 async function rhythmFor(projectId: string, state: Stored, mix: AssetRow | undefined): Promise<Rhythm | null> {
   if (!mix) return null;
   if (state.rhythm?.assetId === mix.id && state.rhythm.data.version === RHYTHM_VERSION) return state.rhythm.data;
+  if (Date.now() - (rhythmFailed.get(mix.id) ?? 0) < RETRY_AFTER_MS) return null;
   try {
-    const data = await analyseRhythm(mix.key);
-    await saveField(projectId, 'rhythm', { assetId: mix.id, data });
-    return data;
+    let running = measuring.get(mix.id);
+    if (!running) {
+      running = (async () => {
+        const data = await analyseRhythm(mix.key);
+        await saveField(projectId, 'rhythm', { assetId: mix.id, data });
+        return data;
+      })().finally(() => measuring.delete(mix.id));
+      measuring.set(mix.id, running);
+    }
+    return await running;
   } catch (error) {
     logger.warn({ err: error, projectId }, 'rhythm not measured');
+    rhythmFailed.set(mix.id, Date.now());
     return null;
   }
 }
@@ -279,6 +320,16 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
   const rhythm = await rhythmFor(projectId, state, mix);
   const { costs } = await getStudioSettings();
   const videoLines = videoLinesOf(context, mv.lyrics);
+  // The saved reading, kept current for free when only the timings moved (read once, reused).
+  const key = lyricsKeyOf(context.lines);
+  let reading = state.reading;
+  if (reading && reading.lyricsKey !== key) {
+    const phrases = retimed(reading, phrasesOf(videoLines));
+    if (phrases) {
+      reading = { ...reading, phrases, lyricsKey: key };
+      await saveField(projectId, 'reading', reading);
+    }
+  }
   // The amplitude envelope, 2000 points (each the loudest sample of its slice): kicks and swells for the visuals.
   const envelope = analysis?.peaks?.length
     ? (() => {
@@ -300,7 +351,7 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     output: state.output
       ? {
           url: await readUrl(state.output.key),
-          downloadUrl: await readUrl(state.output.key, downloadName(state.output.details?.fileName || `${project.title} (lyric video)`)),
+          downloadUrl: await readUrl(state.output.key, downloadName(state.output.details?.fileName || `${exportTitle(project.title)} (lyric video)`)),
           thumbUrl: await readUrl(state.output.thumbKey),
           durationSec: state.output.durationSec,
           sizeBytes: state.output.sizeBytes,
@@ -322,7 +373,7 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
     /** Drum hits and bass / mid / high curves of the mix (null while it can't be measured). */
     rhythm: rhythm ? { fps: rhythm.fps, low: rhythm.low, mid: rhythm.mid, high: rhythm.high, hits: rhythm.hits } : null,
     /** The director's reading (emotions, key moments); stale once the lyrics changed. */
-    reading: state.reading ? { ...state.reading, stale: state.reading.lyricsKey !== lyricsKeyOf(context.lines) } : null,
+    reading: reading ? { ...reading, stale: reading.lyricsKey !== key } : null,
     readingCost: costs.mvChat,
     /** When Auto Director prepared it (words timed, song read); null when it never did. */
     preparedAt: state.preparedAt ?? null,
