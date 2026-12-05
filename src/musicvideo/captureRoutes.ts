@@ -12,7 +12,7 @@
 import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { intakeLimiter } from '../middleware/rateLimit.js';
+import { captureLimiter } from '../middleware/rateLimit.js';
 import { validate, validBody, validParams } from '../middleware/validate.js';
 import * as capture from './capture.js';
 
@@ -21,7 +21,7 @@ const partParams = tokenParams.extend({ index: z.coerce.number().int().min(0).ma
 const lineParams = partParams.extend({ line: z.coerce.number().int().min(0).max(200) });
 
 export const publicCaptureRouter: Router = Router();
-publicCaptureRouter.use(intakeLimiter);
+publicCaptureRouter.use(captureLimiter);
 
 publicCaptureRouter.get('/:token', validate({ params: tokenParams }), async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
