@@ -1,7 +1,7 @@
 /**
  * Performance capture: the lead singer's real expressions and lip movement, recorded on a link.
  *
- * The creator sends the singer a link by email (one link at a time). The link's 30 minutes are only the
+ * The creator sends the singer a link by email (one link at a time). The link's 2 hours are only the
  * window for recording the singing guide, never a limit on the project: the checks, the director's
  * review and everything made from it afterwards take as long as they take. On it, with no
  * account, the singer records themselves on camera singing along to the song, part by part (consecutive
@@ -50,12 +50,15 @@ import { json, sql } from '../studio/sql.js';
 import type { AssetRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
-import { expectedVoicing, lineDensity, lineMouths, mouthMatch, planParts, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineMouth, type MouthSync, type MouthTrack } from './capturePlan.js';
+import { arrangedLyricRows } from './lyricVideo.js';
+import { expectedVoicing, isWall, lineDensity, lineMouths, mouthMatch, planParts, replacePhrase, singerLines, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineMouth, type MouthSync, type MouthTrack } from './capturePlan.js';
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
 
-/** How long a link stays open. */
-export const LINK_MINUTES = 30;
+/** How long a link stays open (2 hours: room to set up, sing every part and redo a few). */
+export const LINK_MINUTES = 120;
+/** "2 hours", "90 minutes": the window in words. */
+export const windowWords = (minutes = LINK_MINUTES): string => (minutes % 60 === 0 ? `${minutes / 60} hour${minutes === 60 ? '' : 's'}` : `${minutes} minutes`);
 /** A part recorded just before the window closed can still be sent (and the session finished) this long after. */
 export const SEND_GRACE_MINUTES = 10;
 /** Links the director sends on its own for retakes; after that the creator resends. */
@@ -111,6 +114,8 @@ export interface LyricFix {
   line: number;
   /** Song time of the line (finds it in the project's lyrics). */
   start: number;
+  /** The project's lyrics line the phrase is part of (fixes made on phrases; older fixes: none). */
+  source?: number | null;
   before: string;
   after: string;
   at: string;
@@ -362,7 +367,9 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
   const { project, mv } = await load(workspaceId, projectId);
   const character = await loadCharacter(projectId, characterId);
   const song = await songFor(projectId, mv, project.musicAssetId);
-  const parts = planParts(song.lines, song.words ?? [], song.seconds);
+  // The lyric video's line breaks when it is arranged, so the singer reads what the video shows.
+  const arranged = await arrangedLyricRows(projectId).catch(() => null);
+  const parts = planParts(song.lines, song.words ?? [], song.seconds, arranged);
   if (parts.length === 0) throw AppError.badRequest('No sung lines to record: time the lyrics first.');
   const { costs } = await getStudioSettings();
   const guide = await charged(auth, workspaceId, projectId, 'MV_CASTING', costs.mvCasting, `Music video · ${project.title.slice(0, 50)}: performance capture for ${character.name}`, () =>
@@ -433,17 +440,48 @@ async function openRow(token: string, sending = false): Promise<CaptureRow> {
   if ('replaced' in row) throw AppError.conflict('This link was replaced by a newer one: check your email for the latest link.');
   if (!isOpen(row, sending ? SEND_GRACE_MINUTES : 0)) {
     throw AppError.conflict(
-      row.status === 'OPEN' ? `The ${LINK_MINUTES}-minute window for recording the singing guide has closed. Ask for a new link: the parts that passed are kept.` : 'This link is closed.',
+      row.status === 'OPEN' ? `The ${windowWords()} for recording the singing guide are over. Ask for a new link: the parts that passed are kept.` : 'This link is closed.',
     );
   }
   return row;
+}
+
+/**
+ * Links sent before captures were planned as sung phrases showed whole verses as one line: a part
+ * nothing was recorded or corrected on yet is re-cut into phrases (same part, same span), once.
+ */
+async function asPhrases(row: CaptureRow): Promise<CaptureRow> {
+  if (row.status !== 'OPEN') return row;
+  const touched = new Set((row.lyricFixes ?? []).map((fix) => fix.part));
+  const redo = row.parts.filter((part) => !row.takes[String(part.index)] && !touched.has(part.index) && part.lines.some(isWall));
+  if (!redo.length) return row;
+  const [mv] = await sql<{ lyrics: { lines: { start: number; end: number; text: string }[] } | null }[]>`SELECT lyrics FROM mv_projects WHERE project_id = ${row.projectId}`;
+  const lyrics = mv?.lyrics?.lines ?? [];
+  const arranged = await arrangedLyricRows(row.projectId).catch(() => null);
+  // The lyrics line each old line was (closest start), so fixes still land in the right place.
+  const sourceOf = (line: CaptureLine): number | null => {
+    let best: number | null = null;
+    for (const [index, item] of lyrics.entries()) if (Math.abs(item.start - line.start) < 0.5 && (best === null || Math.abs(item.start - line.start) < Math.abs(lyrics[best]!.start - line.start))) best = index;
+    return best;
+  };
+  const parts = row.parts.map((part) => {
+    if (!redo.includes(part)) return part;
+    const own = part.lines.map((line) => ({ ...line, source: sourceOf(line) }));
+    const sources = new Set(own.map((line) => line.source));
+    // The lyric video's rows for this part's lines (inside the part's time), else its own phrases.
+    const rows = (arranged ?? []).filter((item) => sources.has(item.source) && item.start >= part.from - 0.3 && item.end <= part.to + 0.3);
+    return { ...part, lines: singerLines(own, [], rows.length ? rows : null) };
+  });
+  await sql`UPDATE mv_captures SET parts = ${json(parts)}, updated_at = now() WHERE id = ${row.id} AND status = 'OPEN'`;
+  logger.info({ captureId: row.id, parts: redo.length }, 'capture lines re-cut into sung phrases');
+  return { ...row, parts };
 }
 
 /** What the singer's page shows. */
 export async function publicCapture(token: string) {
   const found = await byToken(token);
   if ('replaced' in found) return { status: 'REPLACED' as const };
-  const row = found;
+  const row = await asPhrases(found);
   resume(row);
   const [project] = await sql<{ title: string; artistName: string | null }[]>`
     SELECT p.title, m.artist_name FROM studio_projects p LEFT JOIN mv_projects m ON m.project_id = p.id WHERE p.id = ${row.projectId}`;
@@ -457,6 +495,8 @@ export async function publicCapture(token: string) {
     bot: env.BOT_NAME,
     message: row.message,
     expiresAt: row.expiresAt?.toISOString() ?? null,
+    /** The link's recording window (minutes), for the page's clock. */
+    windowMinutes: LINK_MINUTES,
     consentAt: row.consentAt?.toISOString() ?? null,
     general: (row.review as unknown as { general?: string[] } | null)?.general ?? [],
     songUrl: status === 'OPEN' ? await readUrl(row.songKey) : null,
@@ -512,7 +552,7 @@ export async function captureLineFix(token: string, partIndex: number, lineIndex
   if (fixes.filter((fix) => fix.status === 'NEW').length >= 40) throw AppError.badRequest('That is a lot of corrections: ask the person who sent the link to fix the lyrics first.');
   // The original words (a second fix to the same line keeps what the song's lyrics say).
   const earlier = fixes.find((fix) => fix.part === partIndex && fix.line === lineIndex && fix.status === 'NEW');
-  const fix: LyricFix = { id: randomUUID(), part: partIndex, line: lineIndex, start: line.start, before: earlier?.before ?? line.text, after, at: new Date().toISOString(), status: 'NEW', emailed: false };
+  const fix: LyricFix = { id: randomUUID(), part: partIndex, line: lineIndex, start: line.start, source: line.source ?? null, before: earlier?.before ?? line.text, after, at: new Date().toISOString(), status: 'NEW', emailed: false };
   const nextFixes = [...fixes.filter((item) => item !== earlier), fix];
   const parts = row.parts.map((item) => (item.index === partIndex ? { ...item, lines: item.lines.map((each, index) => (index === lineIndex ? retimeLine(each, after) : each)) } : item));
   await sql`UPDATE mv_captures SET parts = ${json(parts)}, lyric_fixes = ${json(nextFixes)}, updated_at = now() WHERE id = ${row.id}`;
@@ -585,7 +625,14 @@ export async function decideLyricFix(auth: AuthContext, workspaceId: string, pro
   const fix = (row.lyricFixes ?? []).find((item) => item.id === fixId);
   if (!fix) throw AppError.notFound('Lyric fix');
   if (fix.status !== 'NEW') throw AppError.conflict(fix.status === 'APPLIED' ? 'This fix is already in the lyrics.' : 'This fix was dismissed.');
-  if (action === 'apply') {
+  if (action === 'apply' && fix.source !== undefined && fix.source !== null) {
+    // A phrase of a lyrics line: only those words change in it (the rest of the line, and its breaks, stay).
+    const lines = mv.lyrics?.lines ?? [];
+    const target = lines[fix.source];
+    const next = target ? (replacePhrase(target.text, fix.before, fix.after) ?? (replacePhrase(target.text, fix.after, fix.after) === null ? null : target.text)) : null;
+    if (!target || next === null) throw AppError.conflict(`The lyrics no longer have “${fix.before}” on that line (they changed since the link went out). Edit it in Song & vision if “${fix.after}” is still right.`);
+    if (next !== target.text) await updateLyrics(auth, workspaceId, projectId, lines.map((line, index) => ({ start: line.start, end: line.end, text: index === fix.source ? next : line.text })));
+  } else if (action === 'apply') {
     const lines = mv.lyrics?.lines ?? [];
     const norm = (text: string): string => text.toLowerCase().replace(/\s+/g, ' ').trim();
     // The same line: closest start, and still the words the singer saw (else the lyrics changed meanwhile).

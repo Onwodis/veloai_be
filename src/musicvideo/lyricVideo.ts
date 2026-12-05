@@ -235,6 +235,46 @@ export function heardWordsOf(lyrics: Pick<Lyrics, 'lines' | 'words'> | null | un
   };
 }
 
+/**
+ * The lyric video's arranged rows (its cards' lines, as the director or the artist set them on the
+ * timeline), moved from the mix back onto the ORIGINAL song's time (what a singer records against):
+ * the line breaks a singer sees while recording match the lyric video's. Rows without a lyrics line
+ * (written on the card) or whose line is not in the mix are left out; null when nothing is arranged.
+ */
+export async function arrangedLyricRows(projectId: string): Promise<{ text: string; start: number; end: number; source: number; words: { w: string; s: number; e: number }[] }[] | null> {
+  const state = await stored(projectId).catch(() => null);
+  const cards = (state?.plan?.cards ?? []).filter((card) => !card.hidden);
+  if (!cards.length) return null;
+  const [context, [row]] = await Promise.all([songContext(projectId, { analyse: false }), sql<{ lyrics: Lyrics | null }[]>`SELECT lyrics FROM mv_projects WHERE project_id = ${projectId}`]);
+  const original = row?.lyrics?.lines ?? [];
+  const seen = new Set<string>();
+  const rows: { text: string; start: number; end: number; source: number; words: { w: string; s: number; e: number }[] }[] = [];
+  for (const card of cards) {
+    for (const item of card.rows) {
+      const source = item.source;
+      const from = source === null ? undefined : original[source];
+      if (source === null || !from || !item.words.length || !item.text.trim()) continue;
+      // Where this line sits in the mix (a repeated chorus can sit in several places): the one this row is in.
+      const first = item.words[0]![0];
+      const places = context.lines.filter((line) => (line as { source?: number }).source === source && line.start <= first + 0.3);
+      const place = places.reduce<(typeof places)[number] | null>((best, line) => (!best || line.start > best.start ? line : best), null);
+      if (!place) continue;
+      const shift = place.start - from.start;
+      const tokens = item.text.trim().split(/\s+/);
+      const timed = tokens.map((w, index) => {
+        const at = tokens.length === item.words.length ? index : Math.min(item.words.length - 1, Math.round((index * (item.words.length - 1)) / Math.max(1, tokens.length - 1)));
+        return { w, s: +(item.words[at]![0] - shift).toFixed(3), e: +(item.words[at]![1] - shift).toFixed(3) };
+      });
+      const start = timed[0]!.s;
+      const key = `${source}:${start.toFixed(1)}`;
+      if (start < 0 || seen.has(key)) continue;
+      seen.add(key);
+      rows.push({ text: tokens.join(' '), start, end: Math.max(start + 0.2, timed.at(-1)!.e), source, words: timed });
+    }
+  }
+  return rows.length ? rows.sort((a, b) => a.start - b.start) : null;
+}
+
 /** The video's lyric lines on the mix, each with its project line (source) and its heard words. */
 function videoLinesOf(context: { lines: { start: number; end: number; text: string }[] }, lyrics: Pick<Lyrics, 'lines' | 'words'> | null | undefined) {
   const wordsOf = heardWordsOf(lyrics);

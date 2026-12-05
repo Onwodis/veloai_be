@@ -3,6 +3,10 @@
  *
  *   planParts()        the song cut into takes a singer can do in one go: consecutive sung lines,
  *                      up to ~30 s, broken at long instrumental gaps, each with a short count-in
+ *   phraseLines()      the lyrics' lines as SUNG PHRASES (phrases.ts, as the lyric video): a lyric
+ *                      "line" is often a whole verse (the artist's breaks flattened to double
+ *                      spaces), shown as one wall of words; a phrase is one breath, in the lyrics'
+ *                      own words (never the transcription's guesses), timed to the singer
  *   expectedVoicing()  when, in a part, the words are heard (from the word timings, else the lines)
  *   voicingMatch()     the singer's mic level against that: how well they sang in time, how late or
  *                      early, and whether the song is leaking into the mic (no headphones)
@@ -13,6 +17,8 @@
  *   lineMouths()       per line and per word: how wide the jaw opened, the lips rounded or pressed,
  *                      the best moment to take a still, and whether the words were mumbled
  */
+
+import { phrasesOf } from './phrases.js';
 
 export interface CaptureWord {
   w: string;
@@ -25,6 +31,8 @@ export interface CaptureLine {
   start: number;
   end: number;
   words?: CaptureWord[] | null;
+  /** The project's lyrics line this phrase is part of (lyric fixes are applied there). */
+  source?: number | null;
 }
 
 export interface CapturePart {
@@ -43,9 +51,74 @@ const GAP_BREAK = 4;
 export const LEAD_IN = 2.5;
 const TAIL = 1;
 
-/** The song cut into parts of consecutive sung lines. */
-export function planParts(lines: readonly CaptureLine[], words: readonly CaptureWord[] = [], songSeconds = Infinity): CapturePart[] {
-  const sung = lines.filter((line) => line.text.trim() && line.end > line.start).sort((a, b) => a.start - b.start);
+/** A line too long to read at a glance (a verse in one line): shown as its phrases instead. */
+export const isWall = (line: CaptureLine): boolean => line.text.trim().split(/\s+/).length > 9 || line.text.trim().length > 46 || /\S\s{2,}\S/.test(line.text.trim());
+
+/**
+ * Lines as sung phrases: each phrase keeps the lyrics' own words (each with the singer's heard onset
+ * when there are word timings, else a share of the line) and the lyrics line it came from.
+ * `words`: the song's heard words (lyrics.words); a line's own are those inside it.
+ */
+export function phraseLines(lines: readonly (CaptureLine & { source?: number | null })[], words: readonly CaptureWord[] = []): CaptureLine[] {
+  const input = lines
+    .filter((line) => line.text.trim() && line.end > line.start)
+    .map((line) => {
+      const own = line.words?.length ? line.words : words.filter((word) => word.s >= line.start - 0.25 && word.s < line.end + 0.05);
+      // The heard words only help when they are (nearly) this line's words: a transcription that
+      // caught a few words of a long verse would squeeze the whole verse into those seconds.
+      const count = line.text.trim().split(/\s+/).filter((token) => /[\p{L}\p{N}]/u.test(token)).length;
+      const usable = own.length >= count * 0.7 && own.length <= count * 1.4;
+      return { start: line.start, end: line.end, text: line.text, source: line.source ?? null, words: usable ? own.map((word): [number, number] => [word.s, word.e]) : null };
+    });
+  return phrasesOf(input).map((phrase) => {
+    // Punctuation on its own (" , ") joins the word before it.
+    const timed: CaptureWord[] = [];
+    for (const [index, w] of phrase.text.split(' ').entries()) {
+      const s = phrase.words[index]?.[0] ?? phrase.start;
+      const e = phrase.words[index]?.[1] ?? phrase.end;
+      const last = timed.at(-1);
+      if (last && !/[\p{L}\p{N}]/u.test(w)) {
+        last.w += w;
+        last.e = Math.max(last.e, e);
+      } else timed.push({ w, s, e });
+    }
+    return { text: timed.map((word) => word.w).join(' '), start: phrase.start, end: phrase.end, source: phrase.source, words: timed };
+  });
+}
+
+/**
+ * Puts a corrected phrase into its lyrics line, keeping the rest of the line (and its spacing, which
+ * holds the artist's line breaks). Null when the line no longer holds those words.
+ */
+export function replacePhrase(lineText: string, before: string, after: string): string | null {
+  const norm = (token: string): string => token.toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+  const pieces = lineText.split(/(\s+)/);
+  const tokens = pieces.map((piece, index) => ({ piece, index })).filter((item) => item.index % 2 === 0 && item.piece);
+  const want = before.split(/\s+/).map(norm).filter(Boolean);
+  if (!want.length) return null;
+  for (let at = 0; at + want.length <= tokens.length; at += 1) {
+    if (!want.every((word, offset) => norm(tokens[at + offset]!.piece) === word)) continue;
+    const first = tokens[at]!.index;
+    const last = tokens[at + want.length - 1]!.index;
+    return [...pieces.slice(0, first), after.trim(), ...pieces.slice(last + 1)].join('');
+  }
+  return null;
+}
+
+/**
+ * The lines a singer sees: the lyric video's arranged rows where it has them (its line breaks, so
+ * recording and the lyric video read the same), else each lyrics line as its sung phrases.
+ */
+export function singerLines(lines: readonly CaptureLine[], words: readonly CaptureWord[] = [], arranged: readonly CaptureLine[] | null = null): CaptureLine[] {
+  const covered = new Set((arranged ?? []).map((row) => row.source));
+  const rest = lines.map((line, index) => ({ ...line, source: line.source ?? index, words: line.words ?? null })).filter((line) => !covered.has(line.source));
+  return [...(arranged ?? []), ...phraseLines(rest, words)].sort((a, b) => a.start - b.start);
+}
+
+/** The song cut into parts of consecutive sung lines (see singerLines). */
+export function planParts(lines: readonly CaptureLine[], words: readonly CaptureWord[] = [], songSeconds = Infinity, arranged: readonly CaptureLine[] | null = null): CapturePart[] {
+  const phrased = singerLines(lines, words, arranged);
+  const sung = phrased.filter((line) => line.text.trim() && line.end > line.start).sort((a, b) => a.start - b.start);
   const groups: CaptureLine[][] = [];
   for (const line of sung) {
     const group = groups.at(-1);
@@ -58,10 +131,7 @@ export function planParts(lines: readonly CaptureLine[], words: readonly Capture
     index,
     from: Math.max(0, group[0]!.start - LEAD_IN),
     to: Math.min(songSeconds, group.at(-1)!.end + TAIL),
-    lines: group.map((line) => {
-      const own = words.filter((word) => word.s >= line.start - 0.25 && word.s < line.end + 0.05);
-      return { text: line.text.trim(), start: line.start, end: line.end, ...(own.length ? { words: own } : {}) };
-    }),
+    lines: group.map((line) => ({ text: line.text.trim(), start: line.start, end: line.end, source: line.source ?? null, ...(line.words?.length ? { words: line.words } : {}) })),
   }));
 }
 
