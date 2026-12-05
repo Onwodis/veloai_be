@@ -63,6 +63,10 @@ const LEFT_OUT = new Set([
   'project_offers',
   // The sender's paid cloud restore points (backup/service.ts): the copy makes its own.
   'project_backups',
+  // Working notes (projects/overview.ts): the sender's own, never handed to someone else.
+  'project_notes',
+  // Who has seen which exported file (projects/exports.ts): the sender's, per person.
+  'project_export_seen',
 ]);
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;

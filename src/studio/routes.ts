@@ -22,6 +22,7 @@
  *
  * /api/v1/admin/studio                    super admin: models, costs, limits, status
  */
+import { binSettingsSchema, getBinDays, saveBinDays } from '../projects/binSettings.js';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { env } from '../config/env.js';
@@ -320,13 +321,18 @@ adminStudioRouter.post('/economics/apply', validate({ body: applySchema }), asyn
 });
 
 adminStudioRouter.get('/bin', async (_req: Request, res: Response) => {
-  res.json({ items: await studio.listBin(), days: studio.BIN_DAYS });
+  res.json({ items: await studio.listBin(), days: await getBinDays() });
+});
+// How long deleted projects wait before they are erased for good (default two months).
+adminStudioRouter.put('/bin/settings', validate({ body: binSettingsSchema }), async (req: Request, res: Response) => {
+  await saveBinDays(validBody(req, binSettingsSchema).days, requireAuth(req).userId);
+  res.json({ items: await studio.listBin(), days: await getBinDays() });
 });
 adminStudioRouter.post('/bin/:projectId/restore', validate({ params: binParams }), async (_req: Request, res: Response) => {
   await studio.restoreProject(validParams(res, binParams).projectId);
-  res.json({ items: await studio.listBin(), days: studio.BIN_DAYS });
+  res.json({ items: await studio.listBin(), days: await getBinDays() });
 });
 adminStudioRouter.delete('/bin/:projectId', validate({ params: binParams }), async (_req: Request, res: Response) => {
   await studio.purgeProject(validParams(res, binParams).projectId);
-  res.json({ items: await studio.listBin(), days: studio.BIN_DAYS });
+  res.json({ items: await studio.listBin(), days: await getBinDays() });
 });

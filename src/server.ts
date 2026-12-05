@@ -13,7 +13,7 @@ import { recoverStuckProjects, startWorker, stopMedia } from './media/queue.js';
 import { recoverStudio, startStudioWorker, stopStudio } from './studio/queue.js';
 import { closeSql } from './studio/sql.js';
 import { syncCraftLibrary } from './studio/craft.js';
-import { BIN_DAYS, purgeExpiredBin } from './studio/service.js';
+import { purgeExpiredBin } from './studio/service.js';
 import { runStorageLifecycle } from './storage/lifecycle.js';
 import { sweepOffers } from './handover/service.js';
 import { expireTrials } from './billing/trial.js';
@@ -136,7 +136,7 @@ async function main(): Promise<void> {
   });
   scheduleJob({
     name: 'purge-project-bin',
-    description: `Permanently deletes studio / music video projects left in the bin for ${BIN_DAYS} days`,
+    description: 'Permanently deletes studio / music video projects left in the bin for the bin period (super admin setting, two months by default)',
     intervalMs: 24 * HOUR,
     runOnBoot: true,
     run: async () => `${await purgeExpiredBin()} project(s) purged`,

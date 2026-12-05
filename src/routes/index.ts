@@ -2,6 +2,7 @@
  * Root API router. Versioned under /api/v1; health probes sit outside the
  * version prefix so infrastructure config never changes with API versions.
  */
+import { projectToolsRouter } from '../projects/routes.js';
 import { Router } from 'express';
 import * as health from '../controllers/health.controller.js';
 import { adminRouter, analyticsRouter } from './admin.routes.js';
@@ -76,6 +77,7 @@ apiRouter.use('/admin/engines', engineRouter);
 apiRouter.use('/admin/ai', aiRouter);
 apiRouter.use('/admin/system', systemRouter);
 apiRouter.use('/workspaces/:workspaceId/projects', projectRouter);
+apiRouter.use('/workspaces/:workspaceId/project-tools', projectToolsRouter);
 apiRouter.use('/workspaces/:workspaceId/studio', studioRouter);
 apiRouter.use('/workspaces/:workspaceId/music-videos', musicVideoRouter);
 apiRouter.use('/workspaces/:workspaceId/companies', companyRouter);

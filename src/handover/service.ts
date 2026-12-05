@@ -15,6 +15,7 @@
  * Jobs run in the API; the sweeper (every 2 min) expires old offers, retries offers waiting for the
  * project to be idle, and restarts a copy a restart interrupted (the half-made copy is purged first).
  */
+import { copyTitle } from '../projects/names.js';
 import { env } from '../config/env.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { resolveExchangeId } from '../exchange/service.js';
@@ -428,7 +429,8 @@ async function execute(offer: OfferRow): Promise<void> {
         sourceProjectId: source.id,
         targetWorkspaceId: offer.targetWorkspaceId,
         targetUserId: offer.toUserId,
-        title: duplicateOf ? `${source.title} (copy)` : source.title,
+        // A duplicate is named for its kind ("Music video copy", "Music video copy 2"); the owner renames it from its ⋯ menu.
+        title: duplicateOf ? await copyTitle(source.kind, offer.targetWorkspaceId) : source.title,
         convertLikenessOf: offer.includeLikeness ? offer.fromUserId : null,
         keepWatermark: offer.kind === 'TRANSFER',
         onPlanned: async (id) => {

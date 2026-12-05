@@ -130,6 +130,8 @@ export interface ProjectRow {
   thumbKey: string | null;
   outputDuration: number | null;
   outputSize: string | null;
+  /** Tags written into the film's MP4 (projects/exports.ts), incl. its download name. */
+  outputDetails?: { fileName?: string | undefined } | null;
   assemblyReservationId: string | null;
   tokensCharged: number;
   cancelRequested: boolean;

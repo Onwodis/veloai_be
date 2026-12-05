@@ -300,7 +300,7 @@ export async function clipDownload(auth: AuthContext, workspaceId: string, proje
   const [row] = await sql<ClipRow[]>`SELECT * FROM mv_clips WHERE id = ${clipId} AND project_id = ${projectId} AND workspace_id = ${workspaceId}`;
   if (!row) throw AppError.notFound('Clip');
   if (row.status !== 'READY' || !row.outputKey) throw AppError.conflict('The clip is not ready yet.');
-  const name = exportTitle(row.name);
+  const name = (row as ClipRow & { details?: { fileName?: string } | null }).details?.fileName?.trim() || exportTitle(row.name);
   return { url: await readUrl(row.outputKey, `${name}.mp4`), fileName: `${name}.mp4` };
 }
 

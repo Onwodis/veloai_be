@@ -9,6 +9,7 @@
  *   5. generate N takes per scene (token-gated), review, pick one per scene
  *   6. assemble: enhance, join with transitions, grade, master (token-gated)
  */
+import { getBinDays } from '../projects/binSettings.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { completeMultipart, copyObject, deleteObject, deletePrefix, headObject, keys, PART_SIZE, presignPut, readUrl, startMultipart } from '../services/storage.service.js';
 import { withMoves } from '../moves/prompt.js';
@@ -262,7 +263,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
     output: project.outputKey
       ? {
           videoUrl: await readUrl(project.outputKey),
-          downloadUrl: await readUrl(project.outputKey, `${exportTitle(project.title)}.mp4`),
+          downloadUrl: await readUrl(project.outputKey, `${project.outputDetails?.fileName?.trim() || exportTitle(project.title)}.mp4`),
           thumbUrl: project.thumbKey ? await readUrl(project.thumbKey) : null,
           durationSec: project.outputDuration,
           sizeBytes: project.outputSize ? Number(project.outputSize) : null,
@@ -335,7 +336,8 @@ export async function updateProject(auth: AuthContext, workspaceId: string, proj
 /**
  * Delete = move to the bin (soft delete): running work stops, the project
  * disappears for its owners, and files are kept so a super admin can restore
- * it. The daily purge removes binned projects (rows + files) after 30 days.
+ * it. The daily purge removes binned projects (rows + files) after the bin
+ * period (projects/binSettings.ts: two months unless the super admin changes it).
  */
 export async function deleteProject(auth: AuthContext, workspaceId: string, projectId: string): Promise<void> {
   await access(auth, workspaceId, true);
@@ -357,17 +359,17 @@ export async function purgeProject(projectId: string): Promise<void> {
   await deletePrefix(`${keys.studio(project.workspaceId, projectId)}/`).catch((error: unknown) => logger.warn({ err: error, projectId }, 'studio file cleanup failed'));
 }
 
-export const BIN_DAYS = 30;
-
-/** Scheduled: purges projects that have been in the bin for BIN_DAYS. */
+/** Scheduled: purges projects that have been in the bin for the bin period. */
 export async function purgeExpiredBin(): Promise<number> {
-  const rows = await sql<{ id: string }[]>`SELECT id FROM studio_projects WHERE deleted_at < now() - make_interval(days => ${BIN_DAYS})`;
+  const days = await getBinDays();
+  const rows = await sql<{ id: string }[]>`SELECT id FROM studio_projects WHERE deleted_at < now() - make_interval(days => ${days})`;
   for (const row of rows) await purgeProject(row.id);
   return rows.length;
 }
 
 /** Super admin: everything in the bin, with the owner and who deleted it. */
 export async function listBin() {
+  const days = await getBinDays();
   const rows = await sql<
     { id: string; title: string; kind: string; workspaceId: string; workspaceName: string | null; deletedAt: Date; ownerEmail: string | null; ownerName: string | null; deletedByEmail: string | null; createdAt: Date }[]
   >`
@@ -382,7 +384,7 @@ export async function listBin() {
     ...row,
     deletedAt: row.deletedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
-    purgeAt: new Date(row.deletedAt.getTime() + BIN_DAYS * 86_400_000).toISOString(),
+    purgeAt: new Date(row.deletedAt.getTime() + days * 86_400_000).toISOString(),
   }));
 }
 
