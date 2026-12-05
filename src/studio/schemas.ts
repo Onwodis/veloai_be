@@ -86,6 +86,17 @@ const assetMeta = z.strictObject({
   caption: trimmed(200).optional(),
 });
 
+/** Finishing a multipart upload: the upload id and each part's ETag (single-link uploads send nothing). */
+export const completeAssetSchema = z
+  .strictObject({
+    uploadId: z.string().min(1).max(1024),
+    parts: z
+      .array(z.strictObject({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) }))
+      .min(1)
+      .max(10_000),
+  })
+  .partial();
+
 export const createAssetSchema = z
   .strictObject({
     /** PHOTO / VIDEO of a person or place; MUSIC = the song; SFX = a background effect layer (DAW). */
@@ -94,6 +105,11 @@ export const createAssetSchema = z
     contentType: z.string().trim().toLowerCase(),
     size: z.number().int().min(1),
     meta: assetMeta.default({}),
+    /**
+     * The client can send the file in parts (resumable, retried part by part): large files then get
+     * multipart part links instead of one upload link. Older clients leave it out (one link).
+     */
+    parts: z.boolean().optional(),
   })
   .superRefine((input, ctx) => {
     const photo = input.role === 'PHOTO';

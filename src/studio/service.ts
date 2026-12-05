@@ -10,7 +10,7 @@
  *   6. assemble: enhance, join with transitions, grade, master (token-gated)
  */
 import type { AuthContext } from '../middleware/authenticate.js';
-import { copyObject, deleteObject, deletePrefix, headObject, keys, presignPut, readUrl } from '../services/storage.service.js';
+import { completeMultipart, copyObject, deleteObject, deletePrefix, headObject, keys, PART_SIZE, presignPut, readUrl, startMultipart } from '../services/storage.service.js';
 import { withMoves } from '../moves/prompt.js';
 import { referenceView, withReference } from './sceneReference.js';
 import { releaseSystem, reserveTokens, settleSystem } from '../services/token.service.js';
@@ -498,14 +498,22 @@ export async function createAsset(auth: AuthContext, workspaceId: string, projec
     RETURNING *`;
   const key = keys.studioAsset(workspaceId, projectId, asset!.id, input.fileName);
   await sql`UPDATE studio_assets SET key = ${key} WHERE id = ${asset!.id}`;
-  return { asset: await assetView({ ...asset!, key }), uploadUrl: await presignPut(key, input.contentType) };
+  // Big files go in parts (each retried on its own, a stalled one never holds the whole upload):
+  // a rendered lyric video is 100+ MB, too much for one request over a phone or home connection.
+  if (input.parts && input.size > PART_SIZE * 2) {
+    const multipart = await startMultipart(key, input.contentType, input.size);
+    return { asset: await assetView({ ...asset!, key }), uploadUrl: null, multipart };
+  }
+  return { asset: await assetView({ ...asset!, key }), uploadUrl: await presignPut(key, input.contentType), multipart: null };
 }
 
-export async function completeAsset(auth: AuthContext, workspaceId: string, projectId: string, assetId: string) {
+export async function completeAsset(auth: AuthContext, workspaceId: string, projectId: string, assetId: string, multipart: { uploadId?: string | undefined; parts?: { partNumber: number; etag: string }[] | undefined } = {}) {
   await access(auth, workspaceId, true);
   const project = await loadProject(workspaceId, projectId);
   const [asset] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${assetId} AND project_id = ${projectId}`;
   if (!asset) throw AppError.notFound('File');
+  // Sent in parts: stitched into the file now (the key is the asset's own, never the client's).
+  if (multipart.uploadId && multipart.parts?.length && asset.status !== 'READY') await completeMultipart(asset.key, multipart.uploadId, multipart.parts);
   const head = await headObject(asset.key);
   if (!head) throw AppError.badRequest('The file has not finished uploading.');
   if (head.size !== Number(asset.size)) throw AppError.badRequest('The uploaded file size does not match. Upload it again.');

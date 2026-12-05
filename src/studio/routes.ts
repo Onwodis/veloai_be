@@ -35,6 +35,7 @@ import { studioQueueCounts, studioWorkerRunning } from './queue.js';
 import {
   assembleSchema,
   assetParams,
+  completeAssetSchema,
   createAssetSchema,
   createStudioSchema,
   directSchema,
@@ -99,9 +100,9 @@ studioRouter.post('/:projectId/assets', validate({ params: projectParams, body: 
   res.status(201).json(await studio.createAsset(requireAuth(req), workspaceId, projectId, validBody(req, createAssetSchema)));
 });
 
-studioRouter.post('/:projectId/assets/:assetId/complete', validate({ params: assetParams }), async (req: Request, res: Response) => {
+studioRouter.post('/:projectId/assets/:assetId/complete', validate({ params: assetParams, body: completeAssetSchema }), async (req: Request, res: Response) => {
   const { workspaceId, projectId, assetId } = validParams(res, assetParams);
-  res.json({ project: await studio.completeAsset(requireAuth(req), workspaceId, projectId, assetId) });
+  res.json({ project: await studio.completeAsset(requireAuth(req), workspaceId, projectId, assetId, validBody(req, completeAssetSchema)) });
 });
 
 studioRouter.patch('/:projectId/assets/:assetId', validate({ params: assetParams, body: updateAssetSchema }), async (req: Request, res: Response) => {
