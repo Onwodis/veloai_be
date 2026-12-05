@@ -297,7 +297,7 @@ export interface PromptInput {
   /** The words sung under this shot (lip-synced shots). */
   lyric?: string | undefined;
   /** Lip-synced shots: how the line is delivered. */
-  performance?: { emotion?: PerformanceEmotion | null | undefined; intensity?: number | null | undefined } | undefined;
+  performance?: { emotion?: PerformanceEmotion | null | undefined; intensity?: number | null | undefined; articulation?: number | undefined } | undefined;
   /**
    * Reference-conditioned animation: how the prompt names the start frame and each
    * character's identity reference (e.g. "@Image1 is the first frame. @Element1 is Ada…").

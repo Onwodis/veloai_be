@@ -420,6 +420,12 @@ musicVideoRouter.delete('/:projectId/captures/:captureId', validate({ params: ca
   const { workspaceId, projectId, captureId } = p(res, captureParams);
   return { captures: await capture.cancelCapture(requireAuth(req), workspaceId, projectId, captureId) };
 }));
+// A singer's lyric fix: apply it to the song's lyrics, or dismiss it.
+const fixParams = captureParams.extend({ fixId: uuid });
+musicVideoRouter.post('/:projectId/captures/:captureId/fixes/:fixId', validate({ params: fixParams, body: capture.fixDecisionSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, captureId, fixId } = p(res, fixParams);
+  return { captures: await capture.decideLyricFix(requireAuth(req), workspaceId, projectId, captureId, fixId, validBody(req, capture.fixDecisionSchema).action) };
+}));
 
 // Artist upload link (musicvideo/intake.ts): the public link the artist fills in once.
 musicVideoRouter.get('/:projectId/intake', validate({ params: projectParams }), send(async (req, res) => {

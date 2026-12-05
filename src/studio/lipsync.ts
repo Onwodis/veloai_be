@@ -184,6 +184,18 @@ const EMOTION_ALIASES: Record<string, ReactEmotion> = {
 /** Scene intensity 1-3 → react-1 temperature (how much the face moves). */
 export const intensityTemperature = (intensity: number | null | undefined): number => ({ 1: 0.35, 2: 0.55, 3: 0.75 })[Math.min(3, Math.max(1, Math.round(intensity ?? 2))) as 1 | 2 | 3];
 
+/**
+ * react-1 temperature for a shot. With the singer's own measured mouth on these very lines
+ * (performance capture: 0 = barely open, 1 = as wide as they ever sing), the face moves as much as
+ * THEY do: half the scene's direction, half the measurement.
+ */
+export function shotTemperature(intensity: number | null | undefined, articulation: number | undefined): number {
+  const directed = intensityTemperature(intensity);
+  if (articulation === undefined || !Number.isFinite(articulation)) return directed;
+  const measured = 0.2 + 0.65 * Math.min(1, Math.max(0, articulation));
+  return Math.round(((directed + measured) / 2) * 100) / 100;
+}
+
 export function reactEmotion(value: unknown): ReactEmotion {
   const word = typeof value === 'string' ? value.trim().toLowerCase() : '';
   if ((REACT_EMOTIONS as readonly string[]).includes(word)) return word as ReactEmotion;
@@ -203,7 +215,7 @@ export function lipSyncInput(
   model: StudioModel,
   videoUrl: string,
   audioUrl: string,
-  performance?: { emotion: string | null; intensity: number } | undefined,
+  performance?: { emotion: string | null; intensity: number; articulation?: number | undefined } | undefined,
   /** Soft passage: the face moves little (sung under the breath / hummed). */
   soft = false,
 ): Record<string, unknown> {
@@ -211,7 +223,7 @@ export function lipSyncInput(
   if (isReactLipSync(model.endpoint)) {
     // The admin's extra wins when set; otherwise the scene's direction decides (soft passages stay small).
     const raw = extra['temperature'];
-    const temperature = typeof raw === 'number' ? Math.min(1, Math.max(0, raw)) : soft ? 0.2 : intensityTemperature(performance?.intensity);
+    const temperature = typeof raw === 'number' ? Math.min(1, Math.max(0, raw)) : soft ? 0.2 : shotTemperature(performance?.intensity, performance?.articulation);
     return {
       model_mode: 'face',
       ...extra,

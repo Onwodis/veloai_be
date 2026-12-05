@@ -8,6 +8,10 @@
  *                      early, and whether the song is leaking into the mic (no headphones)
  *   lineMatch()        which captured lines a scene sings (by their words, so later cuts to the
  *                      mix do not break it)
+ *   mouthMatch()       the singer's MOUTH (read from their face in the browser while they sang)
+ *                      against when the words are heard: lip timing that needs no microphone
+ *   lineMouths()       per line and per word: how wide the jaw opened, the lips rounded or pressed,
+ *                      the best moment to take a still, and whether the words were mumbled
  */
 
 export interface CaptureWord {
@@ -169,16 +173,272 @@ export function lineMatch(captured: readonly { text: string }[], sung: string): 
   });
 }
 
+/* ------------------------------------------------------------------ the mouth */
+
+/**
+ * The singer's face, read in their browser while they sang (MediaPipe face blendshapes), about 20
+ * samples a second. Every series has one value per sample; values are 0-1.
+ */
+export interface MouthTrack {
+  /** Milliseconds into the recording. */
+  t: number[];
+  /** How far the jaw is open (jawOpen). */
+  open: number[];
+  /** Lips rounded / pushed forward (max of mouthFunnel, mouthPucker): "oo", "o", "w". */
+  round: number[];
+  /** Lips pressed together (max of mouthClose, mouthPress): "m", "b", "p". */
+  closed: number[];
+  /** Smiling into the line (mouthSmile). */
+  smile: number[];
+  /** Brows raised (browInnerUp): emotion on the line. */
+  brow: number[];
+  /** 1 when one face was found in the frame, 0 when not (turned away, out of frame, dark). */
+  face: number[];
+}
+
+/** Recording time (s) → song time of the part: the song started `offset` s into the recording. */
+interface Timing {
+  /** Song time the part starts at. */
+  from: number;
+  /** Seconds into the recording when the song started playing. */
+  offset: number;
+  /** The singer's measured lateness (s). */
+  lag: number;
+}
+
+const percentile = (values: readonly number[], share: number): number => {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * share)))]!;
+};
+
+/** One value per frame (at `rate`) of a mouth series, from recording time 0 (linear between samples; NaN where no face). */
+export function resample(track: MouthTrack, series: readonly number[], rate: number, seconds: number): number[] {
+  const frames = Math.max(0, Math.round(seconds * rate));
+  const out = new Array<number>(frames).fill(Number.NaN);
+  let at = 0;
+  for (let frame = 0; frame < frames; frame += 1) {
+    const ms = (frame / rate) * 1000;
+    while (at + 1 < track.t.length && track.t[at + 1]! <= ms) at += 1;
+    const a = at;
+    const b = Math.min(track.t.length - 1, at + 1);
+    if (!track.face[a] && !track.face[b]) continue;
+    const ta = track.t[a]!;
+    const tb = track.t[b]!;
+    if (ms < ta - 200 || ms > tb + 200) continue;
+    const share = tb > ta ? Math.min(1, Math.max(0, (ms - ta) / (tb - ta))) : 0;
+    const va = track.face[a] ? series[a]! : series[b]!;
+    const vb = track.face[b] ? series[b]! : series[a]!;
+    out[frame] = va + (vb - va) * share;
+  }
+  return out;
+}
+
+/**
+ * How much the mouth is "singing" per frame (0-1): the jaw opening against this singer's own range,
+ * or the jaw moving (syllables) within ~120 ms. NaN where no face was seen.
+ */
+export function mouthActivity(track: MouthTrack, rate: number, seconds: number): number[] {
+  const open = resample(track, track.open, rate, seconds);
+  const seen = open.filter((value) => !Number.isNaN(value));
+  const low = percentile(seen, 0.1);
+  const high = Math.max(low + 0.08, percentile(seen, 0.95));
+  const span = Math.max(1, Math.round(0.12 * rate));
+  return open.map((value, index) => {
+    if (Number.isNaN(value)) return Number.NaN;
+    let min = value;
+    let max = value;
+    for (let near = Math.max(0, index - span); near <= Math.min(open.length - 1, index + span); near += 1) {
+      const other = open[near]!;
+      if (Number.isNaN(other)) continue;
+      min = Math.min(min, other);
+      max = Math.max(max, other);
+    }
+    return Math.min(1, Math.max((value - low) / (high - low), ((max - min) / (high - low)) * 1.6));
+  });
+}
+
+export interface MouthSync {
+  /** Seconds the mouth is late (positive) or early (negative) against the words. */
+  lag: number;
+  /** 0-1: how well the mouth moves on the words and rests between them, at that lag. */
+  agreement: number;
+  /** Share of the sung frames where the mouth is visibly singing. */
+  coverage: number;
+  /** Share of the recording with a face in frame. */
+  seen: number;
+  /** How wide this singer opens on the loud parts (raw jawOpen, 90th percentile while singing). */
+  articulation: number;
+}
+
+/** The mouth against when the words are heard (same frames as expectedVoicing). */
+export function mouthMatch(track: MouthTrack, expected: readonly number[], rate: number, maxLagSec = 0.8): MouthSync {
+  const n = expected.length;
+  const seconds = n / rate;
+  const activity = mouthActivity(track, rate, seconds);
+  const seenFrames = activity.filter((value) => !Number.isNaN(value)).length;
+  const seen = n ? seenFrames / n : 0;
+  const open = resample(track, track.open, rate, seconds);
+  if (seenFrames < rate) return { lag: 0, agreement: 0, coverage: 0, seen, articulation: 0 };
+  const maxLag = Math.round(maxLagSec * rate);
+  const scores: { lag: number; agreement: number; coverage: number }[] = [];
+  for (let lag = -maxLag; lag <= maxLag; lag += 1) {
+    let hit = 0;
+    let sung = 0;
+    let rest = 0;
+    let quiet = 0;
+    for (let index = 0; index < n; index += 1) {
+      const value = activity[index + lag];
+      if (value === undefined || Number.isNaN(value)) continue;
+      const on = value >= 0.35 ? 1 : 0;
+      if (expected[index]) {
+        sung += 1;
+        hit += on;
+      } else {
+        quiet += 1;
+        rest += 1 - on;
+      }
+    }
+    const coverage = sung ? hit / sung : 0;
+    // Lips often stay parted between close lines: the rests weigh less than the words.
+    const agreement = sung && quiet ? coverage * 0.7 + (rest / quiet) * 0.3 : coverage;
+    scores.push({ lag, agreement, coverage });
+  }
+  // The activity is widened by the syllable window, so several lags score alike: the middle of that
+  // plateau is the real lag (the first one would always read early).
+  const top = Math.max(...scores.map((score) => score.agreement));
+  const plateau = scores.filter((score) => score.agreement >= top - 0.01);
+  const best = plateau[Math.floor(plateau.length / 2)] ?? { lag: 0, agreement: 0, coverage: 0 };
+  const singing = open.filter((value, index) => !Number.isNaN(value) && expected[index - best.lag]);
+  return { lag: best.lag / rate, agreement: Math.max(0, best.agreement), coverage: best.coverage, seen, articulation: Math.round(percentile(singing, 0.9) * 100) / 100 };
+}
+
+/** What the mouth did on one word. */
+export interface WordMouth {
+  w: string;
+  /** Peak jaw opening (0-1, raw). */
+  open: number;
+  /** Most rounded (0-1). */
+  round: number;
+  /** Most pressed (0-1). */
+  closed: number;
+  smile: number;
+}
+
+/** What the mouth did on one sung line, measured. */
+export interface LineMouth {
+  /** Peak jaw opening on the line (0-1, raw jawOpen). */
+  open: number;
+  /** Against this singer's own widest (0-1). */
+  relative: number;
+  /** Recording time (s) with the most open, clearest mouth: where the still is taken. */
+  peakAt: number | null;
+  /** Share of the line with the face in frame. */
+  seen: number;
+  /** The words barely moved the lips. */
+  mumbled: boolean;
+  words: WordMouth[];
+  /** The measured shapes in words, for a video model ("jaw drops wide on “love”, lips round on “you”"). */
+  note: string;
+}
+
+const round2 = (value: number): number => Math.round(value * 100) / 100;
+
+/** The track's samples between two recording times (s), face seen. */
+function during(track: MouthTrack, from: number, to: number): number[] {
+  const out: number[] = [];
+  for (let index = 0; index < track.t.length; index += 1) {
+    const at = track.t[index]! / 1000;
+    if (at >= from && at <= to && track.face[index]) out.push(index);
+  }
+  return out;
+}
+
+const wordsOf = (line: CaptureLine): CaptureWord[] => {
+  if (line.words?.length) return line.words;
+  const words = line.text.split(/\s+/).filter(Boolean);
+  const step = (line.end - line.start) / Math.max(1, words.length);
+  return words.map((w, index) => ({ w, s: line.start + step * index, e: line.start + step * (index + 1) }));
+};
+
+/** Per line (same order as the part's lines): what the mouth did, measured, and where its best still is. */
+export function lineMouths(track: MouthTrack, lines: readonly CaptureLine[], timing: Timing): LineMouth[] {
+  const toRec = (song: number): number => song - timing.from + timing.offset + timing.lag;
+  const all = track.open.filter((_, index) => track.face[index]);
+  const widest = Math.max(0.15, percentile(all, 0.97));
+  return lines.map((line) => {
+    const samples = during(track, toRec(line.start) - 0.08, toRec(line.end) + 0.12);
+    const expectedSamples = Math.max(1, ((line.end - line.start + 0.2) * track.t.length) / Math.max(1, (track.t.at(-1) ?? 1) / 1000));
+    const seen = Math.min(1, samples.length / expectedSamples);
+    let open = 0;
+    let peakAt: number | null = null;
+    for (const index of samples) {
+      const value = track.open[index]!;
+      if (value > open) {
+        open = value;
+        peakAt = track.t[index]! / 1000;
+      }
+    }
+    const words = wordsOf(line).map((word) => {
+      const near = during(track, toRec(word.s) - 0.06, toRec(Math.max(word.e, word.s + 0.12)) + 0.06);
+      const max = (series: number[]): number => round2(near.reduce((best, index) => Math.max(best, series[index]!), 0));
+      return { w: word.w, open: max(track.open), round: max(track.round), closed: max(track.closed), smile: max(track.smile) };
+    });
+    const relative = round2(Math.min(1, open / widest));
+    // Mumbled: the jaw hardly moves on a line of several words (a held or hummed line is not mumbled).
+    const many = words.length >= 3 && line.end - line.start < words.length * 0.9;
+    const mumbled = seen >= 0.5 && many && open < 0.12;
+    return { open: round2(open), relative, peakAt, seen: round2(seen), mumbled, words, note: mouthNote(words, open, widest) };
+  });
+}
+
+const clean = (word: string): string => word.replace(/[^\p{L}\p{N}']/gu, '');
+
+/** The line's most telling mouth shapes, in words (up to three), for the video model. */
+export function mouthNote(words: readonly WordMouth[], peak: number, widest: number): string {
+  if (!words.length) return '';
+  const parts: string[] = [];
+  const wide = [...words].sort((a, b) => b.open - a.open)[0];
+  if (wide && wide.open >= Math.max(0.25, widest * 0.6) && clean(wide.w)) parts.push(`jaw drops wide on “${clean(wide.w)}”`);
+  const roundWord = [...words].filter((word) => word !== wide).sort((a, b) => b.round - a.round)[0];
+  if (roundWord && roundWord.round >= 0.35 && clean(roundWord.w)) parts.push(`lips round forward on “${clean(roundWord.w)}”`);
+  const shut = words.find((word) => word.closed >= 0.35 && /^[mbp]/i.test(clean(word.w)));
+  if (shut) parts.push(`lips press shut on “${clean(shut.w)}”`);
+  const smiling = words.find((word) => word.smile >= 0.45);
+  if (smiling && parts.length < 3) parts.push(`smiles into “${clean(smiling.w)}”`);
+  if (!parts.length) parts.push(peak / widest < 0.4 ? 'small, relaxed mouth (sung softly)' : 'clear, even mouth shapes');
+  return parts.slice(0, 3).join(', ');
+}
+
 /** What the character keeps from an approved capture: a still and a note per sung line. */
 export interface CharacterCapture {
   captureId: string;
   at: string;
-  lines: { text: string; still: string; note: string }[];
+  lines: {
+    text: string;
+    still: string;
+    note: string;
+    /** Measured from the singer's face: how wide (0-1 of their own widest) and the shapes in words. */
+    mouth?: { open: number; relative: number; note: string } | undefined;
+  }[];
+  /** How wide this singer opens when they sing (raw jawOpen, 0-1), measured over the whole capture. */
+  articulation?: number | undefined;
+  /** The singer's lips lead (positive ms) or trail their voice: real singers shape words just before the sound. */
+  leadMs?: number | undefined;
 }
 
-/** Captured lines a lip-synced scene sings: their stills (first) and what the face does on them. */
-export function captureFor(capture: CharacterCapture | null | undefined, matches: number[]): { stills: string[]; notes: string[] } {
+/** Captured lines a lip-synced scene sings: their stills (first), what the face does on them, and how wide the mouth opens. */
+export function captureFor(capture: CharacterCapture | null | undefined, matches: number[]): { stills: string[]; notes: string[]; articulation?: number } {
   if (!capture) return { stills: [], notes: [] };
   const lines = matches.map((index) => capture.lines[index]).filter((line): line is CharacterCapture['lines'][number] => Boolean(line));
-  return { stills: lines.map((line) => line.still), notes: lines.filter((line) => line.note.trim()).map((line) => `On “${line.text.slice(0, 80)}”: ${line.note}`) };
+  const measured = lines.flatMap((line) => (line.mouth ? [line.mouth.relative] : []));
+  // On these lines, against how wide they sing anywhere: 0-1 (soft lines low, belted lines high).
+  const articulation = measured.length ? measured.reduce((sum, value) => sum + value, 0) / measured.length : undefined;
+  return {
+    stills: lines.map((line) => line.still),
+    notes: lines
+      .filter((line) => line.note.trim() || line.mouth?.note)
+      .map((line) => `On “${line.text.slice(0, 80)}”: ${[line.note.trim(), line.mouth?.note ? `measured mouth: ${line.mouth.note}` : ''].filter(Boolean).join('; ')}`),
+    ...(articulation !== undefined ? { articulation: Math.round(articulation * 100) / 100 } : {}),
+  };
 }

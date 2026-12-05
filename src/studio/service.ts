@@ -861,7 +861,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
           return music && groove && !(scene.lipSync && cast.referenceKeys.length > 0) ? { groove: { key: music.key, start: sceneStart, kind: groove === 'instrument' ? ('instrument' as const) : ('dance' as const) } } : {};
         })(),
         lyric: (heard?.text || scene.lyric || '').slice(0, 400) || undefined,
-        performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2 } : undefined,
+        performance: scene.lipSync ? { emotion: scene.emotion ?? null, intensity: scene.intensity ?? 2, ...(cast.articulation !== undefined ? { articulation: cast.articulation } : {}) } : undefined,
         ...(modelPicks ? { modelPicks } : {}),
         ...(look === 'glossy' ? { look } : {}),
         performanceEngine,

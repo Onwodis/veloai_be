@@ -272,6 +272,22 @@ ${params.url}`,
   };
 }
 
+/** To whoever started it: the singer corrected some words on the recording page. */
+export function captureLyricFixMail(params: { singer: string; project: string; fixes: { part: number; before: string; after: string }[]; url: string }): RenderedMail {
+  const count = params.fixes.length;
+  const heading = `${params.singer} corrected ${count === 1 ? 'a lyric' : `${count} lyrics`}`;
+  const list = params.fixes.map((fix) => `Part ${fix.part + 1}: “${fix.before}” → “${fix.after}”`).join(' · ');
+  const intro = `While recording “${params.project}”, ${params.singer} corrected the words they were shown: ${list}. Their recording follows the correction already. Apply it to the song's lyrics (the lyric video, subtitles and singing shots follow it) or dismiss it in Performance capture.`;
+  return {
+    template: 'capture_lyric_fix',
+    subject: `${env.APP_NAME}: ${params.singer} corrected ${count === 1 ? 'a lyric' : `${count} lyrics`} in “${params.project}”`,
+    html: layout({ heading, intro, cta: { label: 'Review the correction', url: params.url } }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
 /* ------------------------------------------------------------------ super admin: AI provider errors */
 
 export function aiErrorMail(params: { service: string; endpoint: string; error: string; where: string; count: number; since: string; url: string }): RenderedMail {

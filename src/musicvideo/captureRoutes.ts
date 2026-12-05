@@ -4,9 +4,12 @@
  *   GET    /:token                      the session: parts, lines, coaching, takes (or that the link expired / was replaced)
  *   POST   /:token/consent              { name } the singer agrees to how the recording is used
  *   POST   /:token/parts/:index/upload  { contentType, size } a one-shot upload address for a part's recording
- *   POST   /:token/parts/:index/done    { key, offsetMs, contentType } the recording arrived: check it
+ *   POST   /:token/parts/:index/done    { key, offsetMs, contentType, mouth? } the recording arrived (+ the face read while singing): check it
+ *   GET    /:token/song                 the song itself, through the API (the page decodes it to play it loud and in exact time)
+ *   POST   /:token/parts/:index/lines/:line/fix  { text } the singer corrects a line's words (the creator is told)
  *   POST   /:token/finish               every part passed: the director reviews the session
  */
+import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { intakeLimiter } from '../middleware/rateLimit.js';
@@ -15,6 +18,7 @@ import * as capture from './capture.js';
 
 const tokenParams = z.strictObject({ token: z.string().regex(/^[A-Za-z0-9_-]{20,64}$/) });
 const partParams = tokenParams.extend({ index: z.coerce.number().int().min(0).max(200) });
+const lineParams = partParams.extend({ line: z.coerce.number().int().min(0).max(200) });
 
 export const publicCaptureRouter: Router = Router();
 publicCaptureRouter.use(intakeLimiter);
@@ -33,6 +37,17 @@ publicCaptureRouter.post('/:token/parts/:index/upload', validate({ params: partP
 publicCaptureRouter.post('/:token/parts/:index/done', validate({ params: partParams, body: capture.doneSchema }), async (req: Request, res: Response) => {
   const { token, index } = validParams(res, partParams);
   res.json(await capture.captureDone(token, index, validBody(req, capture.doneSchema)));
+});
+publicCaptureRouter.get('/:token/song', validate({ params: tokenParams }), async (_req: Request, res: Response) => {
+  const song = await capture.captureSong(validParams(res, tokenParams).token);
+  res.setHeader('Content-Type', song.contentType ?? 'audio/mpeg');
+  if (song.size) res.setHeader('Content-Length', String(song.size));
+  res.setHeader('Cache-Control', 'private, max-age=600');
+  await pipeline(song.body, res);
+});
+publicCaptureRouter.post('/:token/parts/:index/lines/:line/fix', validate({ params: lineParams, body: capture.lineFixSchema }), async (req: Request, res: Response) => {
+  const { token, index, line } = validParams(res, lineParams);
+  res.json(await capture.captureLineFix(token, index, line, validBody(req, capture.lineFixSchema).text));
 });
 publicCaptureRouter.post('/:token/finish', validate({ params: tokenParams }), async (_req: Request, res: Response) => {
   res.json(await capture.captureFinish(validParams(res, tokenParams).token));

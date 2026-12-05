@@ -78,6 +78,8 @@ export interface SceneCast {
   wardrobe?: string | undefined;
   /** How each singer sings, studied from their own videos (for lip-synced and sung shots). */
   singing?: string | undefined;
+  /** How wide the singer's mouth opened on this shot's lines in their performance capture (0-1 of their widest). */
+  articulation?: number | undefined;
   style?: string | undefined;
   /** Cast members with no photos yet: nothing would hold their face from shot to shot. */
   missing?: string[];
@@ -147,9 +149,11 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
     const captured = new Map(
       cast.map((character) => {
         const capture = (character as CharacterRow & { capture?: CharacterCapture | null }).capture;
-        return [character.id, heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] }] as const;
+        return [character.id, heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] as string[] }] as const;
       }),
     );
+    // One singer on the shot: their measured mouth on these lines drives how much the lip sync moves the face.
+    const measured = cast.length === 1 ? (captured.get(cast[0]!.id) as { articulation?: number } | undefined)?.articulation : undefined;
     const singing = cast
       .filter((character) => character.performance?.trim() || captured.get(character.id)?.notes.length)
       .map((character) => {
@@ -191,6 +195,7 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
       profile,
       ...(scene.costume?.trim() ? { wardrobe: scene.costume.trim().slice(0, 500) } : {}),
       ...(singing ? { singing } : {}),
+      ...(measured !== undefined ? { articulation: measured } : {}),
       ...(missing.length ? { missing } : {}),
     });
   }

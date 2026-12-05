@@ -6,6 +6,7 @@
  *   OFFER_RECEIVED                   someone offered them a project (copy or ownership)
  *   OFFER_ANSWERED                   their offer was accepted or declined
  *   HANDOVER_DONE / HANDOVER_FAILED  a copy / transfer / duplicate finished
+ *   LYRIC_FIX                        a singer corrected a lyric on a performance-capture link
  *
  * Writing a notice never fails the action that caused it (logged instead).
  */
@@ -13,7 +14,7 @@ import type { AuthContext } from '../middleware/authenticate.js';
 import { json, sql } from '../studio/sql.js';
 import { logger } from '../utils/logger.js';
 
-export type NoticeKind = 'TOKENS_ADDED' | 'TOKENS_REMOVED' | 'OFFER_RECEIVED' | 'OFFER_ANSWERED' | 'HANDOVER_DONE' | 'HANDOVER_FAILED';
+export type NoticeKind = 'TOKENS_ADDED' | 'TOKENS_REMOVED' | 'OFFER_RECEIVED' | 'OFFER_ANSWERED' | 'HANDOVER_DONE' | 'HANDOVER_FAILED' | 'LYRIC_FIX';
 
 export interface NoticeInput {
   kind: NoticeKind;

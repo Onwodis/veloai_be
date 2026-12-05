@@ -252,7 +252,8 @@ export interface TakeSpec {
   /** Music videos: the words sung under this shot (lip-synced shots). */
   lyric?: string | undefined;
   /** Lip-synced shots: delivery (face in the base video, emotion + temperature for the expressive lip sync). */
-  performance?: { emotion: PerformanceEmotion | null; intensity: number } | undefined;
+  /** `articulation`: how wide the singer's own mouth opens on these lines (0-1, measured in their performance capture). */
+  performance?: { emotion: PerformanceEmotion | null; intensity: number; articulation?: number | undefined } | undefined;
   /**
    * Post-processing: this take is an edit of another take's finished video
    * (remove on-screen text, match a character's photos, fix artifacts…).
