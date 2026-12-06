@@ -59,6 +59,8 @@ import { expectedVoicing, isWall, lineDensity, lineFaces, lineMouths, lineTiming
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
 import { songContext } from './songmap.js';
+import { acceptLightUpload, isConverting, LIGHT_MAX, lightKeyFor, lightOf, needsLight, playableKey, queueLightCopy } from './lightSong.js';
+import { assertStorage } from '../storage/service.js';
 import { applyVibe, checkVibeTake, planVibeParts, poseSchema, reviewVibe, VIBE_GENERAL, type CharacterVibe, type PoseTrack, type VibeTake } from './vibe.js';
 
 /** How long a link stays open (2 hours: room to set up, sing every part and redo a few). */
@@ -375,15 +377,28 @@ export async function listCaptures(auth: AuthContext, workspaceId: string, proje
   return Promise.all(rows.map(ownerView));
 }
 
+/**
+ * The song a link of this kind plays: lip sync follows the original upload (the lyrics are timed on
+ * it), vibe the mix (the song the scenes are cut on, so a scene's time is the recording's time).
+ */
+async function captureSongAsset(projectId: string, kind: CaptureKind, ids: { musicAssetId: string | null; originalSongId: string | null }): Promise<AssetRow | null> {
+  const order = kind === 'VIBE' ? [ids.musicAssetId, ids.originalSongId] : [ids.originalSongId, ids.musicAssetId];
+  const wanted = order.filter((id): id is string => Boolean(id));
+  const assets = wanted.length ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ANY(${wanted}::uuid[]) AND project_id = ${projectId} AND status = 'READY'` : [];
+  for (const id of wanted) {
+    const found = assets.find((asset) => asset.id === id);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** The song the singer sings along to, and its timed lyrics. */
 async function songFor(projectId: string, mv: { originalSongId: string | null; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null }, musicAssetId: string | null) {
-  const ids = [mv.originalSongId, musicAssetId].filter((id): id is string => Boolean(id));
-  const assets = ids.length ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ANY(${ids}::uuid[]) AND project_id = ${projectId}` : [];
-  const song = assets.find((asset) => asset.id === mv.originalSongId) ?? assets.find((asset) => asset.id === musicAssetId);
+  const song = await captureSongAsset(projectId, 'SING', { musicAssetId, originalSongId: mv.originalSongId });
   if (!song) throw AppError.badRequest('Upload the song first: the singer sings along to it.');
   const lines = mv.lyrics?.lines ?? [];
   if (!lines.some((line) => line.text.trim() && line.end > line.start)) throw AppError.badRequest('Add and time the lyrics first (Song & vision): each part of the capture follows the lines.');
-  return { key: song.key, seconds: song.meta.durationSec ?? Infinity, lines, words: mv.lyrics?.words ?? [] };
+  return { key: song.key, asset: song, seconds: song.meta.durationSec ?? Infinity, lines, words: mv.lyrics?.words ?? [] };
 }
 
 /** The director's coaching for each part (one call, at the start). */
@@ -417,6 +432,67 @@ async function coach(parts: CapturePart[], context: { title: string; artist: str
   }
 }
 
+/* ------------------------------------------------------------------ light song */
+
+export const songCheckSchema = z.object({ kind: z.enum(['SING', 'VIBE']).default('SING') });
+export const lightUploadSchema = z.object({ assetId: z.uuid(), size: z.number().int().min(1).max(LIGHT_MAX) });
+export const lightDoneSchema = z.object({ assetId: z.uuid() });
+
+/**
+ * What the phone will download for a link of this kind, checked before the link is sent: the song,
+ * its light MP3 copy (or that one is being made), and how the platform makes them (AUTO: in the
+ * background; ASK: the creator uploads an MP3 version, optional).
+ */
+export async function captureSongCheck(auth: AuthContext, workspaceId: string, projectId: string, kind: CaptureKind) {
+  await access(auth, workspaceId, false);
+  const { project, mv } = await load(workspaceId, projectId);
+  const song = await captureSongAsset(projectId, kind, { musicAssetId: project.musicAssetId, originalSongId: mv.originalSongId });
+  const { capture: settings } = await getStudioSettings();
+  if (!song) return { mode: settings.lightSong, song: null };
+  const light = lightOf(song);
+  const needed = needsLight(song);
+  // AUTO: a song from before this existed (or one whose copy was never made) is converted now.
+  if (settings.lightSong === 'AUTO' && needed && !light && !song.meta.lightFailed) queueLightCopy(song.id);
+  return {
+    mode: settings.lightSong,
+    song: {
+      assetId: song.id,
+      name: song.name,
+      role: song.role,
+      sizeBytes: Number(song.size),
+      durationSec: song.meta.durationSec ?? null,
+      /** True when the phone would download more than it needs (not an MP3, or a big one). */
+      heavy: needed,
+      light: light ? { sizeBytes: light.size, by: light.by } : null,
+      converting: isConverting(song.id),
+      failed: light ? null : (song.meta.lightFailed ?? null),
+    },
+  };
+}
+
+/** Where the creator's MP3 version of the song goes (beside the song: it becomes its light copy). */
+export async function lightUploadUrl(auth: AuthContext, workspaceId: string, projectId: string, input: z.infer<typeof lightUploadSchema>) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const song = await lightSong(projectId, input.assetId);
+  await assertStorage(auth, input.size, 'the MP3 version');
+  return { uploadUrl: await presignPut(lightKeyFor(song.key), 'audio/mpeg', LIGHT_MAX) };
+}
+
+/** The MP3 version is up: checked (an MP3, the song's length) and used by every link from now on. */
+export async function lightUploadDone(auth: AuthContext, workspaceId: string, projectId: string, input: z.infer<typeof lightDoneSchema>) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  await acceptLightUpload(await lightSong(projectId, input.assetId));
+  return { ok: true };
+}
+
+async function lightSong(projectId: string, assetId: string): Promise<AssetRow> {
+  const [song] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${assetId} AND project_id = ${projectId} AND role IN ('MUSIC', 'MIX') AND status = 'READY'`;
+  if (!song) throw AppError.notFound('Song');
+  return song;
+}
+
 /** Starts a capture for a character: plans the parts, coaches them, emails the singer the link. */
 export async function startCapture(auth: AuthContext, workspaceId: string, projectId: string, characterId: string, input: z.infer<typeof startSchema>) {
   await access(auth, workspaceId, true);
@@ -424,15 +500,15 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
   const character = await loadCharacter(projectId, characterId);
   const kind: CaptureKind = input.kind;
   let songKey: string;
+  let songAsset: AssetRow;
   let plan: PartGuide[];
   let general: string[];
   const { costs } = await getStudioSettings();
   if (kind === 'VIBE') {
     // Moved to the mix (the song the scenes are cut on): a scene's time is the recording's time.
-    const ids = [project.musicAssetId, mv.originalSongId].filter((id): id is string => Boolean(id));
-    const assets = ids.length ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ANY(${ids}::uuid[]) AND project_id = ${projectId}` : [];
-    const song = assets.find((asset) => asset.id === project.musicAssetId) ?? assets.find((asset) => asset.id === mv.originalSongId);
+    const song = await captureSongAsset(projectId, 'VIBE', { musicAssetId: project.musicAssetId, originalSongId: mv.originalSongId });
     if (!song?.meta.durationSec) throw AppError.badRequest('Upload the song first: they move to it.');
+    songAsset = song;
     const lines = (await songContext(projectId, { analyse: false }).catch(() => ({ lines: [] as CaptureLine[] }))).lines.map((line) => ({ text: line.text, start: line.start, end: line.end }));
     plan = planVibeParts(song.meta.durationSec, lines);
     if (!plan.length) throw AppError.badRequest('The song is too short for a vibe recording.');
@@ -449,6 +525,7 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
       coach(parts, { title: project.title, artist: mv.artistName, language: mv.lyrics?.language ?? null }),
     );
     songKey = song.key;
+    songAsset = song.asset;
     plan = guide.parts;
     general = guide.general;
   }
@@ -462,6 +539,8 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
       now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${songKey}, ${json(plan)}, ${json({ general })})
     RETURNING *`;
   await singerInvite(row!, token);
+  // Sent without a light copy: one is made now when the platform makes them (the page picks it up when it opens).
+  if (!lightOf(songAsset) && needsLight(songAsset)) queueLightCopy(songAsset.id);
   logger.info({ projectId, characterId, kind, parts: plan.length }, 'capture link sent');
   return listCaptures(auth, workspaceId, projectId);
 }
@@ -648,7 +727,8 @@ async function buildView(token: string) {
     windowMinutes: LINK_MINUTES,
     consentAt: row.consentAt?.toISOString() ?? null,
     general: (row.review as unknown as { general?: string[] } | null)?.general ?? [],
-    songUrl: status === 'OPEN' ? await readUrl(row.songKey) : null,
+    // The light MP3 copy when the song has one (what the page downloads first).
+    songUrl: status === 'OPEN' ? await readUrl((await playableKey(row.songKey)).key) : null,
     askParts: row.askParts,
     parts: row.parts.map((part) => {
       const take = row.takes[String(part.index)];
@@ -688,7 +768,9 @@ async function buildView(token: string) {
 /** The song, through the API (same CORS as every call): the page decodes it to play it loud and sample-exact. */
 export async function captureSong(token: string) {
   const row = await openRow(token, true);
-  const object = await getObjectStream(row.songKey);
+  // The light MP3 copy when there is one; the song itself when the copy is missing.
+  const playable = await playableKey(row.songKey);
+  const object = (playable.light ? await getObjectStream(playable.key) : null) ?? (await getObjectStream(row.songKey));
   if (!object) throw AppError.notFound('Song');
   return object;
 }

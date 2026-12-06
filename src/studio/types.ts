@@ -155,7 +155,19 @@ export interface AssetRow {
   name: string;
   contentType: string;
   size: string;
-  meta: { width?: number; height?: number; durationSec?: number; subject?: boolean; caption?: string };
+  meta: {
+    width?: number;
+    height?: number;
+    durationSec?: number;
+    subject?: boolean;
+    caption?: string;
+    /** Songs: the light MP3 copy capture links play (musicvideo/lightSong.ts), its size, who made it. */
+    lightKey?: string;
+    lightSize?: number;
+    lightBy?: 'AUTO' | 'USER';
+    /** Songs: why the last light copy failed (shown with the capture panel's song check). */
+    lightFailed?: string;
+  };
   status: 'PENDING' | 'READY';
   createdAt: Date;
 }

@@ -39,6 +39,7 @@ import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
+import { queueLightCopy, removeLightCopy } from '../musicvideo/lightSong.js';
 import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity, type ProjectRow, type SceneRow, type TakeRow, type TakeSpec } from './types.js';
 import { checkContent, contentAdvice, isContentFlag } from './contentCheck.js';
 import { exportTitle } from '../utils/exportTitle.js';
@@ -528,6 +529,8 @@ export async function completeAsset(auth: AuthContext, workspaceId: string, proj
     const previous = project.musicAssetId && project.musicAssetId !== assetId ? project.musicAssetId : null;
     await sql`UPDATE studio_projects SET music_asset_id = ${assetId}, updated_at = now() WHERE id = ${projectId}`;
     if (previous) await removeAsset(projectId, previous);
+    // Capture links play a light MP3 copy (made in the background when the super admin set it to AUTO).
+    queueLightCopy(assetId);
   }
   return fullView(await loadProject(workspaceId, projectId));
 }
@@ -550,6 +553,7 @@ async function removeAsset(projectId: string, assetId: string): Promise<void> {
   await sql`UPDATE mv_characters SET media_asset_ids = array_remove(media_asset_ids, ${assetId}::uuid) WHERE project_id = ${projectId} AND ${assetId}::uuid = ANY(media_asset_ids)`;
   await sql`UPDATE studio_projects SET music_asset_id = NULL WHERE id = ${projectId} AND music_asset_id = ${assetId}`;
   if (asset.key) await deleteObject(asset.key);
+  await removeLightCopy(asset);
 }
 
 export async function deleteAsset(auth: AuthContext, workspaceId: string, projectId: string, assetId: string) {

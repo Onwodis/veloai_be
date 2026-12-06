@@ -116,6 +116,15 @@ export const studioSettingsSchema = z.strictObject({
     maxPhotos: z.number().int().min(1).max(300),
     concurrency: z.number().int().min(1).max(16),
   }),
+  /**
+   * Capture links (lip sync and vibe, be/src/musicvideo/lightSong.ts): the phone downloads the whole
+   * song before the first part, so it gets a light MP3 copy (128 kbps).
+   *   AUTO  a song that is not an MP3 (or a very big one) is converted in the background after upload
+   *   ASK   the creator is asked to upload an MP3 version before sending a link (optional, with a warning)
+   */
+  capture: z.strictObject({
+    lightSong: z.enum(['AUTO', 'ASK']),
+  }),
 });
 export type StudioSettings = z.infer<typeof studioSettingsSchema>;
 
@@ -155,6 +164,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   costs: { keyframe: 8, videoPerSecond: 12, lipSyncPerSecond: 6, upscalePerSecond: 4, assemblyPerMinute: 20, identity: 15, director: 10, likenessAnalysis: 20, likenessTraining: 150, image: 8, imageEdit: 8, imageUpscale: 6, mvCasting: 15, mvScene: 2, mvChat: 3, mvStoryboard: 12, mvLyricsPerMinute: 10, mvMix: 5, foleyPerSecond: 2, videoEditPerSecond: 190, characterStill: 45, ttsPerSecond: 1, backupPerGb: 5 },
   // maxPhotos covers a whole music-video cast (several photos per character).
   limits: { maxScenes: 40, maxTakesPerRequest: 4, maxPhotos: 120, concurrency: 3 },
+  capture: { lightSong: 'AUTO' },
 };
 
 let cache: { value: StudioSettings; at: number } | null = null;
@@ -171,6 +181,7 @@ export async function getStudioSettings(): Promise<StudioSettings> {
     models,
     costs: { ...DEFAULT_STUDIO_SETTINGS.costs, ...stored.costs },
     limits: { ...DEFAULT_STUDIO_SETTINGS.limits, ...stored.limits },
+    capture: { ...DEFAULT_STUDIO_SETTINGS.capture, ...stored.capture },
   };
   const parsed = studioSettingsSchema.safeParse(merged);
   const value = parsed.success ? parsed.data : DEFAULT_STUDIO_SETTINGS;

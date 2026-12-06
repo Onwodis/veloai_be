@@ -408,6 +408,20 @@ musicVideoRouter.get('/:projectId/captures', validate({ params: projectParams })
   const { workspaceId, projectId } = p(res, projectParams);
   return { captures: await capture.listCaptures(requireAuth(req), workspaceId, projectId) };
 }));
+// The song a capture link plays: checked before sending (light MP3 copy, made or uploaded).
+musicVideoRouter.get('/:projectId/captures/song', validate({ params: projectParams, query: capture.songCheckSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const { kind } = capture.songCheckSchema.parse(req.query);
+  return { check: await capture.captureSongCheck(requireAuth(req), workspaceId, projectId, kind) };
+}));
+musicVideoRouter.post('/:projectId/captures/song/light', validate({ params: projectParams, body: capture.lightUploadSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return await capture.lightUploadUrl(requireAuth(req), workspaceId, projectId, validBody(req, capture.lightUploadSchema));
+}));
+musicVideoRouter.post('/:projectId/captures/song/light/done', validate({ params: projectParams, body: capture.lightDoneSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return await capture.lightUploadDone(requireAuth(req), workspaceId, projectId, validBody(req, capture.lightDoneSchema));
+}));
 musicVideoRouter.post('/:projectId/characters/:characterId/capture', validate({ params: characterParams, body: capture.startSchema }), send(async (req, res) => {
   const { workspaceId, projectId, characterId } = p(res, characterParams);
   return { captures: await capture.startCapture(requireAuth(req), workspaceId, projectId, characterId, validBody(req, capture.startSchema)) };
