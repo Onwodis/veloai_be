@@ -383,6 +383,14 @@ export const GLOSSY =
   'coloured gels and practical neon, sparkling highlights on jewellery and wet surfaces, a little haze catching the light beams, slow-motion beauty moments and confident swagger; ' +
   'styling and make-up camera-ready and immaculate, while skin keeps its real texture.';
 
+/**
+ * With the glossy look, the glamour must never cost the lead their face: models "glamourise" by
+ * lightening skin, slimming and reshaping features. Never trimmed when the subject is in the shot.
+ */
+export const GLAM_IDENTITY =
+  'The glamour is styling, never a new face: the lead is exactly the person in the references, with the same skin tone (never lightened, evened or filtered), face shape, eyes, nose, lips, jawline, hairline and body shape. ' +
+  'Make-up, hair styling, wardrobe, jewellery, light and set carry the glam; the face is never slimmed, reshaped, de-aged or retouched, and the lead stays the clear centre of the frame, never upstaged by props or extras.';
+
 /** The learned corrections, as one line (low priority: trimmed first when the prompt is long). */
 const lessonsLine = (lessons: string[] | undefined): string => (lessons?.length ? `Learned from earlier shots of this video, do not repeat: ${lessons.map((lesson) => lesson.replace(/\.$/, '')).join('; ')}.` : '');
 
@@ -592,6 +600,7 @@ export function keyframePrompt(input: PromptInput): string {
         : '',
       keep: 0,
     },
+    { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
     { text: input.referenceGuide ?? '', keep: 0 },
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 3 },
     { text: `Shot: ${SHOTS[input.shot]}.`, keep: 0 },
@@ -798,6 +807,7 @@ export function motionPrompt(input: PromptInput): string {
         : '',
       keep: 0,
     },
+    { text: input.look === 'glossy' && input.featuresSubject && !animated(input.visual) ? GLAM_IDENTITY : '', keep: 0 },
     { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
     // The lip-sync pass copies the performer's style from this footage: it should be THEIR style.
     { text: input.lipSync ? singingLine(input.singing, 160) : '', keep: 10 },

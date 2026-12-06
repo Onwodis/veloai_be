@@ -10,6 +10,8 @@
  *   expectedVoicing()  when, in a part, the words are heard (from the word timings, else the lines)
  *   voicingMatch()     the singer's mic level against that: how well they sang in time, how late or
  *                      early, and whether the song is leaking into the mic (no headphones)
+ *   lineTimings()      each line on its own: a take can be on time overall while one line rushes
+ *                      or drags (the coaching names that line; its still is taken where it was sung)
  *   lineMatch()        which captured lines a scene sings (by their words, so later cuts to the
  *                      mix do not break it)
  *   mouthMatch()       the singer's MOUTH (read from their face in the browser while they sang)
@@ -143,7 +145,7 @@ export const lineDensity = (line: CaptureLine): number => line.text.trim().split
  * `rate` frames a second. Word timings when there are any (gaps between words stay open under
  * 0.25 s: one phrase), else whole lines.
  */
-export function expectedVoicing(part: Pick<CapturePart, 'lines'>, from: number, seconds: number, rate: number): number[] {
+export function expectedVoicing(part: { readonly lines: readonly CaptureLine[] }, from: number, seconds: number, rate: number): number[] {
   const frames = Math.max(0, Math.round(seconds * rate));
   const out = new Array<number>(frames).fill(0);
   const mark = (start: number, end: number): void => {
@@ -164,6 +166,67 @@ export function expectedVoicing(part: Pick<CapturePart, 'lines'>, from: number, 
   return out;
 }
 
+/** 1 where the voice is on (9 dB over the recording's own noise floor), 0 elsewhere; a flat recording is all 0. */
+export function voicedFrames(levels: readonly number[]): number[] {
+  const n = levels.length;
+  const sorted = [...levels].sort((a, b) => a - b);
+  const floor = sorted[Math.floor(n * 0.15)] ?? -90;
+  const peak = sorted[Math.floor(n * 0.95)] ?? floor;
+  // A flat recording (nothing sung, or a muted mic) never counts as voiced.
+  const threshold = Math.max(floor + 9, peak - 30);
+  return levels.map((level) => (peak - floor < 6 ? 0 : level >= threshold ? 1 : 0));
+}
+
+/** One line's own timing in a take. */
+export interface LineTiming {
+  /** Seconds this line was late (positive) or early (negative) against its words. */
+  lag: number;
+  /** Share of the line's words sung (voice on / lips moving) at that lag. */
+  coverage: number;
+}
+
+/**
+ * Each line's own timing: a whole take can be on time while one line rushes or drags. `active` is
+ * 1 where the singer is singing (voice on, or lips moving), 0 where not, NaN where unknown (no face);
+ * same frames as expectedVoicing from `from`. Each line is searched alone within ±maxLag, the
+ * middle of its best plateau winning (the signals are smeared by a syllable or so).
+ */
+export function lineTimings(active: readonly number[], lines: readonly CaptureLine[], from: number, rate: number, maxLagSec = 0.6): LineTiming[] {
+  const n = active.length;
+  const seconds = n / rate;
+  const all = expectedVoicing({ lines }, from, seconds, rate);
+  const maxLag = Math.round(maxLagSec * rate);
+  return lines.map((line) => {
+    const own = expectedVoicing({ lines: [line] }, from, seconds, rate);
+    const a = Math.max(0, Math.floor((line.start - from) * rate) - maxLag);
+    const b = Math.min(n, Math.ceil((line.end - from) * rate) + maxLag);
+    const scores: { lag: number; agreement: number; coverage: number }[] = [];
+    for (let lag = -maxLag; lag <= maxLag; lag += 1) {
+      let hit = 0;
+      let sung = 0;
+      let rest = 0;
+      let quiet = 0;
+      for (let index = a; index < b; index += 1) {
+        const value = active[index + lag];
+        if (value === undefined || Number.isNaN(value)) continue;
+        if (own[index]) {
+          sung += 1;
+          hit += value;
+        } else if (!all[index]) {
+          quiet += 1;
+          rest += 1 - value;
+        }
+      }
+      const coverage = sung ? hit / sung : 0;
+      scores.push({ lag, agreement: sung && quiet ? coverage * 0.7 + (rest / quiet) * 0.3 : coverage, coverage });
+    }
+    const top = Math.max(...scores.map((score) => score.agreement));
+    const plateau = scores.filter((score) => score.agreement >= top - 0.01);
+    const best = plateau[Math.floor(plateau.length / 2)] ?? { lag: 0, coverage: 0 };
+    return { lag: Math.round((best.lag / rate) * 100) / 100, coverage: Math.round(best.coverage * 100) / 100 };
+  });
+}
+
 export interface VoicingResult {
   /** Seconds the singer is late (positive) or early (negative) against the song. */
   lag: number;
@@ -182,12 +245,7 @@ export interface VoicingResult {
 export function voicingMatch(levels: readonly number[], expected: readonly number[], rate: number, maxLagSec = 0.8): VoicingResult {
   const n = Math.min(levels.length, expected.length);
   if (n === 0) return { lag: 0, agreement: 0, bleed: false, coverage: 0 };
-  const sorted = [...levels.slice(0, n)].sort((a, b) => a - b);
-  const floor = sorted[Math.floor(n * 0.15)] ?? -90;
-  const peak = sorted[Math.floor(n * 0.95)] ?? floor;
-  // A flat recording (nothing sung, or a muted mic) never counts as voiced.
-  const threshold = Math.max(floor + 9, peak - 30);
-  const voiced = levels.slice(0, n).map((level) => (peak - floor < 6 ? 0 : level >= threshold ? 1 : 0));
+  const voiced = voicedFrames(levels.slice(0, n));
   const maxLag = Math.round(maxLagSec * rate);
   let best = { lag: 0, agreement: -1, coverage: 0 };
   for (let lag = -maxLag; lag <= maxLag; lag += 1) {
@@ -432,11 +490,13 @@ const wordsOf = (line: CaptureLine): CaptureWord[] => {
 };
 
 /** Per line (same order as the part's lines): what the mouth did, measured, and where its best still is. */
-export function lineMouths(track: MouthTrack, lines: readonly CaptureLine[], timing: Timing): LineMouth[] {
-  const toRec = (song: number): number => song - timing.from + timing.offset + timing.lag;
+export function lineMouths(track: MouthTrack, lines: readonly CaptureLine[], timing: Timing, lags?: readonly (number | null | undefined)[]): LineMouth[] {
   const all = track.open.filter((_, index) => track.face[index]);
   const widest = Math.max(0.15, percentile(all, 0.97));
-  return lines.map((line) => {
+  return lines.map((line, lineIndex) => {
+    // Each line read where it was really sung (its own timing when known), else at the take's lag.
+    const lag = lags?.[lineIndex] ?? timing.lag;
+    const toRec = (song: number): number => song - timing.from + timing.offset + lag;
     const samples = during(track, toRec(line.start) - 0.08, toRec(line.end) + 0.12);
     const expectedSamples = Math.max(1, ((line.end - line.start + 0.2) * track.t.length) / Math.max(1, (track.t.at(-1) ?? 1) / 1000));
     const seen = Math.min(1, samples.length / expectedSamples);

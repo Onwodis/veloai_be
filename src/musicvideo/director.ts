@@ -123,7 +123,7 @@ export function contextText(context: DirectorContext): string {
       : '',
     ATTENTION,
     context.look === 'glossy'
-      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, slow-motion beauty moments and swagger in every performance. Still real people in real places: the gloss is in the art direction, lighting and styling, never in plastic skin.</look>`
+      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, slow-motion beauty moments and swagger in every performance. Still real people in real places: the gloss is in the art direction, lighting and styling, never in plastic skin. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
       : '',
     context.place
       ? `<cast_and_place>${context.place}. Every scene is set here and its supporting cast, extras and crowd follow this mix; characters cast from photos keep their own looks. Write locations, extras and wardrobe that are true to this place.</cast_and_place>`

@@ -51,7 +51,7 @@ import type { AssetRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { arrangedLyricRows } from './lyricVideo.js';
-import { expectedVoicing, isWall, lineDensity, lineMouths, mouthMatch, planParts, replacePhrase, singerLines, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineMouth, type MouthSync, type MouthTrack } from './capturePlan.js';
+import { expectedVoicing, isWall, lineDensity, lineMouths, lineTimings, mouthActivity, mouthMatch, planParts, replacePhrase, singerLines, voicedFrames, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineMouth, type LineTiming, type MouthSync, type MouthTrack } from './capturePlan.js';
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
 
@@ -105,6 +105,8 @@ export interface TakeState {
   /** The face read in the browser while they sang (JSON in R2), and what it showed. */
   mouthKey?: string | undefined;
   mouth?: { sync: MouthSync; lines: Omit<LineMouth, 'words'>[] } | undefined;
+  /** Each line's own timing (same order as the part's lines), from the lips when readable, else the voice. */
+  timing?: LineTiming[] | undefined;
 }
 
 /** A singer's correction to a line's words (mv_captures.lyric_fixes). */
@@ -477,8 +479,35 @@ async function asPhrases(row: CaptureRow): Promise<CaptureRow> {
   return { ...row, parts };
 }
 
+/**
+ * The page asks every few seconds while a part is checked: the view is kept per link and rebuilt
+ * only when the row changed (one small read per ask instead of the row, the project, the owner and
+ * a signed URL). While a check or review runs it is rebuilt at least every two minutes, which is
+ * what picks up a job a restart dropped (resume).
+ */
+const VIEW_TTL_MS = 4 * 60_000;
+const views = new Map<string, { version: string; at: number; view: SingerView }>();
+type SingerView = Awaited<ReturnType<typeof buildView>>;
+
 /** What the singer's page shows. */
-export async function publicCapture(token: string) {
+export async function publicCapture(token: string): Promise<SingerView> {
+  const [head] = await sql<{ updatedAt: Date; status: string; open: boolean; waiting: boolean }[]>`
+    SELECT updated_at, status, (status = 'OPEN' AND expires_at > now() - ${SEND_GRACE_MINUTES} * interval '1 minute') AS open,
+      (status = 'REVIEWING' OR EXISTS (SELECT 1 FROM jsonb_each(takes) AS take WHERE take.value->>'status' = 'CHECKING')) AS waiting
+    FROM mv_captures WHERE token = ${token}`;
+  if (!head) return buildView(token);
+  const version = `${head.updatedAt.getTime()}:${head.status}:${head.open}:${head.waiting ? Math.floor(Date.now() / 120_000) : ''}`;
+  const kept = views.get(token);
+  if (kept && kept.version === version && Date.now() - kept.at < VIEW_TTL_MS) return kept.view;
+  const view = await buildView(token);
+  views.delete(token);
+  views.set(token, { version, at: Date.now(), view });
+  // The oldest go first (a Map keeps insertion order).
+  while (views.size > 500) views.delete(views.keys().next().value!);
+  return view;
+}
+
+async function buildView(token: string) {
   const found = await byToken(token);
   if ('replaced' in found) return { status: 'REPLACED' as const };
   const row = await asPhrases(found);
@@ -770,14 +799,29 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const lips = track ? mouthMatch(track, expected, RATE) : null;
     const readable = Boolean(lips && lips.seen >= 0.5);
     const lag = readable ? lips!.lag : sync.lag;
-    const mouths = track && readable ? lineMouths(track, part.lines, { from: part.from, offset, lag }) : null;
+    // Line by line: the lips when they were readable (no mic bleed can fool them), else the voice.
+    const activity = track && readable ? mouthActivity(track, RATE, expected.length / RATE).map((value) => (Number.isNaN(value) ? Number.NaN : value >= 0.35 ? 1 : 0)) : null;
+    const signal = activity ?? (levels.length && !sync.bleed ? voicedFrames(levels.slice(0, expected.length)) : null);
+    const timing = signal ? lineTimings(signal, part.lines, part.from - offset, RATE) : null;
+    // A line's own lag where it was clearly sung, else the take's.
+    const lineLag = (index: number): number => {
+      const own = timing?.[index];
+      return own && own.coverage >= 0.4 ? own.lag : lag;
+    };
+    const mouths = track && readable ? lineMouths(track, part.lines, { from: part.from, offset, lag }, part.lines.map((_, index) => lineLag(index))) : null;
+    // Lines sung clearly but off the beat by themselves (the take's overall lag is coached on its own).
+    const offBeat = (timing ?? [])
+      .map((item, index) => ({ ...item, line: part.lines[index]! }))
+      .filter((item) => item.coverage >= 0.4 && Math.abs(item.lag) >= 0.3 && Math.abs(item.lag - lag) >= 0.2 && item.line.text.split(/\s+/).length >= 2)
+      .sort((a, b) => Math.abs(b.lag) - Math.abs(a.lag));
+    const quote = (text: string): string => `“${text.slice(0, 40)}${text.length > 40 ? '…' : ''}”`;
 
     // On camera: one frame per line, at its clearest mouth shape (else mid-line), moved by the measured lag.
     const lines = part.lines.slice(0, FRAMES_MAX);
     const frames: string[] = [];
     for (const [index, line] of lines.entries()) {
       const peak = mouths?.[index]?.peakAt;
-      const mid = (line.start + line.end) / 2 - part.from + offset + lag;
+      const mid = (line.start + line.end) / 2 - part.from + offset + lineLag(index);
       const at = Math.min(durationSec - 0.05, Math.max(0, peak !== null && peak !== undefined && (mouths?.[index]?.seen ?? 0) >= 0.5 ? peak : mid));
       const file = join(dir, `line-${index}.jpg`);
       await ffmpeg(['-ss', at.toFixed(2), '-i', video, '-frames:v', '1', '-vf', "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease", '-q:v', '3', file]);
@@ -816,7 +860,15 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     if (!inTime) {
       if (sync.bleed && !readable) reasons.push('The song is coming through the microphone: please wear headphones so only your voice is recorded.');
       else if (readable && lips!.coverage < 0.6) reasons.push('Your lips were not moving on several lines: sing every word out, mouth open, as if to the back of the room.');
-      else reasons.push(sync.coverage < 0.55 && !readable ? 'Your voice was hard to hear on several lines: sing out every word, close to the phone.' : 'Some lines were out of time with the song: follow the highlighted words and sing right on them.');
+      else if (sync.coverage < 0.55 && !readable) reasons.push('Your voice was hard to hear on several lines: sing out every word, close to the phone.');
+      else if (offBeat.length)
+        reasons.push(
+          `${offBeat
+            .slice(0, 2)
+            .map((item) => `${quote(item.line.text)} came in ${Math.abs(item.lag).toFixed(1)} s ${item.lag > 0 ? 'late' : 'early'}`)
+            .join(' and ')}: start each word as it lights up.`,
+        );
+      else reasons.push('Some lines were out of time with the song: follow the highlighted words and sing right on them.');
     }
     if (Math.abs(lag) > 0.45) reasons.push(`You came in about ${Math.abs(lag).toFixed(1)} s ${lag > 0 ? 'late' : 'early'}: start each line on the highlight.`);
     if (!lipsClear) reasons.push(`Your lips barely moved on ${mumbled.slice(0, 2).map((line) => `“${line.text.slice(0, 40)}”`).join(' and ')}: open your mouth on every word so it reads on camera.`);
@@ -826,7 +878,13 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const ok = inTime && visual;
     // Passed, with room to grow: the quietest line by name.
     const small = mouths?.map((mouth, index) => ({ mouth, line: part.lines[index]! })).filter((item) => !item.mouth.mumbled && item.mouth.relative < 0.35 && item.line.text.split(/\s+/).length >= 3);
-    const polish = !look.expressive ? 'Usable. Next time let the feeling show more in your eyes and brows.' : small?.length ? `Usable. Open a little wider on “${small[0]!.line.text.slice(0, 40)}” next time.` : '';
+    const polish = !look.expressive
+      ? 'Usable. Next time let the feeling show more in your eyes and brows.'
+      : small?.length
+        ? `Usable. Open a little wider on “${small[0]!.line.text.slice(0, 40)}” next time.`
+        : offBeat.length
+          ? `Usable. ${quote(offBeat[0]!.line.text)} was a touch ${offBeat[0]!.lag > 0 ? 'late' : 'early'}: land it on the highlight next time.`
+          : '';
     await done({
       status: ok ? 'OK' : 'REDO',
       sync,
@@ -836,6 +894,7 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
       best: look.best.filter((index) => index >= 0 && index < frames.length).slice(0, 3),
       coach: ok ? polish : reasons.slice(0, 2).join(' '),
       ...(lips && mouths ? { mouth: { sync: lips, lines: mouths.map(({ words: _words, ...line }) => line) } } : {}),
+      ...(timing ? { timing } : {}),
     });
   } catch (error) {
     logger.warn({ err: error, captureId, partIndex }, 'capture take check failed');
