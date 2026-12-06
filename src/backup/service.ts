@@ -231,6 +231,77 @@ export async function backupFiles(auth: AuthContext, workspaceId: string, projec
   return { files, bytes: files.reduce((sum, file) => sum + file.bytes, 0) };
 }
 
+/* ------------------------------------------------------------- local folder */
+
+const UUID_IN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+/** A name safe on every desktop file system (no separators or reserved characters, not too long). */
+const safeName = (value: string): string =>
+  value
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 80) || 'untitled';
+/** A storage file name made readable: ids shortened to 8 characters. */
+const shortIds = (name: string): string => name.replace(UUID_IN, (id) => id.slice(0, 8));
+
+/**
+ * The project's files laid out as a folder people can open in an editor (Premiere, Resolve, CapCut):
+ *   Song and uploads   Uploads/…
+ *   Cast               Cast/<character>/…
+ *   Scenes             Scenes/Scene 03/video.mp4 (the picked take), Scenes/Scene 03/Other takes/<take>/… (scope all)
+ *   Film               Film/…, Lyric video/…, Cold open/…, Clips/…, and Other/… for anything not recognised
+ * scope useful: what a backup keeps (the picked takes, the current film); all: every file, working material too.
+ * Read-only: the links are the usual read links, the browser copies them into the folder the person picked.
+ */
+export async function folderFiles(auth: AuthContext, workspaceId: string, projectId: string, scope: 'useful' | 'all') {
+  await workspaceAccess(auth, workspaceId, false);
+  const project = await load(workspaceId, projectId);
+  const [{ useful, working }, takes, cast] = await Promise.all([
+    projectFiles(project),
+    sql<{ id: string; position: number; picked: boolean }[]>`
+      SELECT t.id, s.position, (s.selected_take_id = t.id) AS picked FROM studio_takes t JOIN studio_scenes s ON s.id = t.scene_id WHERE t.project_id = ${projectId}`,
+    sql<{ id: string; name: string }[]>`SELECT id, name FROM mv_characters WHERE project_id = ${projectId}`.catch(() => []),
+  ]);
+  const takeOf = new Map(takes.map((take) => [take.id, take]));
+  const positions = [...new Set(takes.map((take) => take.position))].sort((a, b) => a - b);
+  const sceneNumber = (position: number): string => String(positions.indexOf(position) + 1).padStart(2, '0');
+  const castOf = new Map(cast.map((member) => [member.id, safeName(member.name)]));
+
+  const pathOf = (key: string): string => {
+    const rest = key.replace(/^workspaces\/[^/]+\/(?:studio|projects)\/[^/]+\//, '');
+    const parts = rest.split('/');
+    const [head = '', second = ''] = parts;
+    const tail = (from: number): string => parts.slice(from).map((part) => safeName(shortIds(part))).join('/');
+    if (head === 'takes' && parts.length >= 3) {
+      const take = takeOf.get(second);
+      if (!take) return `Other/Takes/${second.slice(0, 8)}/${tail(2)}`;
+      const scene = `Scenes/Scene ${sceneNumber(take.position)}`;
+      return take.picked ? `${scene}/${tail(2)}` : `${scene}/Other takes/${second.slice(0, 8)}/${tail(2)}`;
+    }
+    if (head === 'assets' && parts.length === 2) return `Uploads/${safeName(second.replace(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-/i, ''))}`;
+    if (head === 'characters' && parts.length >= 3) return `Cast/${castOf.get(second) ?? second.slice(0, 8)}/${tail(2)}`;
+    const top: Record<string, string> = { final: 'Film', 'lyric-video': 'Lyric video', prologue: 'Cold open', clips: 'Clips' };
+    return top[head] ? `${top[head]}/${tail(1)}` : `Other/${tail(0)}`;
+  };
+
+  const chosen = scope === 'all' ? [...useful, ...working] : useful;
+  const taken = new Set<string>();
+  const files = await Promise.all(
+    chosen
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((file) => {
+        let path = pathOf(file.key);
+        // Two uploads with the same name: the second keeps a short id so neither is overwritten.
+        if (taken.has(path.toLowerCase())) path = path.replace(/([^/]*?)(\.[^./]*)?$/, (_whole, name: string, ext = '') => `${name} (${file.key.split('/').pop()!.slice(0, 8)})${ext}`);
+        taken.add(path.toLowerCase());
+        return { path, bytes: file.bytes, key: file.key };
+      })
+      .map(async (file) => ({ path: file.path, bytes: file.bytes, url: await readUrl(file.key) })),
+  );
+  return { title: safeName(project.title), scope, files, bytes: files.reduce((sum, file) => sum + file.bytes, 0) };
+}
+
 /** True when the project may be pushed and shared. */
 export async function isBackedUp(projectId: string): Promise<boolean> {
   const [row] = await sql<{ ok: boolean }[]>`SELECT (backup_enabled AND backup_at IS NOT NULL) AS ok FROM studio_projects WHERE id = ${projectId}`;

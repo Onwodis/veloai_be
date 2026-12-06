@@ -2,6 +2,7 @@
  * /api/v1/admin/users/:userId/*   super admin: one user, every angle
  *
  *   GET    /overview                 identity, security, last seen, wallets, numbers
+ *   GET    /metrics                  usage, money, time, output, behaviour signals, lifecycle (admin360/metrics.ts)
  *   GET    /assets?kind&page         studio | reels | creations | likeness | files
  *   GET    /billing?page             ledger, payments (receipts), holds, storage packs
  *   GET    /activity?page            requests, security events, sessions, visits
@@ -23,6 +24,7 @@ import * as support from '../support/service.js';
 import { assetDetail, browseAssets } from './assetBrowser.js';
 import { commandCenter } from './commandCenter.js';
 import { insights } from './insights.js';
+import { userMetrics } from './metrics.js';
 import * as admin360 from './service.js';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -54,6 +56,7 @@ adminUserRouter.use(authenticate, authorize('SUPER_ADMIN'));
 const uid = (res: Response): string => validParams(res, userParams).userId;
 
 adminUserRouter.get('/:userId/overview', validate({ params: userParams }), send(async (_req, res) => admin360.overview(uid(res))));
+adminUserRouter.get('/:userId/metrics', validate({ params: userParams }), send(async (_req, res) => userMetrics(uid(res))));
 adminUserRouter.get('/:userId/assets', validate({ params: userParams, query: assetsQuery }), send(async (_req, res) => {
   const query = validQuery(res, assetsQuery);
   return { items: await admin360.assets(uid(res), query.kind, query.page, query.pageSize), page: query.page, pageSize: query.pageSize };

@@ -16,13 +16,15 @@
  *   POST   /mail/test                   send a test email
  *
  * /api/v1/analytics/visit — public visit beacon (one per device per day).
+ * /api/v1/analytics/engagement — signed in: engaged time the page counted (analytics/usage.ts).
  */
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
+import { engagementSchema, recordEngagement } from '../analytics/usage.js';
 import * as admin from '../controllers/admin.controller.js';
-import { authenticate, optionalAuthenticate } from '../middleware/authenticate.js';
+import { authenticate, optionalAuthenticate, requireAuth } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { visitLimiter } from '../middleware/rateLimit.js';
-import { validate } from '../middleware/validate.js';
+import { validate, validBody } from '../middleware/validate.js';
 import {
   activityQuerySchema,
   analyticsQuerySchema,
@@ -37,6 +39,11 @@ import {
 
 export const analyticsRouter: Router = Router();
 analyticsRouter.post('/visit', visitLimiter, optionalAuthenticate, validate({ body: visitSchema }), admin.visit);
+/** Engaged time the page counted (analytics/usage.ts): a couple of upserts every few minutes per active person. */
+analyticsRouter.post('/engagement', visitLimiter, authenticate, validate({ body: engagementSchema }), async (req: Request, res: Response) => {
+  await recordEngagement(requireAuth(req).userId, validBody(req, engagementSchema));
+  res.status(204).end();
+});
 
 export const adminRouter: Router = Router();
 adminRouter.use(authenticate, authorize('SUPER_ADMIN'));

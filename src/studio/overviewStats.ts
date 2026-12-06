@@ -10,6 +10,7 @@ import { authenticate, requireAuth, type AuthContext } from '../middleware/authe
 import { validate, validParams } from '../middleware/validate.js';
 import { requireMembership } from '../services/workspace.service.js';
 import { getWallet } from '../services/token.service.js';
+import { engagedTime, purchases, tokenSpend } from '../analytics/usage.js';
 import { sql } from './sql.js';
 
 const DAYS = 30;
@@ -19,7 +20,7 @@ export async function overviewStats(auth: AuthContext, workspaceId: string) {
   if (auth.role !== 'SUPER_ADMIN') await requireMembership(auth.userId, workspaceId);
   const since = new Date(Date.now() - DAYS * 86_400_000);
 
-  const [projects, takes, clips, reels, creations, tokensDaily, sharing, topProjects, hours, scores, wallet] = await Promise.all([
+  const [projects, takes, clips, reels, creations, tokensDaily, sharing, topProjects, hours, scores, wallet, spend, bought, time] = await Promise.all([
     sql<{ kind: string; status: string; count: number; minutes: string | null; tokens: string | null }[]>`
       SELECT kind, status, count(*)::int AS count, sum(output_duration) / 60 AS minutes, sum(tokens_charged) AS tokens
       FROM studio_projects WHERE workspace_id = ${workspaceId} AND deleted_at IS NULL GROUP BY kind, status`,
@@ -49,6 +50,10 @@ export async function overviewStats(auth: AuthContext, workspaceId: string) {
       SELECT (review->>'score')::int AS score, count(*)::int AS count FROM studio_takes
       WHERE workspace_id = ${workspaceId} AND review->>'status' = 'DONE' AND review ? 'score' GROUP BY 1`.catch(() => []),
     getWallet(workspaceId),
+    tokenSpend({ workspaceIds: [workspaceId], since }),
+    purchases({ workspaceIds: [workspaceId] }),
+    // Your own time (the person looking), not the whole team's.
+    engagedTime({ userIds: [auth.userId], since }),
   ]);
 
   // A full 30-day calendar (days with nothing are zeros, so the charts never skip).
@@ -107,6 +112,24 @@ export async function overviewStats(auth: AuthContext, workspaceId: string) {
     topProjects: topProjects.map((row) => ({ label: row.title, value: Math.round(num(row.tokens)), detail: `${kindLabel[row.kind] ?? row.kind}${row.minutes ? ` · ${num(row.minutes).toFixed(1)} min` : ''}` })),
     heat,
     reviewScores: Array.from({ length: 10 }, (_, index) => ({ label: String(index + 1), value: scores.find((row) => row.score === index + 1)?.count ?? 0 })),
+    /** Tokens bought (all time) and where the last 30 days' tokens and money went. */
+    spending: {
+      bought: { tokens: bought.tokens, amount: bought.amount, testAmount: bought.testAmount, count: bought.count, currency: bought.currency, lastAt: bought.lastAt, perToken: bought.perToken, months: bought.months },
+      charged: spend.charged,
+      worked: spend.worked,
+      groups: spend.groups.map((row) => ({ label: row.label, value: row.worked, charged: row.tokens, money: bought.perToken !== null ? Math.round(row.tokens * bought.perToken) : null })),
+      projects: spend.projects.map((row) => ({ label: row.title, value: row.worked, detail: kindLabel[row.kind] ?? row.kind })),
+    },
+    /** Your engaged time in the last 30 days: per area, per project, per day and hour. */
+    time: {
+      seconds: time.seconds,
+      activeDays: time.activeDays,
+      intensity: time.intensity,
+      areas: time.areas.map((row) => ({ label: row.label, value: row.seconds })),
+      projects: time.projects.map((row) => ({ label: row.title, value: row.seconds, detail: kindLabel[row.kind ?? ''] ?? '' })),
+      daily: calendar.map((day) => ({ day, minutes: Math.round((time.daily.find((row) => row.day === day)?.seconds ?? 0) / 60) })),
+      heat: time.heat,
+    },
   };
 }
 export type OverviewStats = Awaited<ReturnType<typeof overviewStats>>;

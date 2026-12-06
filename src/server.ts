@@ -6,6 +6,7 @@
 import './config/network.js';
 import type { Server } from 'node:http';
 import { createApp } from './app.js';
+import { flushActivityLog } from './middleware/activityLog.js';
 import { connectDatabase, disconnectDatabase, prisma } from './config/database.js';
 import { env } from './config/env.js';
 import { connectRedis, disconnectRedis } from './config/redis.js';
@@ -15,6 +16,7 @@ import { closeSql } from './studio/sql.js';
 import { syncCraftLibrary } from './studio/craft.js';
 import { purgeExpiredBin } from './studio/service.js';
 import { runStorageLifecycle } from './storage/lifecycle.js';
+import { sweepDeadUploads } from './storage/deadUploads.js';
 import { sweepOffers } from './handover/service.js';
 import { expireTrials } from './billing/trial.js';
 import { recoverPrologues } from './musicvideo/prologue.js';
@@ -182,6 +184,13 @@ async function main(): Promise<void> {
     intervalMs: HOUR,
     run: runStorageLifecycle,
   });
+  scheduleJob({
+    name: 'sweep-dead-uploads',
+    description: 'Deletes file rows left pending for over two days whose file never arrived (abandoned uploads, crashed renders)',
+    intervalMs: 24 * HOUR,
+    runOnBoot: true,
+    run: sweepDeadUploads,
+  });
   if (env.MEDIA_WORKER_INLINE) {
     scheduleJob({
       name: 'recover-media-jobs',
@@ -207,7 +216,7 @@ async function main(): Promise<void> {
 
     server.close((closeError) => {
       if (closeError) logger.error({ err: closeError }, 'error while closing http server');
-      Promise.allSettled([stopMedia(), stopStudio(), disconnectDatabase(), closeSql(), disconnectRedis()])
+      Promise.allSettled([stopMedia(), stopStudio(), flushActivityLog().then(() => disconnectDatabase()), closeSql(), disconnectRedis()])
         .then(() => {
           logger.info('shutdown complete');
           process.exit(closeError ? 1 : 0);

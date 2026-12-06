@@ -1,5 +1,6 @@
 /**
  * /api/v1/workspaces/:workspaceId/backups/:projectId   GET status · PUT { enabled } · POST back up now
+ * …/backups/:projectId/folder?scope=useful|all        the project's files as a folder layout (local project folder)
  * /api/v1/me/device                                   what the browser's device copy may keep
  */
 import { Router, type Request, type Response } from 'express';
@@ -28,6 +29,11 @@ backupRouter.get('/', validate({ params: workspaceParams, query: listQuery }), s
 backupRouter.get('/:projectId/files', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
   return backup.backupFiles(requireAuth(req), workspaceId, projectId);
+}));
+const folderQuery = z.strictObject({ scope: z.enum(['useful', 'all']).default('useful') });
+backupRouter.get('/:projectId/folder', validate({ params: projectParams, query: folderQuery }), send(async (req, res) => {
+  const { workspaceId, projectId } = validParams(res, projectParams);
+  return backup.folderFiles(requireAuth(req), workspaceId, projectId, validQuery(res, folderQuery).scope);
 }));
 backupRouter.get('/:projectId', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);

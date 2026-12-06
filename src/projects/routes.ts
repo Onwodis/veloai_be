@@ -3,6 +3,7 @@
  *
  *   GET    /exports/unseen?ids=…               per project, exports this person has not seen (list badges)
  *   GET    /:projectId/overview                progress, timeline, logs, notes, size
+ *   GET    /:projectId/metrics                 the Metrics page: output, consumption, performance, quality, storage, stage, time
  *   PATCH  /:projectId/title                   { title } rename
  *   POST   /:projectId/notes                   { text } add a short note
  *   DELETE /:projectId/notes/:noteId           remove a note
@@ -18,6 +19,7 @@ import { z } from 'zod';
 import { authenticate, requireAuth } from '../middleware/authenticate.js';
 import { validate, validBody, validParams, validQuery } from '../middleware/validate.js';
 import * as exportsService from './exports.js';
+import { projectMetrics } from './metrics.js';
 import * as overview from './overview.js';
 import { smallerSchema } from './smallerCopy.js';
 
@@ -43,6 +45,11 @@ projectToolsRouter.get('/exports/unseen', validate({ params: workspaceParams, qu
 projectToolsRouter.get('/:projectId/overview', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
   return overview.projectOverview(requireAuth(req), workspaceId, projectId);
+}));
+projectToolsRouter.get('/:projectId/metrics', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = validParams(res, projectParams);
+  res.setHeader('Cache-Control', 'private, max-age=20');
+  return projectMetrics(requireAuth(req), workspaceId, projectId);
 }));
 projectToolsRouter.patch('/:projectId/title', validate({ params: projectParams, body: overview.renameSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
