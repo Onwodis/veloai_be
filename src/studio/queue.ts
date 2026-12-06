@@ -26,7 +26,7 @@ function studioQueue(): Queue {
   return queue;
 }
 
-async function add(name: 'take' | 'assemble' | 'likeness' | 'creation' | 'clip' | 'portraits' | 'tutorial', id: string): Promise<void> {
+async function add(name: 'take' | 'assemble' | 'likeness' | 'creation' | 'clip' | 'portraits' | 'tutorial' | 'promo', id: string): Promise<void> {
   const jobId = `${name}-${id}`;
   const existing = await studioQueue().getJob(jobId);
   if (existing) {
@@ -45,6 +45,8 @@ export const enqueueClip = (clipId: string): Promise<void> => add('clip', clipId
 export const enqueuePortraits = (userId: string): Promise<void> => add('portraits', userId);
 /** A marketing tutorial video (marketing/service.ts). */
 export const enqueueTutorial = (assetId: string): Promise<void> => add('tutorial', assetId);
+/** The cut of a marketing promo video, once its scenes are made (marketing/scripts.ts). */
+export const enqueuePromo = (scriptId: string): Promise<void> => add('promo', scriptId);
 /** Build a user's likeness (frames, voice, analysis, identity training). */
 export const enqueueLikeness = (userId: string): Promise<void> => add('likeness', userId);
 /** One @me / prompt / enhancement creation. */
@@ -73,6 +75,7 @@ export async function startStudioWorker(): Promise<void> {
       else if (job.name === 'clip') await (await import('../musicvideo/quickClip.js')).runQuickClip(id);
       else if (job.name === 'portraits') await (await import('../billing/portraits.js')).runPortraits(id);
       else if (job.name === 'tutorial') await (await import('../marketing/service.js')).runTutorial(id);
+      else if (job.name === 'promo') await (await import('../marketing/scripts.js')).runPromo(id);
     },
     // Generations poll fal.ai for many minutes; the lock is renewed automatically while the job runs.
     { connection: connection(), concurrency, lockDuration: 10 * 60_000 },

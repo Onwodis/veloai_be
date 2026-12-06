@@ -139,7 +139,7 @@ export async function studio() {
 }
 
 /** Makes an image / video through Create (the super admin's workspace; no watermark on platform art). */
-async function startCreation(auth: AuthContext, workspaceId: string, kind: 'IMAGE' | 'VIDEO', prompt: string, aspect: AssetRow['aspect'], durationSec: number | null): Promise<string> {
+export async function startCreation(auth: AuthContext, workspaceId: string, kind: 'IMAGE' | 'VIDEO', prompt: string, aspect: AssetRow['aspect'], durationSec: number | null): Promise<string> {
   const result = await createCreation(auth, workspaceId, {
     mode: kind,
     prompt,

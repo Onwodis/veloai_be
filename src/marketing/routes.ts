@@ -9,6 +9,17 @@
  *   POST /assets/:assetId/steps/:step/upload-url { contentType } tutorial screenshot upload
  *   PUT  /assets/:assetId/steps/:step            { key } attach the uploaded screenshot
  *   POST /assets/:assetId/render                 tutorials: cut the video
+ *
+ *   Script room (scripts.ts): flyer and promo-video scripts, written or discussed with the bot
+ *   GET    /scripts                              every script (+ what producing made)
+ *   POST   /scripts                              { kind, title, brief, targetSec } a new script
+ *   PUT    /scripts/:scriptId                    { title?, brief?, targetSec?, script? } the admin's edits
+ *   POST   /scripts/:scriptId/discuss            { message } one turn with the bot
+ *   POST   /scripts/:scriptId/write              { notes? } the bot writes / rewrites the whole script
+ *   POST   /scripts/:scriptId/produce            { workspaceId? } flyer sets, or the promo video
+ *   POST   /scripts/:scriptId/scenes/:index/upload-url  { contentType } an app screenshot for a scene
+ *   PUT    /scripts/:scriptId/scenes/:index      { key } attach it
+ *   DELETE /scripts/:scriptId
  */
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -18,6 +29,7 @@ import { validate, validBody, validParams } from '../middleware/validate.js';
 import * as marketing from './service.js';
 import * as brand from './brandLogo.js';
 import * as flyers from './adFlyers.js';
+import * as scripts from './scripts.js';
 import * as siteMedia from './siteMedia.js';
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
@@ -90,6 +102,28 @@ const flyerParams = z.strictObject({ flyerId: z.uuid() });
 const rewordSchema = flyers.flyerWordsSchema.extend({ sizes: z.array(z.enum(Object.keys(flyers.FLYER_SIZES) as [flyers.FlyerSize, ...flyers.FlyerSize[]])).optional() });
 adminMarketingRouter.put('/flyers/:flyerId', validate({ params: flyerParams, body: rewordSchema }), send(async (req, res) => flyers.rewordFlyers(requireAuth(req).userId, validParams(res, flyerParams).flyerId, validBody(req, rewordSchema))));
 adminMarketingRouter.delete('/flyers/:flyerId', validate({ params: flyerParams }), send(async (req, res) => flyers.deleteFlyers(requireAuth(req).userId, validParams(res, flyerParams).flyerId)));
+
+/* Script room: flyer and promo-video scripts (scripts.ts). */
+adminMarketingRouter.get('/scripts', send(async () => scripts.scriptsView()));
+adminMarketingRouter.post('/scripts', validate({ body: scripts.newScriptSchema }), send(async (req) => scripts.createScript(requireAuth(req), validBody(req, scripts.newScriptSchema))));
+const scriptParams = z.strictObject({ scriptId: z.uuid() });
+adminMarketingRouter.put('/scripts/:scriptId', validate({ params: scriptParams, body: scripts.saveScriptSchema }), send(async (req, res) => scripts.saveScript(validParams(res, scriptParams).scriptId, validBody(req, scripts.saveScriptSchema))));
+const discussBody = z.strictObject({ message: z.string().trim().min(2).max(4000) });
+adminMarketingRouter.post('/scripts/:scriptId/discuss', validate({ params: scriptParams, body: discussBody }), send(async (req, res) => scripts.discussScript(validParams(res, scriptParams).scriptId, validBody(req, discussBody).message)));
+const writeBody = z.strictObject({ notes: z.string().trim().max(3000).optional() });
+adminMarketingRouter.post('/scripts/:scriptId/write', validate({ params: scriptParams, body: writeBody }), send(async (req, res) => scripts.writeScript(validParams(res, scriptParams).scriptId, validBody(req, writeBody).notes)));
+const scriptProduceBody = z.strictObject({ workspaceId: z.uuid().optional() });
+adminMarketingRouter.post('/scripts/:scriptId/produce', validate({ params: scriptParams, body: scriptProduceBody }), send(async (req, res) => scripts.produceScript(requireAuth(req), validParams(res, scriptParams).scriptId, validBody(req, scriptProduceBody).workspaceId)));
+const sceneParams = scriptParams.extend({ index: z.coerce.number().int().min(0).max(11) });
+adminMarketingRouter.post('/scripts/:scriptId/scenes/:index/upload-url', validate({ params: sceneParams, body: uploadBody }), send(async (req, res) => {
+  const { scriptId, index } = validParams(res, sceneParams);
+  return scripts.screenUploadUrl(scriptId, index, validBody(req, uploadBody).contentType);
+}));
+adminMarketingRouter.put('/scripts/:scriptId/scenes/:index', validate({ params: sceneParams, body: stepBody }), send(async (req, res) => {
+  const { scriptId, index } = validParams(res, sceneParams);
+  return scripts.setScreen(scriptId, index, validBody(req, stepBody).key);
+}));
+adminMarketingRouter.delete('/scripts/:scriptId', validate({ params: scriptParams }), send(async (_req, res) => scripts.deleteScript(validParams(res, scriptParams).scriptId)));
 
 /** GET /api/v1/public/site-media: every site slot's live image / video address, and the live logo (no sign-in). */
 export const publicSiteMediaRouter: Router = Router();

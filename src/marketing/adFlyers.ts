@@ -303,9 +303,11 @@ export async function flyersView() {
   };
 }
 
-export async function createFlyers(actorId: string, input: z.infer<typeof newFlyerSchema>) {
+/** `limit`: how many sets may be in the making at once (a script's variants are made together). */
+export async function createFlyers(actorId: string, input: z.infer<typeof newFlyerSchema>, options: { limit?: number } = {}) {
   const sets = await readSets();
-  if (sets.filter((set) => set.status === 'MAKING').length >= 2) throw AppError.conflict('Two sets are already being made. Wait for one to finish.');
+  const limit = options.limit ?? 2;
+  if (sets.filter((set) => set.status === 'MAKING').length >= limit) throw AppError.conflict(`${limit === 2 ? 'Two' : limit} sets are already being made. Wait for one to finish.`);
   const set: FlyerSet = {
     id: randomUUID(),
     brief: input.brief,
