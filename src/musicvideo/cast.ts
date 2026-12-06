@@ -8,6 +8,7 @@ import { sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
 import { captureFor, lineMatch, type CharacterCapture } from './capturePlan.js';
 import { impliedCast } from './impliedCast.js';
+import { bodyLine, movementLine, vibeAt, type CharacterVibe } from './vibe.js';
 
 export interface CharacterAttributes {
   gender?: string;
@@ -56,6 +57,8 @@ export interface CharacterRow {
   performance?: string | null;
   /** Peak-expression stills from their videos (never identity references). */
   expressionKeys?: string[];
+  /** Their approved vibe recording: how they move, their body (vibe.ts, mig 071). */
+  vibe?: CharacterVibe | null;
   castEngine: string | null;
   consentAt: Date | null;
   consentBy: string | null;
@@ -80,6 +83,10 @@ export interface SceneCast {
   singing?: string | undefined;
   /** How wide the singer's mouth opened on this shot's lines in their performance capture (0-1 of their widest). */
   articulation?: number | undefined;
+  /** How the cast really move at this moment of the song (their vibe recordings). */
+  movement?: string | undefined;
+  /** The slice of one cast member's real vibe recording at this shot's song time (a motion reference). */
+  motionRef?: { name: string; key: string; from: number; seconds: number } | undefined;
   style?: string | undefined;
   /** Cast members with no photos yet: nothing would hold their face from shot to shot. */
   missing?: string[];
@@ -125,7 +132,13 @@ export async function fillImpliedCast(projectId: string, scenes: Pick<SceneRow, 
  * capture starts from the capture's stills of those very lines (how THEIR face sings them) and
  * carries what their face does on each line.
  */
-export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume' | 'lipSync'>[], sung?: (sceneId: string) => string): Promise<Map<string, SceneCast>> {
+export async function sceneCasts(
+  projectId: string,
+  scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume' | 'lipSync'>[],
+  sung?: (sceneId: string) => string,
+  /** Where each scene sits on the mix, and the mix's file: a vibe recorded to this mix gives each scene its own slice. */
+  timing?: { mixKey: string | null; at: (sceneId: string) => { start: number; seconds: number } | null },
+): Promise<Map<string, SceneCast>> {
   const out = new Map<string, SceneCast>();
   const wanted = scenes.filter((scene) => (scene.characterIds ?? []).length > 0);
   if (wanted.length === 0) return out;
@@ -167,6 +180,8 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
         const description = character.prompt || character.profile || '';
         return `Person ${index + 1}, ${character.name} (${ROLE_LABEL[character.role]}${character.isArtist ? ', the artist' : ''}): ${description}`;
       })
+      // Measured from their own full-length video: height and frame hold in every shot.
+      .concat(cast.flatMap((character) => (character.vibe ? [bodyLine(character.name, character.vibe)].filter(Boolean) : [])))
       .concat(['Faces must match the reference photos exactly (same face shape, features, skin, marks, hairline); do not beautify or idealise.'])
       .concat([
         'The same person in every scene of this video: age, skin tone, hair length, colour and style, facial hair, height and body build never change between shots; only the wardrobe the scene asks for changes.',
@@ -189,6 +204,13 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
         })(),
       }));
     const missing = cast.filter((character) => character.referenceKeys.length === 0).map((character) => character.name);
+    // How they move here, from their vibe recordings; the first one recorded to the current mix also
+    // gives the shot the real footage of this moment (only movement is taken from it).
+    const when = timing?.at(scene.id) ?? null;
+    const moving = cast.filter((character) => character.vibe?.moves);
+    const movement = moving.map((character) => movementLine(character.name, character.vibe!, when ? vibeAt(character.vibe!, when.start, when.seconds) : null, moving.length > 1)).join(' ');
+    const mover = when && timing?.mixKey ? moving.find((character) => character.vibe!.songKey === timing.mixKey && vibeAt(character.vibe!, when.start, when.seconds)?.clip) : undefined;
+    const clip = mover && when ? vibeAt(mover.vibe!, when.start, when.seconds)!.clip! : null;
     out.set(scene.id, {
       referenceKeys,
       elements,
@@ -196,6 +218,8 @@ export async function sceneCasts(projectId: string, scenes: Pick<SceneRow, 'id' 
       ...(scene.costume?.trim() ? { wardrobe: scene.costume.trim().slice(0, 500) } : {}),
       ...(singing ? { singing } : {}),
       ...(measured !== undefined ? { articulation: measured } : {}),
+      ...(movement ? { movement: movement.slice(0, 700) } : {}),
+      ...(mover && clip ? { motionRef: { name: mover.name, ...clip } } : {}),
       ...(missing.length ? { missing } : {}),
     });
   }

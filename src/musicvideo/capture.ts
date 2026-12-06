@@ -30,6 +30,10 @@
  *
  * Only ever a guide for expression and lip movement: the look on screen (face, styling, wardrobe,
  * light, place) comes from the casting photos and the scene, never from these recordings.
+ *
+ * Two kinds of link, for any cast member: SING (the above) and VIBE (vibe.ts: them moving to the whole
+ * song, full body; it gives the character how they move, their body readings and a motion reference
+ * for each scene). One open link of each kind per character.
  */
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -54,6 +58,8 @@ import { arrangedLyricRows } from './lyricVideo.js';
 import { expectedVoicing, isWall, lineDensity, lineFaces, lineMouths, lineTimings, motionProfile, mouthActivity, mouthMatch, planParts, replacePhrase, singerLines, voicedFrames, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineFace, type LineMouth, type LineTiming, type MotionProfile, type MouthSync, type MouthTrack } from './capturePlan.js';
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
+import { songContext } from './songmap.js';
+import { applyVibe, checkVibeTake, planVibeParts, poseSchema, reviewVibe, VIBE_GENERAL, type CharacterVibe, type PoseTrack, type VibeTake } from './vibe.js';
 
 /** How long a link stays open (2 hours: room to set up, sing every part and redo a few). */
 export const LINK_MINUTES = 120;
@@ -109,6 +115,9 @@ export interface TakeState {
   timing?: LineTiming[] | undefined;
   /** The head, eyes and brows on each line and over the take (newer pages send the head series). */
   face?: { lines: LineFace[]; motion: MotionProfile | null } | undefined;
+  /** VIBE: the body read in the browser (JSON in R2) and what the part showed. */
+  poseKey?: string | undefined;
+  vibe?: VibeTake | undefined;
 }
 
 /** A singer's correction to a line's words (mv_captures.lyric_fixes). */
@@ -135,8 +144,13 @@ interface Review {
   at: string;
 }
 
+export type CaptureKind = 'SING' | 'VIBE';
+
 interface CaptureRow {
   id: string;
+  kind: CaptureKind;
+  /** VIBE: what they told the page about their body. */
+  body: { heightCm?: number } | null;
   projectId: string;
   workspaceId: string;
   characterId: string;
@@ -169,8 +183,9 @@ export const startSchema = z.strictObject({
   singerName: z.string().trim().min(2).max(120),
   singerEmail: z.email().max(200),
   message: z.string().trim().max(600).default(''),
+  kind: z.enum(['SING', 'VIBE']).default('SING'),
 });
-export const consentSchema = z.strictObject({ name: z.string().trim().min(2).max(120) });
+export const consentSchema = z.strictObject({ name: z.string().trim().min(2).max(120), heightCm: z.number().int().min(100).max(240).optional() });
 export const uploadSchema = z.strictObject({ contentType: z.string().trim().min(1).max(100), size: z.number().int().positive() });
 const unit = z.array(z.number().min(0).max(1)).max(MOUTH_SAMPLES);
 const degrees = z.array(z.number().min(-180).max(180)).max(MOUTH_SAMPLES);
@@ -201,6 +216,8 @@ export const doneSchema = z.strictObject({
   offsetMs: z.number().min(0).max(15_000),
   contentType: z.string().trim().min(1).max(100),
   mouth: mouthSchema.optional(),
+  /** VIBE: the body read in the browser while they moved (vibe.PoseTrack). */
+  pose: poseSchema.optional(),
 });
 export const lineFixSchema = z.strictObject({ text: z.string().trim().min(1).max(300) });
 export const fixDecisionSchema = z.strictObject({ action: z.enum(['apply', 'dismiss']) });
@@ -289,6 +306,7 @@ async function singerInvite(row: CaptureRow, token: string, retakes?: { part: nu
       project: project?.title ?? 'your music video',
       minutes: LINK_MINUTES,
       parts: row.parts.length,
+      kind: row.kind,
       retakes,
       message: row.message || undefined,
       url: linkUrl(token),
@@ -305,11 +323,13 @@ async function ownerView(row: CaptureRow) {
     const take = row.takes[String(part.index)];
     return { index: part.index, from: part.from, to: part.to, lines: part.lines.length, status: take?.status ?? null, coach: take?.coach ?? null, attempts: take?.attempts ?? 0 };
   });
-  const character = await sql<{ capture: CharacterCapture | null; expressionKeys: string[] | null }[]>`SELECT capture, expression_keys FROM mv_characters WHERE id = ${row.characterId}`;
-  const applied = character[0]?.capture?.captureId === row.id ? character[0].capture : null;
+  const character = await sql<{ capture: CharacterCapture | null; expressionKeys: string[] | null; vibe: CharacterVibe | null }[]>`SELECT capture, expression_keys, vibe FROM mv_characters WHERE id = ${row.characterId}`;
+  const applied = row.kind === 'SING' && character[0]?.capture?.captureId === row.id ? character[0].capture : null;
+  const vibe = row.kind === 'VIBE' && character[0]?.vibe?.captureId === row.id ? character[0].vibe : null;
   const review = row.review && 'verdict' in row.review ? row.review : null;
   return {
     id: row.id,
+    kind: row.kind,
     characterId: row.characterId,
     singerName: row.singerName,
     singerEmail: row.singerEmail,
@@ -329,6 +349,19 @@ async function ownerView(row: CaptureRow) {
     articulation: applied?.articulation ?? null,
     mouthLines: applied ? applied.lines.filter((line) => line.mouth).length : 0,
     // The singer's corrections to the words, waiting for a decision first.
+    // VIBE approved: what the character now carries (how they move, their body) and full-body stills.
+    vibe: vibe
+      ? {
+          moves: vibe.moves,
+          heightCm: vibe.body.heightCm,
+          heightSource: vibe.body.heightSource,
+          build: vibe.body.build,
+          level: vibe.motion?.level ?? null,
+          motion: vibe.motion?.note ?? null,
+          parts: vibe.parts.length,
+          stills: await Promise.all(vibe.stills.map((key) => readUrl(key))),
+        }
+      : null,
     fixes: [...(row.lyricFixes ?? [])].sort((a, b) => Number(b.status === 'NEW') - Number(a.status === 'NEW') || b.at.localeCompare(a.at)).map(({ emailed: _emailed, ...fix }) => fix),
     createdAt: row.createdAt.toISOString(),
   };
@@ -338,7 +371,7 @@ export type CaptureView = Awaited<ReturnType<typeof ownerView>>;
 export async function listCaptures(auth: AuthContext, workspaceId: string, projectId: string): Promise<CaptureView[]> {
   await access(auth, workspaceId, false);
   await load(workspaceId, projectId);
-  const rows = await sql<CaptureRow[]>`SELECT DISTINCT ON (character_id) * FROM mv_captures WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY character_id, created_at DESC`;
+  const rows = await sql<CaptureRow[]>`SELECT DISTINCT ON (character_id, kind) * FROM mv_captures WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY character_id, kind, created_at DESC`;
   return Promise.all(rows.map(ownerView));
 }
 
@@ -389,27 +422,47 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
   await access(auth, workspaceId, true);
   const { project, mv } = await load(workspaceId, projectId);
   const character = await loadCharacter(projectId, characterId);
-  const song = await songFor(projectId, mv, project.musicAssetId);
-  // The lyric video's line breaks when it is arranged, so the singer reads what the video shows.
-  const arranged = await arrangedLyricRows(projectId).catch(() => null);
-  const parts = planParts(song.lines, song.words ?? [], song.seconds, arranged);
-  if (parts.length === 0) throw AppError.badRequest('No sung lines to record: time the lyrics first.');
+  const kind: CaptureKind = input.kind;
+  let songKey: string;
+  let plan: PartGuide[];
+  let general: string[];
   const { costs } = await getStudioSettings();
-  const guide = await charged(auth, workspaceId, projectId, 'MV_CASTING', costs.mvCasting, `Music video · ${project.title.slice(0, 50)}: performance capture for ${character.name}`, () =>
-    coach(parts, { title: project.title, artist: mv.artistName, language: mv.lyrics?.language ?? null }),
-  );
-  // One capture per character at a time: an earlier one still out is closed.
+  if (kind === 'VIBE') {
+    // Moved to the mix (the song the scenes are cut on): a scene's time is the recording's time.
+    const ids = [project.musicAssetId, mv.originalSongId].filter((id): id is string => Boolean(id));
+    const assets = ids.length ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ANY(${ids}::uuid[]) AND project_id = ${projectId}` : [];
+    const song = assets.find((asset) => asset.id === project.musicAssetId) ?? assets.find((asset) => asset.id === mv.originalSongId);
+    if (!song?.meta.durationSec) throw AppError.badRequest('Upload the song first: they move to it.');
+    const lines = (await songContext(projectId, { analyse: false }).catch(() => ({ lines: [] as CaptureLine[] }))).lines.map((line) => ({ text: line.text, start: line.start, end: line.end }));
+    plan = planVibeParts(song.meta.durationSec, lines);
+    if (!plan.length) throw AppError.badRequest('The song is too short for a vibe recording.');
+    songKey = song.key;
+    general = VIBE_GENERAL;
+    await charged(auth, workspaceId, projectId, 'MV_CASTING', costs.mvCasting, `Music video · ${project.title.slice(0, 50)}: vibe capture for ${character.name}`, async () => null);
+  } else {
+    const song = await songFor(projectId, mv, project.musicAssetId);
+    // The lyric video's line breaks when it is arranged, so the singer reads what the video shows.
+    const arranged = await arrangedLyricRows(projectId).catch(() => null);
+    const parts = planParts(song.lines, song.words ?? [], song.seconds, arranged);
+    if (parts.length === 0) throw AppError.badRequest('No sung lines to record: time the lyrics first.');
+    const guide = await charged(auth, workspaceId, projectId, 'MV_CASTING', costs.mvCasting, `Music video · ${project.title.slice(0, 50)}: performance capture for ${character.name}`, () =>
+      coach(parts, { title: project.title, artist: mv.artistName, language: mv.lyrics?.language ?? null }),
+    );
+    songKey = song.key;
+    plan = guide.parts;
+    general = guide.general;
+  }
+  // One capture of each kind per character at a time: an earlier one still out is closed.
   await sql`UPDATE mv_captures SET status = 'CANCELED', previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END, token = NULL, updated_at = now()
-    WHERE project_id = ${projectId} AND character_id = ${characterId} AND status IN ('OPEN', 'REVIEWING', 'RETAKES', 'EXPIRED')`;
+    WHERE project_id = ${projectId} AND character_id = ${characterId} AND kind = ${kind} AND status IN ('OPEN', 'REVIEWING', 'RETAKES', 'EXPIRED')`;
   const token = newToken();
-  const plan: PartGuide[] = guide.parts;
   const [row] = await sql<CaptureRow[]>`
-    INSERT INTO mv_captures (project_id, workspace_id, character_id, created_by, singer_name, singer_email, message, token, expires_at, ask_parts, song_key, parts, review)
-    VALUES (${projectId}, ${workspaceId}, ${characterId}, ${auth.userId}, ${input.singerName}, ${input.singerEmail.toLowerCase()}, ${input.message}, ${token},
-      now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${song.key}, ${json(plan)}, ${json({ general: guide.general })})
+    INSERT INTO mv_captures (project_id, workspace_id, character_id, created_by, kind, singer_name, singer_email, message, token, expires_at, ask_parts, song_key, parts, review)
+    VALUES (${projectId}, ${workspaceId}, ${characterId}, ${auth.userId}, ${kind}, ${input.singerName}, ${input.singerEmail.toLowerCase()}, ${input.message}, ${token},
+      now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${songKey}, ${json(plan)}, ${json({ general })})
     RETURNING *`;
   await singerInvite(row!, token);
-  logger.info({ projectId, characterId, parts: plan.length }, 'performance capture link sent');
+  logger.info({ projectId, characterId, kind, parts: plan.length }, 'capture link sent');
   return listCaptures(auth, workspaceId, projectId);
 }
 
@@ -474,7 +527,7 @@ async function openRow(token: string, sending = false): Promise<CaptureRow> {
  * nothing was recorded or corrected on yet is re-cut into phrases (same part, same span), once.
  */
 async function asPhrases(row: CaptureRow): Promise<CaptureRow> {
-  if (row.status !== 'OPEN') return row;
+  if (row.status !== 'OPEN' || row.kind === 'VIBE') return row;
   const touched = new Set((row.lyricFixes ?? []).map((fix) => fix.part));
   const redo = row.parts.filter((part) => !row.takes[String(part.index)] && !touched.has(part.index) && part.lines.some(isWall));
   if (!redo.length) return row;
@@ -506,7 +559,7 @@ async function asPhrases(row: CaptureRow): Promise<CaptureRow> {
  * (same part, its span widened when a line now runs past it). Recorded parts keep what was sung to.
  */
 export async function followLyrics(projectId: string): Promise<number> {
-  const rows = await sql<CaptureRow[]>`SELECT * FROM mv_captures WHERE project_id = ${projectId} AND status IN ('OPEN', 'RETAKES')`;
+  const rows = await sql<CaptureRow[]>`SELECT * FROM mv_captures WHERE project_id = ${projectId} AND kind = 'SING' AND status IN ('OPEN', 'RETAKES')`;
   if (!rows.length) return 0;
   const [mv] = await sql<{ lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null }[]>`SELECT lyrics FROM mv_projects WHERE project_id = ${projectId}`;
   const lyrics = mv?.lyrics?.lines ?? [];
@@ -581,6 +634,10 @@ async function buildView(token: string) {
   const status = row.status === 'OPEN' && !isOpen(row, SEND_GRACE_MINUTES) ? 'EXPIRED' : row.status;
   return {
     status,
+    /** SING: lip sync (face, sung along); VIBE: moving to the song, full body. */
+    kind: row.kind,
+    /** VIBE: the height they gave (cm). */
+    heightCm: row.body?.heightCm ?? null,
     project: { title: project?.title ?? 'Music video', artist: project?.artistName ?? '' },
     singer: row.singerName,
     from: owner?.displayName ?? env.APP_NAME,
@@ -613,7 +670,7 @@ async function buildView(token: string) {
               mouth: take.mouth ? take.mouth.lines.map((line) => ({ relative: line.relative, mumbled: line.mumbled, note: line.note })) : null,
               lipSync: take.mouth ? Math.round(take.mouth.sync.agreement * 100) : null,
               // What the camera read of their head, eyes and feeling (shown with the result: the video copies it).
-              feel: take.face?.motion?.note ?? null,
+              feel: (row.kind === 'VIBE' ? [take.vibe?.motion?.note, take.vibe?.note].filter(Boolean).join(' ') : take.face?.motion?.note) || null,
               // Per line, when it was off the beat (for "how to sing it this time").
               offBeat: (take.timing ?? []).flatMap((item, line) => (item.coverage >= 0.4 && Math.abs(item.lag) >= 0.3 ? [{ line, seconds: Math.round(item.lag * 10) / 10 }] : [])),
             }
@@ -750,9 +807,10 @@ export async function decideLyricFix(auth: AuthContext, workspaceId: string, pro
   return listCaptures(auth, workspaceId, projectId);
 }
 
-export async function captureConsent(token: string, name: string, ip: string | null) {
+export async function captureConsent(token: string, name: string, ip: string | null, heightCm?: number) {
   const row = await openRow(token);
-  await sql`UPDATE mv_captures SET consent_at = now(), consent_name = ${name}, consent_ip = ${ip}, updated_at = now() WHERE id = ${row.id}`;
+  const body = row.kind === 'VIBE' && heightCm ? { ...(row.body ?? {}), heightCm } : row.body;
+  await sql`UPDATE mv_captures SET consent_at = now(), consent_name = ${name}, consent_ip = ${ip}, body = ${body ? json(body) : null}, updated_at = now() WHERE id = ${row.id}`;
   return { ok: true };
 }
 
@@ -787,6 +845,15 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
       mouthKey = undefined;
     });
   }
+  // The body read while they moved (vibe), likewise.
+  let poseKey: string | undefined;
+  if (row.kind === 'VIBE' && input.pose && input.pose.t.length >= 20) {
+    poseKey = input.key.replace(/\.[a-z0-9]+$/i, '.pose.json');
+    await uploadBuffer(poseKey, Buffer.from(JSON.stringify(input.pose)), 'application/json').catch((error: unknown) => {
+      logger.warn({ err: error, captureId: row.id }, 'pose track not saved');
+      poseKey = undefined;
+    });
+  }
   await setTake(row.id, partIndex, {
     status: 'CHECKING',
     key: input.key,
@@ -795,6 +862,7 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
     at: new Date().toISOString(),
     attempts: (previous?.attempts ?? 0) + 1,
     ...(mouthKey ? { mouthKey } : {}),
+    ...(poseKey ? { poseKey } : {}),
   });
   background(`${row.id}:${partIndex}`, () => evaluateTake(row.id, partIndex));
   return publicCapture(token);
@@ -830,6 +898,19 @@ async function levelsOf(file: string, dir: string): Promise<number[]> {
   return out;
 }
 
+/** A track the page read in the browser (null when missing, unreadable or too short). */
+async function jsonTrack<T extends { t: number[] }>(key: string, dir: string, name: string): Promise<T | null> {
+  try {
+    const file = join(dir, name);
+    await downloadToFile(key, file);
+    const track = JSON.parse(await readFile(file, 'utf8')) as T;
+    return Array.isArray(track.t) && track.t.length >= 20 ? track : null;
+  } catch (error) {
+    logger.warn({ err: error, key }, 'browser track not read');
+    return null;
+  }
+}
+
 /** The face read in the browser for a take (null when it is missing or unreadable). */
 async function mouthTrack(key: string, dir: string): Promise<MouthTrack | null> {
   try {
@@ -857,7 +938,26 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const offset = take.offsetMs / 1000;
     const done = async (patch: Partial<TakeState>): Promise<void> => setTake(captureId, partIndex, { ...take, ...patch, checkedAt: new Date().toISOString() });
     if (!durationSec || durationSec < length * 0.8 + offset) {
-      await done({ status: 'REDO', coach: 'The recording stopped early. Sing the whole part, to the end of the last line.' });
+      await done({ status: 'REDO', coach: row.kind === 'VIBE' ? 'The recording stopped early. Keep going to the end of the part.' : 'The recording stopped early. Sing the whole part, to the end of the last line.' });
+      return;
+    }
+    if (row.kind === 'VIBE') {
+      const track = take.poseKey ? await jsonTrack<PoseTrack>(take.poseKey, dir, 'pose.json') : null;
+      const result = await checkVibeTake({
+        video,
+        dir,
+        durationSec,
+        part,
+        offset,
+        track,
+        attempts: take.attempts,
+        saveFrame: async (file, index) => {
+          const key = `${folder(row)}part-${partIndex}/frames/${randomUUID().slice(0, 8)}-${index}.jpg`;
+          await uploadFile(key, file, 'image/jpeg');
+          return key;
+        },
+      });
+      await done({ status: result.ok ? 'OK' : 'REDO', coach: result.coach, frames: result.frames, best: [0, 2], vibe: { ...result.vibe, ...(take.poseKey ? { poseKey: take.poseKey } : {}) } });
       return;
     }
     // In time: the voice against when each word is heard (song time = part.from + t - offset).
@@ -994,10 +1094,69 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
   }
 }
 
-/** The director's review of the whole session: approve it, or ask for some parts again (new link). */
+/**
+ * The review's verdict, applied: retakes go back on the SAME link (the person is usually still on the
+ * page, which shows them at once) and are emailed; after AUTO_ROUNDS reviews the session is approved
+ * as it is (every part passed its own check): never a loop they can't get out of.
+ */
+async function settleReview(row: CaptureRow, data: { verdict: 'APPROVE' | 'RETAKES'; summary: string; retakes: Review['retakes']; profile: string }): Promise<{ review: Review; merged: Record<string, unknown>; reopened: boolean }> {
+  const retakes = data.verdict === 'RETAKES' && row.rounds < AUTO_ROUNDS ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
+  const review: Review = { verdict: retakes.length ? 'RETAKES' : 'APPROVE', summary: data.summary, retakes, profile: data.profile, at: new Date().toISOString() };
+  const merged = { ...((row.review as unknown as Record<string, unknown>) ?? {}), ...review };
+  if (!retakes.length) return { review, merged, reopened: false };
+  for (const item of retakes) {
+    const take = row.takes[String(item.part)];
+    if (take) await setTake(row.id, item.part, { ...take, status: 'REDO', coach: `${item.reason} ${item.howTo}`.trim() });
+  }
+  const [reopened] = await sql<{ token: string | null }[]>`
+    UPDATE mv_captures SET status = 'OPEN', rounds = rounds + 1, review = ${json(merged)},
+      expires_at = GREATEST(COALESCE(expires_at, now()), now() + interval '45 minutes'), upload_grants = LEAST(upload_grants, ${UPLOAD_GRANTS - 20}), updated_at = now()
+    WHERE id = ${row.id} AND status = 'REVIEWING' RETURNING token`;
+  // In case they left the page: the same link, by email, with what to do again.
+  const token = reopened?.token ?? (await relink(row, row.askParts, row.rounds + 1));
+  await singerInvite(await byId(row.id), token, retakes.map((item) => ({ part: item.part, reason: item.reason }))).catch((error: unknown) =>
+    logger.warn({ err: error, captureId: row.id }, 'retake email not sent'),
+  );
+  return { review, merged, reopened: true };
+}
+
+/** A vibe session reviewed: retakes on the same link, or the character gets how they move and their body. */
+async function reviewVibeCapture(row: CaptureRow): Promise<void> {
+  const heightCm = row.body?.heightCm ?? null;
+  const result = await reviewVibe({ parts: row.parts, takes: row.takes, heightCm });
+  const { merged, reopened } = await settleReview(row, { verdict: result.data.verdict, summary: result.data.summary, retakes: result.data.retakes, profile: result.data.moves });
+  if (reopened) return;
+  await applyVibe({ captureId: row.id, workspaceFolder: keys.studio(row.workspaceId, row.projectId), characterId: row.characterId, songKey: row.songKey, parts: row.parts, takes: row.takes, review: result, heightCm });
+  await sql`UPDATE mv_captures SET status = 'APPROVED', approved_at = now(), token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END,
+    review = ${json(merged)}, updated_at = now() WHERE id = ${row.id}`;
+  logger.info({ captureId: row.id }, 'vibe capture approved');
+  await approvedMail(row, result.data.summary);
+}
+
+/** To whoever started it: the capture is approved and in use. */
+async function approvedMail(row: CaptureRow, summary: string): Promise<void> {
+  const owner = await prisma.user.findUnique({ where: { id: row.createdBy }, select: { email: true } });
+  const [project] = await sql<{ title: string }[]>`SELECT title FROM studio_projects WHERE id = ${row.projectId}`;
+  const [named] = await sql<{ name: string }[]>`SELECT name FROM mv_characters WHERE id = ${row.characterId}`;
+  if (!owner?.email) return;
+  await sendMail(
+    owner.email,
+    captureDoneMail({
+      singer: row.singerName,
+      character: named?.name ?? row.singerName,
+      project: project?.title ?? 'your music video',
+      summary,
+      kind: row.kind,
+      url: `${env.WEB_APP_URL}/dashboard/music-video/${row.projectId}#performance-capture`,
+    }),
+  ).catch((error: unknown) => logger.warn({ err: error, captureId: row.id }, 'capture done email not sent'));
+}
+
+/** The director's review of the whole session: approve it, or ask for some parts again (same link). */
 async function reviewCapture(captureId: string): Promise<void> {
   const row = await byId(captureId);
   if (row.status !== 'REVIEWING') return;
+  if (row.kind === 'VIBE') return reviewVibeCapture(row);
   const shown: { key: string; part: number; line: number }[] = [];
   const summary: string[] = [];
   for (const part of row.parts) {
@@ -1027,29 +1186,8 @@ async function reviewCapture(captureId: string): Promise<void> {
       ...images.flatMap((item, index) => [{ type: 'text' as const, text: `Frame ${index}: part ${item.part}, line ${item.line + 1}` }, blocks[index]!]),
     ],
   );
-  // Retakes go back on the SAME link (the singer is usually still on the page, which shows them at
-  // once); after AUTO_ROUNDS reviews the session is approved as it is (every part passed its own
-  // check): never a loop the singer can't get out of.
-  const retakes = data.verdict === 'RETAKES' && row.rounds < AUTO_ROUNDS ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
-  const review: Review = { verdict: retakes.length ? 'RETAKES' : 'APPROVE', summary: data.summary, retakes, profile: data.profile, at: new Date().toISOString() };
-  const merged = { ...((row.review as unknown as Record<string, unknown>) ?? {}), ...review };
-
-  if (retakes.length) {
-    for (const item of retakes) {
-      const take = row.takes[String(item.part)];
-      if (take) await setTake(row.id, item.part, { ...take, status: 'REDO', coach: `${item.reason} ${item.howTo}`.trim() });
-    }
-    const [reopened] = await sql<{ token: string | null }[]>`
-      UPDATE mv_captures SET status = 'OPEN', rounds = rounds + 1, review = ${json(merged)},
-        expires_at = GREATEST(COALESCE(expires_at, now()), now() + interval '45 minutes'), upload_grants = LEAST(upload_grants, ${UPLOAD_GRANTS - 20}), updated_at = now()
-      WHERE id = ${row.id} AND status = 'REVIEWING' RETURNING token`;
-    // In case they left the page: the same link, by email, with what to sing again.
-    const token = reopened?.token ?? (await relink(row, row.askParts, row.rounds + 1));
-    await singerInvite(await byId(row.id), token, retakes.map((item) => ({ part: item.part, reason: item.reason }))).catch((error: unknown) =>
-      logger.warn({ err: error, captureId: row.id }, 'retake email not sent'),
-    );
-    return;
-  }
+  const { merged, reopened } = await settleReview(row, data);
+  if (reopened) return;
 
   // Approved: the guide goes onto the character (stills copied out of the capture's folder).
   const characterFolder = `${keys.studio(row.workspaceId, row.projectId)}/characters/${row.characterId}/capture/`;
@@ -1135,20 +1273,5 @@ async function reviewCapture(captureId: string): Promise<void> {
   await sql`UPDATE mv_captures SET status = 'APPROVED', approved_at = now(), token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END,
     review = ${json(merged)}, updated_at = now() WHERE id = ${row.id}`;
   logger.info({ captureId: row.id, lines: lines.length }, 'performance capture approved');
-
-  const owner = await prisma.user.findUnique({ where: { id: row.createdBy }, select: { email: true } });
-  const [project] = await sql<{ title: string }[]>`SELECT title FROM studio_projects WHERE id = ${row.projectId}`;
-  const [named] = await sql<{ name: string }[]>`SELECT name FROM mv_characters WHERE id = ${row.characterId}`;
-  if (owner?.email) {
-    await sendMail(
-      owner.email,
-      captureDoneMail({
-        singer: row.singerName,
-        character: named?.name ?? row.singerName,
-        project: project?.title ?? 'your music video',
-        summary: data.summary,
-        url: `${env.WEB_APP_URL}/dashboard/music-video/${row.projectId}#performance-capture`,
-      }),
-    ).catch((error: unknown) => logger.warn({ err: error, captureId: row.id }, 'capture done email not sent'));
-  }
+  await approvedMail(row, data.summary);
 }

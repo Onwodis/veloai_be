@@ -773,7 +773,12 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     if (!scene) return '';
     return sungIn((project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0), scene.durationSec)?.text ?? '';
   };
-  const casts = project.kind === 'MUSIC_VIDEO' ? await sceneCasts(projectId, wanted, sungUnder) : new Map<string, SceneCast>();
+  // Where each scene sits on the mix (a vibe recorded to this mix gives each scene its own slice of it).
+  const sceneAt = (sceneId: string): { start: number; seconds: number } | null => {
+    const scene = all.find((item) => item.id === sceneId);
+    return scene ? { start: (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0), seconds: scene.durationSec } : null;
+  };
+  const casts = project.kind === 'MUSIC_VIDEO' ? await sceneCasts(projectId, wanted, sungUnder, { mixKey: music?.key ?? null, at: sceneAt }) : new Map<string, SceneCast>();
 
   // Character consistency: a cast member without photos would be a different person in every shot.
   const faceless = [...new Set([...casts.values()].flatMap((cast) => cast.missing ?? []))];
@@ -855,6 +860,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         ...(venue ? { venue } : {}),
         ...(cast.wardrobe ? { wardrobe: cast.wardrobe } : {}),
         ...(scene.lipSync && cast.singing ? { singing: cast.singing } : {}),
+        ...(cast.movement ? { movement: cast.movement } : {}),
+        ...(cast.motionRef ? { motionRef: cast.motionRef } : {}),
         music: scene.lipSync && music ? { key: music.key, start: sceneStart, ...(sung ? { vocals: sung.vocals } : {}) } : undefined,
         // Danced, vibed or played on screen but not sung: the music under it rides along (engines that
         // take audio move to it; the finished clip is beat-aligned either way).

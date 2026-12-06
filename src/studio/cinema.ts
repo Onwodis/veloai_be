@@ -319,6 +319,8 @@ export interface PromptInput {
   wardrobe?: string | undefined;
   /** Lip-synced shots: how this singer really sings, studied from their own videos. */
   singing?: string | undefined;
+  /** Music videos: how the cast really move at this moment of the song (their own vibe recordings). */
+  movement?: string | undefined;
   /** Keyframe: what each reference image is (location photo, identity photos, expression stills), in order. */
   referenceGuide?: string | undefined;
 }
@@ -811,6 +813,8 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
     // The lip-sync pass copies the performer's style from this footage: it should be THEIR style.
     { text: input.lipSync ? singingLine(input.singing, 160) : '', keep: 10 },
+    // How these people really move to this song (measured from their own full-body recordings).
+    { text: input.movement ? `Body movement: ${clampText(input.movement, input.lipSync ? 220 : 420)}` : '', keep: 8 },
     // Same outfit and same set as the first frame and as every other shot in this place (the first
     // frame carries them in full; here a compact reminder that outlasts the boilerplate).
     { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 110 : 160).replace(/\.$/, '')}.` : '', keep: 10 },

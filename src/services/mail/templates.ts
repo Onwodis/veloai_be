@@ -239,22 +239,38 @@ export function captureInviteMail(params: {
   project: string;
   minutes: number;
   parts: number;
+  kind?: 'SING' | 'VIBE' | undefined;
   retakes?: { part: number; reason: string }[] | undefined;
   message?: string | undefined;
   url: string;
 }): RenderedMail {
+  const vibe = params.kind === 'VIBE';
   const again = Boolean(params.retakes?.length);
-  const heading = again ? 'A few parts to sing again' : `${params.from} invites you to a performance capture`;
+  const heading = again ? (vibe ? 'A few parts to record again' : 'A few parts to sing again') : vibe ? `${params.from} invites you to a vibe recording` : `${params.from} invites you to a performance capture`;
   const list = again ? params.retakes!.map((item) => `Part ${item.part + 1}: ${item.reason}`).join(' · ') : '';
+  const note = params.message ? ` Note from ${params.from}: ${params.message}` : '';
   const intro = again
     ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. It is the same link as before (if the page is still open, the parts are already waiting there). Everything you passed is kept; only these parts are asked for.`
-    : `For the music video “${params.project}”, record yourself singing along to the song on camera, in ${params.parts} short part${params.parts === 1 ? '' : 's'}. ` +
-      `It guides how your face and lips move in the singing shots (your look on screen comes from your casting photos). Use a phone or laptop with a camera, wear headphones, face a window or a lamp. ` +
-      `This link gives you ${windowText(params.minutes)} from this email to record the singing guide (about ${Math.max(5, params.parts * 2)} minutes of actual singing). That window is only for the recording: the video itself is made afterwards, with no deadline for you.${params.message ? ` Note from ${params.from}: ${params.message}` : ''}`;
+    : vibe
+      ? `For the music video “${params.project}”, record yourself moving to the song, full body, in ${params.parts} part${params.parts === 1 ? '' : 's'}: the way you would vibe to it at a show. ` +
+        `It guides how you move in the video and your body frame and height (your face and look come from your casting photos). Prop your phone up 2-3 metres away so you are in frame head to feet, wear headphones, face a window or a lamp. ` +
+        `This link gives you ${windowText(params.minutes)} for the recording only; the video is made afterwards, with no deadline for you.${note}`
+      : `For the music video “${params.project}”, record yourself singing along to the song on camera, in ${params.parts} short part${params.parts === 1 ? '' : 's'}. ` +
+        `It guides how your face and lips move in the singing shots (your look on screen comes from your casting photos). Use a phone or laptop with a camera, wear headphones, face a window or a lamp. ` +
+        `This link gives you ${windowText(params.minutes)} from this email to record the singing guide (about ${Math.max(5, params.parts * 2)} minutes of actual singing). That window is only for the recording: the video itself is made afterwards, with no deadline for you.${note}`;
   return {
-    template: again ? 'capture_retakes' : 'capture_invite',
-    subject: again ? `${env.APP_NAME}: ${params.retakes!.length} part${params.retakes!.length === 1 ? '' : 's'} to sing again for “${params.project}”` : `${env.APP_NAME}: record your performance for “${params.project}”`,
-    html: layout({ heading, intro, cta: { label: again ? 'Record the parts again' : 'Start recording', url: params.url }, outro: `The ${windowText(params.minutes)} are for recording the guide only. If it runs out before you finish, ask ${params.from} for a new link: the parts you already passed are kept.` }),
+    template: again ? 'capture_retakes' : vibe ? 'vibe_invite' : 'capture_invite',
+    subject: again
+      ? `${env.APP_NAME}: ${params.retakes!.length} part${params.retakes!.length === 1 ? '' : 's'} to ${vibe ? 'record' : 'sing'} again for “${params.project}”`
+      : vibe
+        ? `${env.APP_NAME}: record your moves for “${params.project}”`
+        : `${env.APP_NAME}: record your performance for “${params.project}”`,
+    html: layout({
+      heading,
+      intro,
+      cta: { label: again ? 'Record the parts again' : 'Start recording', url: params.url },
+      outro: `The ${windowText(params.minutes)} are for the recording only. If it runs out before you finish, ask ${params.from} for a new link: the parts you already passed are kept.`,
+    }),
     text: `${intro}
 
 ${params.url}`,
@@ -262,12 +278,15 @@ ${params.url}`,
 }
 
 /** To whoever started it: the singer's capture is approved and in use. */
-export function captureDoneMail(params: { singer: string; character: string; project: string; summary: string; url: string }): RenderedMail {
-  const heading = `${params.singer} completed the performance capture`;
-  const intro = `${params.singer} finished recording “${params.project}” and ${env.BOT_NAME} approved it. ${params.summary} ${params.character}'s singing shots now follow their real expressions and lip movement.`;
+export function captureDoneMail(params: { singer: string; character: string; project: string; summary: string; kind?: 'SING' | 'VIBE' | undefined; url: string }): RenderedMail {
+  const vibe = params.kind === 'VIBE';
+  const heading = `${params.singer} completed the ${vibe ? 'vibe recording' : 'performance capture'}`;
+  const intro = vibe
+    ? `${params.singer} finished the vibe recording for “${params.project}” and ${env.BOT_NAME} approved it. ${params.summary} ${params.character} now moves like them in every shot, with their height and body frame in the casting.`
+    : `${params.singer} finished recording “${params.project}” and ${env.BOT_NAME} approved it. ${params.summary} ${params.character}'s singing shots now follow their real expressions and lip movement.`;
   return {
-    template: 'capture_done',
-    subject: `${env.APP_NAME}: lip-sync capture complete for “${params.project}”`,
+    template: vibe ? 'vibe_done' : 'capture_done',
+    subject: `${env.APP_NAME}: ${vibe ? 'vibe recording' : 'lip-sync capture'} complete for “${params.project}”`,
     html: layout({ heading, intro, cta: { label: 'Open the project', url: params.url } }),
     text: `${intro}
 

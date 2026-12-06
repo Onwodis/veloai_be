@@ -242,6 +242,10 @@ export interface TakeSpec {
   wardrobe?: string | undefined;
   /** Lip-synced shots: how the singer really sings, studied from their own videos (mouth, brows, head). */
   singing?: string | undefined;
+  /** Music videos: how the cast really move at this moment of the song (their vibe recordings). */
+  movement?: string | undefined;
+  /** A slice of a cast member's real vibe recording at this shot's song time: a motion reference (body movement only). */
+  motionRef?: { name: string; key: string; from: number; seconds: number } | undefined;
   /** Music video lip sync: song key + where this scene sits in it. */
   music?:
     | {

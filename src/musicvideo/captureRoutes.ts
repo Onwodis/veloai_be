@@ -2,9 +2,9 @@
  * Public side of performance capture (no sign-in): /api/v1/public/capture/:token
  *
  *   GET    /:token                      the session: parts, lines, coaching, takes (or that the link expired / was replaced)
- *   POST   /:token/consent              { name } the singer agrees to how the recording is used
+ *   POST   /:token/consent              { name, heightCm? } the person agrees to how the recording is used (vibe: their height)
  *   POST   /:token/parts/:index/upload  { contentType, size } a one-shot upload address for a part's recording
- *   POST   /:token/parts/:index/done    { key, offsetMs, contentType, mouth? } the recording arrived (+ the face read while singing): check it
+ *   POST   /:token/parts/:index/done    { key, offsetMs, contentType, mouth?, pose? } the recording arrived (+ the face or body read in the browser): check it
  *   GET    /:token/song                 the song itself, through the API (the page decodes it to play it loud and in exact time)
  *   POST   /:token/parts/:index/lines/:line/fix  { text } the singer corrects a line's words (the creator is told)
  *   POST   /:token/finish               every part passed: the director reviews the session
@@ -28,7 +28,8 @@ publicCaptureRouter.get('/:token', validate({ params: tokenParams }), async (_re
   res.json(await capture.publicCapture(validParams(res, tokenParams).token));
 });
 publicCaptureRouter.post('/:token/consent', validate({ params: tokenParams, body: capture.consentSchema }), async (req: Request, res: Response) => {
-  res.json(await capture.captureConsent(validParams(res, tokenParams).token, validBody(req, capture.consentSchema).name, req.ip ?? null));
+  const body = validBody(req, capture.consentSchema);
+  res.json(await capture.captureConsent(validParams(res, tokenParams).token, body.name, req.ip ?? null, body.heightCm));
 });
 publicCaptureRouter.post('/:token/parts/:index/upload', validate({ params: partParams, body: capture.uploadSchema }), async (req: Request, res: Response) => {
   const { token, index } = validParams(res, partParams);

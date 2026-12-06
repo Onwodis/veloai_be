@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { env } from '../config/env.js';
 import { ffmpeg } from '../media/ffmpeg.js';
-import { copyObject, uploadFile } from '../services/storage.service.js';
+import { copyObject } from '../services/storage.service.js';
 import { parse, photoBlock } from '../studio/director.js';
 import { json, sql } from '../studio/sql.js';
 import { logger } from '../utils/logger.js';

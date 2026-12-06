@@ -34,6 +34,7 @@ import { json, sql, withSqlRetry } from './sql.js';
 import { ACTIVE_TAKE, type TakeRow, type TakeSpec, type TakeStatus } from './types.js';
 import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily, withModelPicks, type PricedModel } from './videoModels.js';
 import { publishProgress } from '../realtime/events.js';
+import { cutMotionClip, MOTION_CLIP_MAX } from '../musicvideo/vibe.js';
 
 class Canceled extends Error {}
 
@@ -385,6 +386,7 @@ export async function runTake(takeId: string): Promise<void> {
     venue: spec.venue,
     wardrobe: spec.wardrobe,
     singing: syncing ? spec.singing : undefined,
+    movement: spec.movement,
   };
 
   try {
@@ -470,6 +472,18 @@ export async function runTake(takeId: string): Promise<void> {
       return { key, song: voiceSource.song };
     };
     /** The mix under a groove shot (dancing, vibing, playing), so an engine that takes audio moves to THIS song. */
+    /** The cast member's real vibe recording at this shot's song time, cut and hosted for the model (movement only). */
+    const motionFor = async (ref: NonNullable<TakeSpec['motionRef']>, seconds: number): Promise<{ url: string; name: string } | null> => {
+      const length = Math.min(ref.seconds, seconds, MOTION_CLIP_MAX);
+      if (length < 2) return null;
+      const source = join(workDir, 'vibe-source');
+      await downloadToFile(ref.key, source);
+      const clip = join(workDir, 'motion.mp4');
+      await cutMotionClip(source, ref.from, length, clip);
+      const key = `${keys.studio(take.workspaceId, take.projectId)}/takes/${takeId}/motion.mp4`;
+      await uploadFile(key, clip, 'video/mp4');
+      return { url: await readUrl(key), name: ref.name };
+    };
     const grooveFor = async (seconds: number): Promise<string> => {
       const groove = spec.groove!;
       const song = join(workDir, 'groove-song');
@@ -559,6 +573,14 @@ export async function runTake(takeId: string): Promise<void> {
         // Not sung but danced / played / vibed: the music itself goes in, so moves land on this song's beats.
         const grooveUrl = !vocal && spec.groove ? await grooveFor(duration.seconds).catch(() => null) : null;
         if (grooveUrl) engines.push(`groove: the music under the shot as @Audio1 (${spec.groove!.kind})`);
+        // Their own vibe recording at this moment of the song: the body moves like theirs.
+        const motion = spec.motionRef
+          ? await motionFor(spec.motionRef, duration.seconds).catch((error: unknown) => {
+              logger.warn({ err: error, takeId }, 'motion reference not cut; filming from the written movement');
+              return null;
+            })
+          : null;
+        if (motion) engines.push(`motion: ${motion.name}'s own vibe recording at this moment of the song as @Video1 (body movement only)`);
         const elements = spec.identityElements;
         input = seedanceReferenceRequest(model, {
           frameUrl: await readUrl(frameKey),
@@ -569,6 +591,7 @@ export async function runTake(takeId: string): Promise<void> {
           aspect: ASPECTS[spec.aspect].model,
           vocalUrl: vocal ? await readUrl(vocal.key) : null,
           grooveUrl,
+          motion,
           singer: elements[0]?.name ?? null,
         });
         nativeVocal = Boolean(vocal);
@@ -585,7 +608,18 @@ export async function runTake(takeId: string): Promise<void> {
           aspect: size.model,
         });
       }
-      videoUrl = fal.outputUrl(await run('ANIMATING', model.endpoint, input), 'video');
+      const animate = input;
+      videoUrl = fal.outputUrl(
+        await run('ANIMATING', model.endpoint, animate).catch(async (error: unknown) => {
+          // The engine refused the motion reference: filmed without it (the written movement stays).
+          if (error instanceof Canceled || !('video_urls' in animate)) throw error;
+          logger.warn({ err: error, takeId }, 'motion reference refused; filming without it');
+          engines.push('motion reference refused by the engine: filmed from the written movement');
+          const { video_urls: _motion, ...rest } = animate;
+          return run('ANIMATING_PLAIN', model.endpoint, { ...rest, prompt: String(rest['prompt'] ?? '').replace(/@Video1 is [^@]*?light\.\s?/, '') });
+        }),
+        'video',
+      );
 
       /* EXTENDING: the scene is longer than the model's longest clip ------ */
       const plan = shotPlan(settings, model, spec.durationSec);

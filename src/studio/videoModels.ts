@@ -194,6 +194,8 @@ export function seedanceReferenceRequest(
     singer: string | null;
     /** Dance / vibe / instrument shot (not sung): the music under it, so the moves land on its beats. */
     grooveUrl?: string | null | undefined;
+    /** A real recording of a cast member moving to this very moment of the song (their vibe capture): movement only. */
+    motion?: { url: string; name: string } | null | undefined;
   },
 ): Record<string, unknown> {
   const limit = /seedance-2\.0/.test(model.endpoint) ? 9 : 12;
@@ -214,6 +216,9 @@ export function seedanceReferenceRequest(
     !input.vocalUrl && input.grooveUrl
       ? '@Audio1 is the music playing under this shot: every step, hit, strum, key press and head nod lands exactly on its beats and accents, at its tempo; nobody sings or mouths words.'
       : '',
+    input.motion
+      ? `@Video1 is a real recording of ${input.motion.name} moving to this exact moment of the song: copy only their body movement, rhythm, bounce, sway, arm and head movement and energy; never its clothes, room, framing, camera or light.`
+      : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -223,6 +228,7 @@ export function seedanceReferenceRequest(
     prompt: withAvoid(input.prompt(references), input.negative),
     image_urls: urls,
     ...(audio ? { audio_urls: [audio] } : {}),
+    ...(input.motion ? { video_urls: [input.motion.url] } : {}),
     ...(input.duration ? { duration: input.duration } : {}),
     aspect_ratio: input.aspect,
   };
