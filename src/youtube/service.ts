@@ -23,7 +23,7 @@ import { FILM_KIND_IDS, MOOD_IDS, NARRATORS, type FilmKind, type Mood } from './
 import { uploadVideo, youtubeConfigured } from './channels.js';
 import { fetchForUpload, makeFilm, type MakerShow } from './maker.js';
 import { filmPrice, getYoutubeSettings, upcomingSlots, validTimeZone } from './settings.js';
-import { filmScriptSchema, fitScenes, writeFilm, type FilmScript, type ShowCharacter } from './writer.js';
+import { filmScriptSchema, fitFilmScenes, writeFilm, type FilmScript, type ShowCharacter } from './writer.js';
 
 /* ------------------------------------------------------------------ schemas */
 
@@ -364,9 +364,12 @@ export async function editFilm(auth: AuthContext, workspaceId: string, filmId: s
   const ready = film.status === 'READY';
   if (!UNMADE.includes(film.status) && !ready) throw AppError.conflict('The film is being made or is out already.');
   // Once made, only the YouTube details (title, description, tags) can change without re-making it.
-  const script: FilmScript = ready
+  // Narration too long for its shot is spread over the next shots; what can't fit the film is refused.
+  const fitted = ready ? null : fitFilmScenes(input.scenes, film.lengthSeconds);
+  if (fitted?.problems.length) throw AppError.badRequest(fitted.problems.join(' '));
+  const script: FilmScript = ready || !fitted
     ? { ...film.script, title: input.title }
-    : filmScriptSchema.parse({ ...film.script, title: input.title, description: input.description, tags: input.tags, thumbnail: { ...film.script.thumbnail, text: input.thumbnailText }, scenes: fitScenes(input.scenes, film.lengthSeconds) });
+    : filmScriptSchema.parse({ ...film.script, title: input.title, description: input.description, tags: input.tags, thumbnail: { ...film.script.thumbnail, text: input.thumbnailText }, scenes: fitted.scenes });
   await sql`UPDATE yt_films SET title = ${input.title}, description = ${input.description}, tags = ${json(input.tags)}, script = ${json(script)}, updated_at = now() WHERE id = ${film.id}`;
   return filmView(await filmOf(workspaceId, filmId), await getYoutubeSettings());
 }

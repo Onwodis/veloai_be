@@ -24,7 +24,7 @@ import type { ProjectCategory } from '../config/categories.js';
 import { recordSceneLine } from './voice.js';
 import { readUrl } from '../services/storage.service.js';
 import { AppError } from '../utils/AppError.js';
-import { discuss, fitToLength, writeScript, type AdBrief, type DirectorSummary } from './adDirector.js';
+import { discuss, fitAdScript, writeScript, type AdBrief, type DirectorSummary } from './adDirector.js';
 import { companyAccess, loadCompany, workspaceAccess, type CompanyRow } from './companies.js';
 import { loadProduct, type ProductRow } from './products.js';
 import { defaultEndCard } from './endCard.js';
@@ -501,7 +501,11 @@ export async function keepAdTake(auth: AuthContext, workspaceId: string, project
   return view(auth, workspaceId, projectId);
 }
 
-/** The client's own edits to the script (free); held to the ad length like the director's. */
+/**
+ * The client's own edits to the script (free); held to the ad length like the director's, and every
+ * line to its scene: a line too long for one shot is spread over the next scenes (split at its
+ * sentences), a scene is never shorter than its line, and what cannot fit is refused with the reason.
+ */
 export async function saveScript(auth: AuthContext, workspaceId: string, projectId: string, input: AdScript) {
   const { ad } = await loadAd(workspaceId, projectId);
   await companyAccess(auth, workspaceId, ad.companyId, true);
@@ -509,7 +513,9 @@ export async function saveScript(auth: AuthContext, workspaceId: string, project
   const total = input.scenes.reduce((sum, scene) => sum + scene.seconds, 0);
   const limit = Math.min(MAX_AD_SECONDS, ad.lengthSec);
   if (total > limit + 0.01) throw AppError.badRequest(`The scenes add up to ${total} s; this ad is ${limit} s. Shorten a scene (or raise the length on the brief, up to ${MAX_AD_SECONDS} s).`);
-  const script = { ...fitToLength(input, ad.lengthSec), engine: ad.script?.engine };
+  const fitted = fitAdScript(input, ad.lengthSec);
+  if (fitted.problems.length) throw AppError.badRequest(fitted.problems.join(' '));
+  const script = { ...fitted.script, engine: ad.script?.engine };
   await sql`UPDATE ad_projects SET script = ${json(script)}, updated_at = now() WHERE project_id = ${projectId}`;
   await writeShotList(workspaceId, projectId, ad, script);
   return view(auth, workspaceId, projectId);

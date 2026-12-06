@@ -45,6 +45,7 @@ import { logger } from '../utils/logger.js';
 import type { CharacterRow } from './cast.js';
 import { contextText } from './director.js';
 import { access, charged, directorContext, load } from './service.js';
+import { budgetTable, halfUp, speechNeed, SPEECH_TAIL, splitLongLines, trimSpeech } from '../media/speechFit.js';
 import { assHeader, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextStyle } from '../media/textfx.js';
 
 /* ------------------------------------------------------------------ the plan */
@@ -196,6 +197,48 @@ const NO_FORCE: ReadonlySet<string> = new Set();
 const SPEECH_LEAD = 0.3;
 /** Length of a shot in the film: a speaking shot holds until its line is said. */
 const shotLength = (shot: PlanShot): number => (isSpeaking(shot) && shot.voiceSec ? Math.max(shot.seconds, shot.voiceSec + SPEECH_LEAD + 0.4) : shot.seconds);
+
+/** A cold-open shot is filmed in one generation: 3-8 s, at most 8 shots. */
+const SHOT_MIN = 3;
+const SHOT_MAX = 8;
+const MAX_PROLOGUE_SHOTS = 8;
+/** Before an on-camera line: the lead-in (the lip-synced audio starts SPEECH_LEAD in) and a beat more of air (0.4 s after, like shotLength). */
+const leadOf = (shot: PlanShot): number => (isSpeaking(shot) ? SPEECH_LEAD + 0.1 : 0);
+const lineNeed = (shot: PlanShot): number => speechNeed(shot.narration, leadOf(shot));
+const FILES = ['clipKey', 'clipFor', 'clipSec', 'voiceKey', 'voiceFor', 'voiceSec', 'syncKey', 'syncFor'] as const;
+const withoutFiles = (shot: PlanShot): PlanShot => {
+  const next = { ...shot };
+  for (const field of FILES) delete next[field];
+  return next;
+};
+
+/**
+ * Every line held to its shot: a line too long for one 8 s shot is spread over consecutive shots
+ * (split at its sentences; the same speaker carries on, the next shot continues the moment), and a
+ * shot is at least as long as its line. `filmed(shot)` marks shots already filmed with this very
+ * line: they are left as they are (never a paid re-film nobody asked for).
+ */
+export function fitPrologueShots(shots: PlanShot[], filmed: (shot: PlanShot) => boolean = () => false): { shots: PlanShot[]; problems: string[] } {
+  const { items } = splitLongLines(shots, {
+    line: (shot) => (filmed(shot) ? '' : shot.narration),
+    maxSpeech: (shot) => SHOT_MAX - leadOf(shot) - SPEECH_TAIL,
+    piece: (shot, narration, index, count) =>
+      withoutFiles({
+        ...shot,
+        narration,
+        ...(index > 0
+          ? {
+              id: randomUUID().slice(0, 8),
+              text: '',
+              prompt: `Continues the previous shot without a cut in time (same place, people, wardrobe, light and props)${count > 1 ? ', a new angle on the same moment' : ''}: ${shot.prompt}`.slice(0, 1200),
+            }
+          : {}),
+      }),
+  });
+  const out = items.map((shot) => (filmed(shot) ? shot : { ...shot, seconds: Math.min(SHOT_MAX, Math.max(SHOT_MIN, shot.seconds, halfUp(lineNeed(shot)))) }));
+  const problems = out.length > MAX_PROLOGUE_SHOTS ? [`Said in time, the lines need ${out.length} shots; a cold open has at most ${MAX_PROLOGUE_SHOTS}. Shorten the longest lines.`] : [];
+  return { shots: out, problems };
+}
 /** What the film is mixed from: when this changes, the film is older than the shots. */
 export const mixFor = (plan: ProloguePlan): string =>
   digest([
@@ -220,7 +263,7 @@ export const PlanSchema = z.object({
     .array(
       z.object({
         seconds: z.number().describe('3-8 s on screen'),
-        narration: z.string().describe('The line spoken on this shot, at most about 2.3 words per second of the shot; empty for a silent beat'),
+        narration: z.string().describe(`The line spoken on this shot, sayable within it (${budgetTable([3, 5, 8])}); empty for a silent beat. A longer line carries on in the next shot.`),
         speakerIndex: z
           .number()
           .int()
@@ -295,6 +338,13 @@ export async function planPrologue(auth: AuthContext, workspaceId: string, proje
       };
     }),
   };
+  // Every line said within its shot: long ones go over the next shot (or, past 8 shots, are tightened).
+  let fitted = fitPrologueShots(plan.shots);
+  if (fitted.problems.length) {
+    logger.warn({ projectId, problems: fitted.problems }, 'cold open lines tightened to fit');
+    fitted = fitPrologueShots(plan.shots.map((shot) => ({ ...shot, narration: shot.narration.trim() ? trimSpeech(shot.narration, SHOT_MAX - leadOf(shot) - SPEECH_TAIL) : '' })));
+  }
+  plan.shots = fitted.shots;
   await sql`
     INSERT INTO mv_prologues (project_id, workspace_id, plan, status, step, progress, error)
     VALUES (${projectId}, ${workspaceId}, ${json(plan)}, 'DRAFT', '', 0, NULL)
@@ -482,6 +532,11 @@ export async function savePrologue(auth: AuthContext, workspaceId: string, proje
         return next;
       }),
     };
+    // Every line held to its shot (a shot filmed with this very line is left alone); refused when it can't be.
+    const before = new Map((row.plan?.shots ?? []).map((shot) => [shot.id, shot]));
+    const fitted = fitPrologueShots(plan.shots, (shot) => Boolean(shot.clipKey) && before.get(shot.id)?.narration.trim() === shot.narration.trim());
+    if (fitted.problems.length) throw AppError.badRequest(fitted.problems.join(' '));
+    plan.shots = fitted.shots;
     await sql`UPDATE mv_prologues SET plan = ${json(plan)}, updated_at = now() WHERE project_id = ${projectId}`;
     await dropUnusedClips(workspaceId, projectId, plan);
   }

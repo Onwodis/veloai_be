@@ -13,6 +13,8 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { budgetTable, halfUp, speechNeed, SPEECH_TAIL, splitLongLines, trimSpeech, WORDS_PER_SECOND } from '../media/speechFit.js';
+import { logger } from '../utils/logger.js';
 import { parse, photoBlock } from '../studio/director.js';
 import type { CompanyRow } from './companies.js';
 import type { ProductRow } from './products.js';
@@ -101,7 +103,8 @@ const SCRIPT_SYSTEM = `You are ${env.BOT_NAME}, a top commercial director and co
   'Hook in the first 2 seconds; one clear idea; show the product exactly as it is (its real look, packaging and colours from the photos); proof or benefit; a clear call to action at the end. ' +
   `Scenes are 2-8 seconds each and the total MUST NOT exceed the requested length (never more than ${MAX_AD_SECONDS} s). ` +
   'Every visual is a concrete, filmable shot description following the general rules (setting, cast, wardrobe, language, accent); real-life look, never "AI cinematic". ' +
-  'Spoken lines are natural, in the requested language and accent, short enough to say in the scene time (about 2.5 words per second). ' +
+  `Spoken lines are natural, in the requested language and accent, and MUST be sayable in their scene's time: ${budgetTable([2, 3, 5, 8, 10])}. ` +
+  'A thought longer than one scene goes over two scenes (the same speaker carries on in the next shot); never cram it into one, or the shot runs out before the words do. ' +
   'In "why", explain in plain words why this script fits the objective and audience.';
 
 export async function writeScript(input: { company: CompanyRow; product: ProductRow; brief: AdBrief; summary: DirectorSummary | null; productPhotoKeys: string[]; notes?: string | undefined }): Promise<AdScript & { engine: string }> {
@@ -112,29 +115,117 @@ export async function writeScript(input: { company: CompanyRow; product: Product
     ...(input.notes ? [{ type: 'text' as const, text: `Extra notes from the client for this version: ${input.notes}` }] : []),
     ...(photos.some(Boolean) ? [{ type: 'text' as const, text: 'Product photos (show it exactly like this):' }, ...photos.filter((block): block is NonNullable<typeof block> => Boolean(block))] : []),
   ];
-  const { data, engine } = await parse('commercial', scriptSchema, SCRIPT_SYSTEM, content);
-  return { ...fitToLength(data, input.brief.lengthSec), engine };
+  const first = await parse('commercial', scriptSchema, SCRIPT_SYSTEM, content);
+  let fitted = fitAdScript(first.data, input.brief.lengthSec);
+  let engine = first.engine;
+  if (fitted.problems.length) {
+    // One repair round: the draft's lines don't fit the ad; the director shortens them knowingly.
+    const retry = await parse('commercial', scriptSchema, SCRIPT_SYSTEM, [
+      ...content,
+      { type: 'text', text: `Your previous draft:\n${JSON.stringify(first.data)}` },
+      { type: 'text', text: `It cannot be filmed as written: ${fitted.problems.join(' ')} Rewrite it so every line is sayable in its scene and all the spoken lines fit the ${Math.min(MAX_AD_SECONDS, input.brief.lengthSec)} s together. Shorter, sharper lines; keep the idea.` },
+    ]);
+    const again = fitAdScript(retry.data, input.brief.lengthSec);
+    if (again.problems.length <= fitted.problems.length) {
+      fitted = again;
+      engine = retry.engine;
+    }
+  }
+  // Still too much to say: the longest lines lose their last words (never squeezed into a short shot).
+  if (fitted.problems.length) {
+    logger.warn({ problems: fitted.problems }, 'ad script lines trimmed to fit the ad');
+    fitted = { script: trimToFit(fitted.script, input.brief.lengthSec), problems: [], splits: fitted.splits };
+  }
+  return { ...fitted.script, engine };
 }
 
-/** Holds the script to the ad length: scenes 2-10 s (half seconds), total ≤ length (≤ 60 s). */
-export function fitToLength(script: AdScript, lengthSec: number): AdScript {
+/** A scene of an ad is filmed in one generation: 2-10 s (half seconds), at most 12 scenes. */
+export const AD_SCENE_MIN = 2;
+export const AD_SCENE_MAX = 10;
+export const AD_MAX_SCENES = 12;
+
+const lineOf = (scene: { line?: string | undefined }): string => scene.line?.trim() ?? '';
+/** The shortest a scene can be: its line said in full (silent scenes 2 s). */
+const floorOf = (scene: { line?: string | undefined }): number => Math.min(AD_SCENE_MAX, Math.max(AD_SCENE_MIN, halfUp(speechNeed(lineOf(scene)))));
+
+/**
+ * Holds the script to the ad length WITHOUT ever giving a line less time than it takes to say:
+ *
+ *   1. a line too long for one shot (over 10 s) is spread over consecutive scenes, split at its
+ *      sentences / clauses (the same speaker carries on; the next shot continues the moment)
+ *   2. every scene is at least as long as its line (silent scenes 2 s)
+ *   3. over the ad length: only the time beyond what the lines need is taken back, then silent
+ *      middle scenes go (the hook and the call to action stay)
+ *
+ * What still cannot fit (the lines alone need more than the ad, or more than 12 scenes) comes back
+ * in `problems`, in words the creator can act on: never a line squeezed into a short shot.
+ */
+export function fitAdScript(script: AdScript, lengthSec: number): { script: AdScript; problems: string[]; splits: { index: number; into: number }[] } {
   const limit = Math.min(MAX_AD_SECONDS, lengthSec);
-  const round = (value: number): number => Math.round(Math.min(10, Math.max(2, value)) * 2) / 2;
-  let scenes = script.scenes.map((scene) => ({ ...scene, seconds: round(scene.seconds) }));
-  const total = scenes.reduce((sum, scene) => sum + scene.seconds, 0);
-  if (total > limit) {
-    const factor = limit / total;
-    scenes = scenes.map((scene) => ({ ...scene, seconds: round(scene.seconds * factor) }));
-    // Rounding can still overshoot by a half second or two: trim from the longest scenes.
-    let over = scenes.reduce((sum, scene) => sum + scene.seconds, 0) - limit;
-    while (over > 0.01) {
-      const longest = scenes.reduce((best, scene, index) => (scene.seconds > scenes[best]!.seconds ? index : best), 0);
-      if (scenes[longest]!.seconds <= 2) break;
-      scenes[longest] = { ...scenes[longest]!, seconds: scenes[longest]!.seconds - 0.5 };
-      over -= 0.5;
+  const round = (value: number): number => Math.round(Math.min(AD_SCENE_MAX, Math.max(AD_SCENE_MIN, value)) * 2) / 2;
+  const { items, splits } = splitLongLines(script.scenes, {
+    line: lineOf,
+    maxSpeech: () => AD_SCENE_MAX - SPEECH_TAIL,
+    piece: (scene, line, index, count) => ({
+      ...scene,
+      line,
+      seconds: scene.seconds,
+      ...(index > 0
+        ? {
+            visual: `Continues the previous shot (same place, people, wardrobe and light)${scene.speaker ? `: ${scene.speaker} carries on speaking` : ''}. ${scene.visual}`.slice(0, 1200),
+            camera: `${scene.camera ? `${scene.camera}; ` : ''}a new angle on the same moment (part ${index + 1} of ${count})`.slice(0, 200),
+            onScreenText: undefined,
+          }
+        : {}),
+    }),
+  });
+  let scenes = items.map((scene) => ({ ...scene, seconds: round(Math.max(scene.seconds, floorOf(scene))) }));
+  const sum = (): number => scenes.reduce((total, scene) => total + scene.seconds, 0);
+  if (sum() > limit + 0.01) {
+    // Take back only the slack above each scene's floor, in proportion.
+    const floors = scenes.map(floorOf);
+    const slack = scenes.reduce((total, scene, index) => total + (scene.seconds - floors[index]!), 0);
+    const excess = sum() - limit;
+    if (slack > 0) {
+      const share = Math.min(1, excess / slack);
+      scenes = scenes.map((scene, index) => ({ ...scene, seconds: Math.max(floors[index]!, round(scene.seconds - (scene.seconds - floors[index]!) * share)) }));
     }
-    // Still too long with every scene at its 2 s minimum: drop middle scenes (keep the hook and the call to action).
-    while (scenes.length > 2 && scenes.reduce((sum, scene) => sum + scene.seconds, 0) > limit + 0.01) scenes.splice(scenes.length - 2, 1);
+    // Rounding can still overshoot by a half second or two: trim from the scenes with the most slack.
+    for (let guard = 0; sum() > limit + 0.01 && guard < 200; guard += 1) {
+      const roomiest = scenes.reduce((best, scene, index) => (scene.seconds - floors[index]! > scenes[best]!.seconds - floors[best]! ? index : best), 0);
+      if (scenes[roomiest]!.seconds - floors[roomiest]! < 0.5) break;
+      scenes[roomiest] = { ...scenes[roomiest]!, seconds: scenes[roomiest]!.seconds - 0.5 };
+    }
+    // Still too long: silent middle scenes go (the hook and the call to action stay).
+    for (let index = scenes.length - 2; index >= 1 && sum() > limit + 0.01; index -= 1) {
+      if (!lineOf(scenes[index]!)) scenes.splice(index, 1);
+    }
   }
-  return { ...script, scenes };
+  const problems: string[] = [];
+  const spoken = scenes.reduce((total, scene) => total + (lineOf(scene) ? floorOf(scene) : 0), 0);
+  if (sum() > limit + 0.01) {
+    const over = sum() - limit;
+    problems.push(
+      `The spoken lines need about ${spoken.toFixed(1)} s of scenes but this ad is ${limit} s: cut about ${Math.max(1, Math.ceil(over * WORDS_PER_SECOND))} words` +
+        (lengthSec < MAX_AD_SECONDS ? ` (or raise the length on the brief, up to ${MAX_AD_SECONDS} s).` : '.'),
+    );
+  }
+  if (scenes.length > AD_MAX_SCENES) problems.push(`Said in time, the lines need ${scenes.length} scenes; an ad has at most ${AD_MAX_SCENES}. Shorten the longest lines.`);
+  return { script: { ...script, scenes }, problems, splits };
+}
+
+/** Last resort for the director's own draft: the longest lines lose their last words until it fits. */
+function trimToFit(script: AdScript, lengthSec: number): AdScript {
+  let current = script;
+  for (let guard = 0; guard < 60; guard += 1) {
+    const fitted = fitAdScript(current, lengthSec);
+    if (!fitted.problems.length) return fitted.script;
+    const scenes = fitted.script.scenes;
+    const longest = scenes.reduce((best, scene, index) => (speechNeed(lineOf(scene)) > speechNeed(lineOf(scenes[best]!)) ? index : best), 0);
+    const line = lineOf(scenes[longest]!);
+    if (!line) return fitted.script;
+    const shorter = trimSpeech(line, Math.max(0.8, speechNeed(line) - SPEECH_TAIL - 1.2));
+    current = { ...fitted.script, scenes: scenes.map((scene, index) => (index === longest ? { ...scene, line: shorter === line ? '' : shorter } : scene)) };
+  }
+  return fitAdScript(current, lengthSec).script;
 }
