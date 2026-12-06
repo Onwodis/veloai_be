@@ -274,7 +274,7 @@ export async function intakeUpload(token: string, input: z.infer<typeof uploadRe
   if (!granted) throw AppError.badRequest('Too many uploads on this link. Send what you have, or ask for the link to be reopened.');
   const safe = input.fileName.replace(/[^A-Za-z0-9._-]/g, '_').slice(-80);
   const key = `${folder(row)}${input.kind}/${randomUUID().slice(0, 8)}-${safe}`;
-  return { key, uploadUrl: await presignPut(key, type, input.kind === 'audio' ? AUDIO_MAX : PHOTO_MAX) };
+  return { key, uploadUrl: await presignPut(key, type, input.kind === 'audio' ? AUDIO_MAX : PHOTO_MAX, { relay: true }) };
 }
 
 /** The one submission: checks every file really arrived under this link, closes it, emails the creator. */

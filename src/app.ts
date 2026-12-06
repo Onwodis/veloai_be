@@ -88,7 +88,15 @@ export function createApp(): Express {
       const etag = await relayUpload(grant, req, req.headers['content-type'], Number.isFinite(length) ? length : undefined);
       res.setHeader('ETag', etag);
       res.json({ ok: true, etag });
-    })().catch(next);
+    })().catch((error: unknown) => {
+      // Refused before the body was read (expired link, too big, storage error): read the rest
+      // first, so the browser gets the answer (with its CORS headers) instead of a cut
+      // connection it can only report as "blocked by CORS".
+      if (req.complete || req.destroyed) return next(error);
+      req.once('end', () => next(error));
+      req.once('error', () => next(error));
+      req.resume();
+    });
   });
 
   app.use(globalLimiter, userLimiter);

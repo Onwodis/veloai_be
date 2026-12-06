@@ -161,12 +161,25 @@ export async function relayUpload(grant: RelayGrant, body: Readable, contentType
  * One-shot upload URL for photos, songs and videos. The browser must send the
  * same Content-Type. Relay link by default (no bucket CORS needed).
  */
-export async function presignPut(key: string, contentType: string, maxBytes = 2 * 1024 ** 3): Promise<string> {
-  if (env.UPLOAD_RELAY) return relayUrl({ k: key, t: contentType, m: maxBytes });
+export async function presignPut(key: string, contentType: string, maxBytes = 2 * 1024 ** 3, options: { relay?: boolean } = {}): Promise<string> {
+  if (env.UPLOAD_RELAY || options.relay) return relayUrl({ k: key, t: contentType, m: maxBytes });
   return getSignedUrl(s3(), new PutObjectCommand({ Bucket: bucket(), Key: key, ContentType: contentType }), { expiresIn: PRESIGN_SECONDS });
 }
 
 /* ------------------------------------------------------------------ multipart upload */
+
+/**
+ * A multipart upload whose parts always go through the relay, in small parts (phones on mobile
+ * data: each request is short, so no proxy time or size limit cuts it, and a failed part is
+ * retried alone). Used where the uploader is a guest on any network (capture links).
+ */
+export async function startRelayMultipart(key: string, contentType: string, size: number, partSize: number): Promise<{ uploadId: string; partSize: number; parts: { partNumber: number; url: string }[] }> {
+  const { UploadId } = await s3().send(new CreateMultipartUploadCommand({ Bucket: bucket(), Key: key, ContentType: contentType }));
+  if (!UploadId) throw new AppError(502, 'INTERNAL_ERROR', 'Storage did not start the upload');
+  const count = Math.max(1, Math.ceil(size / partSize));
+  const parts = Array.from({ length: count }, (_, index) => ({ partNumber: index + 1, url: relayUrl({ k: key, u: UploadId, p: index + 1, m: partSize + 1024 * 1024 }) }));
+  return { uploadId: UploadId, partSize, parts };
+}
 
 export async function startMultipart(key: string, contentType: string, size: number): Promise<{ uploadId: string; partSize: number; parts: { partNumber: number; url: string }[] }> {
   const { UploadId } = await s3().send(new CreateMultipartUploadCommand({ Bucket: bucket(), Key: key, ContentType: contentType }));

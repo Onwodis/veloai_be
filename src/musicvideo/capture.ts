@@ -46,7 +46,7 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { sendMail } from '../services/mail/mail.service.js';
 import { captureDoneMail, captureInviteMail, captureLyricFixMail } from '../services/mail/templates.js';
-import { copyObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, uploadBuffer, uploadFile } from '../services/storage.service.js';
+import { completeMultipart, copyObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, startRelayMultipart, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { notify } from '../notices/service.js';
 import { parse, photoBlock } from '../studio/director.js';
 import { getStudioSettings } from '../studio/settings.js';
@@ -73,6 +73,8 @@ export const SEND_GRACE_MINUTES = 10;
 const AUTO_ROUNDS = 4;
 const UPLOAD_GRANTS = 80;
 const TAKE_MAX = 300 * 1024 ** 2;
+/** A recording is sent in parts this big (the smallest the storage allows): short requests a phone finishes, each retried alone. */
+const TAKE_CHUNK = 5 * 1024 ** 2;
 const VIDEO_TYPES = ['video/webm', 'video/mp4', 'video/quicktime', 'video/x-matroska'];
 /** Mic level frames per second (20 ms). */
 const RATE = 50;
@@ -220,6 +222,9 @@ export const doneSchema = z.strictObject({
   mouth: mouthSchema.optional(),
   /** VIBE: the body read in the browser while they moved (vibe.PoseTrack). */
   pose: poseSchema.optional(),
+  /** Sent in parts (captureUpload's `multipart`): the parts to join. */
+  uploadId: z.string().min(1).max(1024).optional(),
+  parts: z.array(z.strictObject({ partNumber: z.number().int().min(1).max(10_000), etag: z.string().min(1).max(200) })).max(10_000).optional(),
 });
 export const lineFixSchema = z.strictObject({ text: z.string().trim().min(1).max(300) });
 export const fixDecisionSchema = z.strictObject({ action: z.enum(['apply', 'dismiss']) });
@@ -927,7 +932,10 @@ export async function captureUpload(token: string, partIndex: number, input: z.i
     UPDATE mv_captures SET upload_grants = upload_grants + 1 WHERE id = ${row.id} AND upload_grants < ${UPLOAD_GRANTS} RETURNING upload_grants`;
   if (!granted) throw AppError.badRequest('Too many recordings on this link. Ask for a new one.');
   const key = `${folder(row)}part-${partIndex}/${randomUUID().slice(0, 8)}.${type === 'video/webm' || type === 'video/x-matroska' ? 'webm' : 'mp4'}`;
-  return { key, uploadUrl: await presignPut(key, type, TAKE_MAX) };
+  // Always through this API (a guest's phone never depends on the bucket's CORS rule), and in
+  // small parts past one: a long upload on mobile data is never one request a proxy can cut.
+  if (input.size > TAKE_CHUNK) return { key, multipart: await startRelayMultipart(key, type, input.size, TAKE_CHUNK) };
+  return { key, uploadUrl: await presignPut(key, type, TAKE_MAX, { relay: true }) };
 }
 
 /** A part's recording arrived: it is checked now (the page follows its status). */
@@ -935,6 +943,12 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
   const row = await openRow(token, true);
   if (!row.askParts.includes(partIndex)) throw AppError.badRequest('This link does not ask for that part.');
   if (!input.key.startsWith(`${folder(row)}part-${partIndex}/`)) throw AppError.badRequest('That recording does not belong to this part. Record it again.');
+  if (input.uploadId && input.parts?.length) {
+    await completeMultipart(input.key, input.uploadId, input.parts).catch((error: unknown) => {
+      logger.warn({ err: error, captureId: row.id }, 'capture multipart not completed');
+      throw AppError.badRequest('The recording did not arrive whole. Send it again.');
+    });
+  }
   if (!(await headObject(input.key))) throw AppError.badRequest('The recording has not finished uploading.');
   const previous = row.takes[String(partIndex)];
   // The face read while they sang sits beside the recording.
