@@ -10,13 +10,18 @@
  *   bold        big capitals in the middle that pop in on the line: hooks and drops
  *   neon        a glowing coloured line, for night and club scenes
  *   typewriter  the words appear one by one as they are sung, on a dark band
+ *   poster      huge condensed capitals in the centre, each word appearing as it is sung
+ *   impact      loud Anton capitals that slam in, tilted: hooks and drops
+ *   film        wide film-credit capitals (Cinzel) low in the frame, the letters slowly spreading
+ *   romance     handwritten script with a soft glow: love songs, slow jams
+ *   fill        big capitals that fill with gold word by word as they are sung
  *   auto        the director's choice per scene: karaoke on lip-synced performance, cinematic on
  *               story (narrative), intro and outro, bold on B-roll and dance
  *
  * Pure: no database, no ffmpeg. Times are seconds into the film.
  */
 
-export const LYRIC_STYLES = ['auto', 'clean', 'karaoke', 'cinematic', 'bold', 'neon', 'typewriter'] as const;
+export const LYRIC_STYLES = ['auto', 'clean', 'karaoke', 'cinematic', 'bold', 'neon', 'typewriter', 'poster', 'impact', 'film', 'romance', 'fill'] as const;
 export type LyricStyle = (typeof LYRIC_STYLES)[number];
 export type DrawnStyle = Exclude<LyricStyle, 'auto'>;
 
@@ -89,6 +94,12 @@ function styleLines(width: number, height: number): string[] {
     `Style: bold,Arial Black,${size(1 / 12)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,4.5,2,5,${side},${side},0,1`,
     `Style: neon,Arial,${size(1 / 17)},&H00FFE6FF,&H00FFE6FF,&H00FF2BD9,&H00000000,-1,0,0,0,100,100,1,0,1,3,0,2,${side},${side},${margin(1 / 7)},1`,
     `Style: typewriter,Courier New,${size(1 / 22)},&H00FFFFFF,&HFFFFFFFF,&H00000000,&H90000000,-1,0,0,0,100,100,0,0,3,10,0,2,${side},${side},${margin(1 / 12)},1`,
+    // The bundled fonts (fontsdir): the same faces the browser previews.
+    `Style: poster,Bebas Neue,${size(1 / 7.5)},&H00FFFFFF,&HFFFFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,4,0,1,1.6,2.5,5,${side},${side},0,1`,
+    `Style: impact,Anton,${size(1 / 9)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H90000000,0,0,0,0,100,100,1,0,1,5,3,5,${side},${side},0,1`,
+    `Style: film,Cinzel,${size(1 / 24)},&H00E6EEF3,&H00E6EEF3,&H00000000,&H80000000,0,0,0,0,100,100,5,0,1,0,1.6,2,${side},${side},${margin(1 / 9)},1`,
+    `Style: romance,Great Vibes,${size(1 / 12)},&H00FFFFFF,&H00FFFFFF,&H00B46BFF,&H00000000,0,0,0,0,100,100,0,0,1,1.6,0,2,${side},${side},${margin(1 / 10)},1`,
+    `Style: fill,Bebas Neue,${size(1 / 10)},&H0040C8FF,&H66FFFFFF,&H00000000,&H80000000,0,0,0,0,100,100,3,0,1,1.8,2,2,${side},${side},${margin(1 / 11)},1`,
   ];
 }
 
@@ -111,6 +122,22 @@ function event(cue: LyricCue): string {
       break;
     case 'neon':
       body = `{\\fad(200,260)\\blur2.5\\3a&H20&}${text}`;
+      break;
+    case 'poster':
+      // Unsung words are invisible (SecondaryColour fully transparent): each appears as it is sung.
+      body = `{\\fad(60,220)}${karaokeText({ ...cue, text: cue.text.toUpperCase() }, 'k')}`;
+      break;
+    case 'impact':
+      body = `{\\fad(40,130)\\frz-3\\fscx135\\fscy135\\t(0,150,\\fscx100\\fscy100)}${text.toUpperCase()}`;
+      break;
+    case 'film':
+      body = `{\\fad(500,600)\\fsp4\\t(\\fsp9)}${text.toUpperCase()}`;
+      break;
+    case 'romance':
+      body = `{\\fad(420,520)\\blur3\\3a&H30&}${text}`;
+      break;
+    case 'fill':
+      body = `{\\fad(120,180)}${karaokeText({ ...cue, text: cue.text.toUpperCase() }, 'kf')}`;
       break;
     default:
       body = `{\\fad(150,200)}${text}`;

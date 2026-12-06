@@ -209,6 +209,87 @@ export const INTRO_TEMPLATES = {
       },
     ],
   },
+  monolith: {
+    label: 'The monolith',
+    use: 'A hairline draws across the whole frame, then the title lands huge over it: bold and modern',
+    place: 'over-start',
+    beats: [
+      {
+        seconds: 6,
+        layers: [
+          { kind: 'rule', x: 0.5, y: 0.5, width: 0.86, align: 'center', from: 0.1, to: 5.6 },
+          { kind: 'text', text: '{artist}', look: 'small', over: { size: 0.36, spacing: 30 }, x: 0.5, y: 0.33, from: 0.8, track: 10 },
+          { kind: 'text', text: '{song}', look: 'poster', over: { size: 3.1, spacing: 10, glow: 0.35 }, x: 0.5, y: 0.5, from: 1.1, track: 6 },
+          { kind: 'text', text: 'ft. {featuring} · {year}', look: 'small', x: 0.5, y: 0.68, from: 1.9 },
+        ],
+      },
+    ],
+  },
+  'neon-marquee': {
+    label: 'Neon marquee',
+    use: 'The artist signed in script, then the title flickers on in neon: night, club and R&B',
+    place: 'start',
+    beats: [
+      {
+        seconds: 6.4,
+        layers: [
+          { kind: 'text', text: '{artist}', look: 'script', over: { size: 1.4, glow: 0.6 }, x: 0.5, y: 0.34, from: 0.3 },
+          { kind: 'text', text: '{song}', look: 'poster', over: { font: 'righteous', size: 1.9, uppercase: false, spacing: 2, color: '#FDF7FF', glow: 1, outline: 2, in: 'glow', out: 'glow', inSec: 1.1, outSec: 0.8 }, x: 0.5, y: 0.53, from: 1.1 },
+          { kind: 'text', text: '{labelName} · {year}', look: 'small', x: 0.5, y: 0.7, from: 2.2 },
+        ],
+      },
+    ],
+  },
+  chapter: {
+    label: 'Chapter card',
+    use: 'Like the first page of a novel: “Chapter one”, the song in italics, the artist typed beneath',
+    place: 'start',
+    beats: [
+      {
+        seconds: 7.2,
+        layers: [
+          { kind: 'text', text: 'Chapter one', look: 'small', over: { size: 0.3, spacing: 20 }, x: 0.5, y: 0.34, from: 0.3, track: 8 },
+          { kind: 'rule', x: 0.5, y: 0.4, width: 0.05, align: 'center', from: 0.9 },
+          { kind: 'text', text: '{song}', look: 'italic', over: { size: 1.7 }, x: 0.5, y: 0.5, from: 1.2 },
+          { kind: 'text', text: '{artist} · {year}', look: 'mono', x: 0.5, y: 0.62, from: 2.2 },
+        ],
+      },
+    ],
+  },
+  'hard-cuts': {
+    label: 'Hard cuts',
+    use: 'Three slams on the beat (the artist, the title, the feature), then the title holds: hip-hop and drill',
+    place: 'over-start',
+    beats: [
+      { seconds: 1.3, layers: [{ kind: 'text', text: '{artist}', look: 'poster', over: { font: 'anton', size: 2.4, spacing: 2, outline: 3, shadow: 3, in: 'pop', out: 'none', inSec: 0.35 }, x: 0.5, y: 0.5, from: 0 }] },
+      { seconds: 1.3, layers: [{ kind: 'text', text: '{song}', look: 'poster', over: { font: 'anton', size: 2.8, spacing: 2, outline: 3, shadow: 3, in: 'pop', out: 'none', inSec: 0.35 }, x: 0.5, y: 0.5, from: 0 }] },
+      { seconds: 1.3, layers: [{ kind: 'text', text: 'ft. {featuring}', look: 'poster', over: { font: 'anton', size: 1.8, spacing: 2, outline: 3, shadow: 3, in: 'pop', out: 'none', inSec: 0.35 }, x: 0.5, y: 0.5, from: 0 }] },
+      {
+        seconds: 4,
+        layers: [
+          { kind: 'text', text: '{song}', look: 'poster', over: { font: 'anton', size: 2.2, spacing: 3, outline: 2, shadow: 3, in: 'zoom-out', inSec: 0.5 }, x: 0.5, y: 0.48, from: 0 },
+          { kind: 'text', text: '{artist}', look: 'bold', over: { align: 'center', size: 0.5, spacing: 12, in: 'fade' }, x: 0.5, y: 0.62, from: 0.4 },
+        ],
+      },
+    ],
+  },
+  blockbuster: {
+    label: 'Blockbuster',
+    use: 'A film trailer: slow wide lines one after another on black, then the title glows in, enormous',
+    place: 'start',
+    beats: [
+      { seconds: 3.2, layers: [{ kind: 'text', text: '{presenter}', look: 'caps', over: { size: 0.5 }, x: 0.5, y: 0.5, from: 0.2, track: 14 }] },
+      { seconds: 3.2, layers: [{ kind: 'text', text: 'A film by {director}', look: 'caps', over: { size: 0.5 }, x: 0.5, y: 0.5, from: 0.2, track: 14 }] },
+      {
+        seconds: 6,
+        layers: [
+          { kind: 'text', text: '{song}', look: 'caps', over: { size: 1.5, spacing: 18, glow: 0.45, color: '#FFFFFF', in: 'glow', inSec: 1.8, outSec: 1.2 }, x: 0.5, y: 0.47, from: 0.2, track: 12 },
+          { kind: 'text', text: '{artist} · ft. {featuring}', look: 'small', x: 0.5, y: 0.6, from: 1.6 },
+          { kind: 'text', text: '{year}', look: 'small', over: { size: 0.28 }, x: 0.5, y: 0.65, from: 2.2 },
+        ],
+      },
+    ],
+  },
 } as const satisfies Record<string, { label: string; use: string; place: IntroPlace; beats: Beat[] }>;
 export type IntroTemplateId = keyof typeof INTRO_TEMPLATES;
 export const INTRO_TEMPLATE_IDS = Object.keys(INTRO_TEMPLATES) as [IntroTemplateId, ...IntroTemplateId[]];

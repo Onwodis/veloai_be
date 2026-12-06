@@ -161,6 +161,46 @@ export const TEXT_TEMPLATES = {
     use: 'Small, quiet, lower case',
     style: { ...base, font: 'inter', size: 0.6, uppercase: false, spacing: 6, outline: 0, shadow: 0.5, in: 'fade', out: 'fade' },
   },
+  headline: {
+    label: 'Headline splash',
+    use: 'A bold headline: colour sweeps across it, then it grows away',
+    style: { ...base, font: 'anton', size: 2.1, spacing: 3, accent: '#FF3D3D', outline: 2, shadow: 3, in: 'splash', out: 'zoom-in', inSec: 0.9, outSec: 0.5 },
+  },
+  poster: {
+    label: 'Poster',
+    use: 'Huge condensed capitals that land from big and blur away',
+    style: { ...base, font: 'bebas', size: 2.6, spacing: 10, glow: 0.3, outline: 0.6, shadow: 2, in: 'zoom-out', out: 'blur', inSec: 0.8, outSec: 0.7 },
+  },
+  statement: {
+    label: 'Statement',
+    use: 'A strong sentence, word by word, then folded away',
+    style: { ...base, font: 'montserrat', size: 1.25, bold: true, uppercase: false, spacing: 0, outline: 0.8, shadow: 2, in: 'words', out: 'slide-down', inSec: 1.6, outSec: 0.6 },
+  },
+  shout: {
+    label: 'Shout',
+    use: 'One word, enormous, slammed in with a thick outline',
+    style: { ...base, font: 'anton', size: 3, spacing: 1, accent: '#FFE600', outline: 4, shadow: 4, in: 'pop', out: 'zoom-in', inSec: 0.35, outSec: 0.4 },
+  },
+  'gold-foil': {
+    label: 'Gold foil',
+    use: 'Engraved gold capitals glowing in: luxury, awards, the big reveal',
+    style: { ...base, font: 'cinzel', size: 1.6, bold: true, spacing: 10, color: '#F7E7B4', accent: '#D8B76A', glow: 0.55, outline: 0, shadow: 1.5, in: 'glow', out: 'fade', inSec: 1.4, outSec: 1 },
+  },
+  electric: {
+    label: 'Electric',
+    use: 'Hot neon in a second colour, buzzing on and off',
+    style: { ...base, font: 'righteous', size: 1.5, uppercase: false, spacing: 3, color: '#FFF4FD', accent: '#FF2BD6', glow: 1, outline: 2.5, in: 'glow', out: 'glow', inSec: 0.8, outSec: 0.6 },
+  },
+  whisper: {
+    label: 'Whisper',
+    use: 'Soft italic words drifting into focus low in the frame',
+    style: { ...base, font: 'playfair', size: 0.85, italic: true, uppercase: false, spacing: 2, glow: 0.2, outline: 0, shadow: 1, position: 'lower-third', in: 'blur', out: 'blur', inSec: 1.6, outSec: 1.2 },
+  },
+  stamp: {
+    label: 'Stamp',
+    use: 'A place, a time or a chapter stamped in mono, top left',
+    style: { ...base, font: 'spacemono', size: 0.6, bold: true, spacing: 6, position: 'top', align: 'left', in: 'typewriter', out: 'none', inSec: 0.9, outSec: 0.2 },
+  },
 } as const satisfies Record<string, { label: string; use: string; style: TextStyle }>;
 export type TextTemplateId = keyof typeof TEXT_TEMPLATES;
 export const TEXT_TEMPLATE_IDS = Object.keys(TEXT_TEMPLATES) as [TextTemplateId, ...TextTemplateId[]];
