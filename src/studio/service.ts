@@ -530,7 +530,7 @@ export async function completeAsset(auth: AuthContext, workspaceId: string, proj
     await sql`UPDATE studio_projects SET music_asset_id = ${assetId}, updated_at = now() WHERE id = ${projectId}`;
     if (previous) await removeAsset(projectId, previous);
     // Capture links play a light MP3 copy (made in the background when the super admin set it to AUTO).
-    queueLightCopy(assetId);
+    void queueLightCopy(assetId);
   }
   return fullView(await loadProject(workspaceId, projectId));
 }

@@ -59,7 +59,7 @@ import { expectedVoicing, isWall, lineDensity, lineFaces, lineMouths, lineTiming
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
 import { songContext } from './songmap.js';
-import { acceptLightUpload, isConverting, LIGHT_MAX, lightKeyFor, lightOf, needsLight, playableKey, queueLightCopy } from './lightSong.js';
+import { acceptLightUpload, ensureLightCopy, isConverting, lightPreparing, LIGHT_MAX, lightKeyFor, lightOf, needsLight, playableKey, queueLightCopy } from './lightSong.js';
 import { assertStorage } from '../storage/service.js';
 import { applyVibe, checkVibeTake, planVibeParts, poseSchema, reviewVibe, VIBE_GENERAL, type CharacterVibe, type PoseTrack, type VibeTake } from './vibe.js';
 
@@ -437,6 +437,7 @@ async function coach(parts: CapturePart[], context: { title: string; artist: str
 export const songCheckSchema = z.object({ kind: z.enum(['SING', 'VIBE']).default('SING') });
 export const lightUploadSchema = z.object({ assetId: z.uuid(), size: z.number().int().min(1).max(LIGHT_MAX) });
 export const lightDoneSchema = z.object({ assetId: z.uuid() });
+export const lightGenerateSchema = z.object({ assetId: z.uuid(), kind: z.enum(['SING', 'VIBE']).default('SING') });
 
 /**
  * What the phone will download for a link of this kind, checked before the link is sent: the song,
@@ -452,7 +453,7 @@ export async function captureSongCheck(auth: AuthContext, workspaceId: string, p
   const light = lightOf(song);
   const needed = needsLight(song);
   // AUTO: a song from before this existed (or one whose copy was never made) is converted now.
-  if (settings.lightSong === 'AUTO' && needed && !light && !song.meta.lightFailed) queueLightCopy(song.id);
+  if (settings.lightSong === 'AUTO' && needed && !light && !song.meta.lightFailed) void queueLightCopy(song.id);
   return {
     mode: settings.lightSong,
     song: {
@@ -468,6 +469,17 @@ export async function captureSongCheck(auth: AuthContext, workspaceId: string, p
       failed: light ? null : (song.meta.lightFailed ?? null),
     },
   };
+}
+
+/** The creator's "Generate the MP3 for this link": made now on the server (the panel follows it until it is ready). */
+export async function lightGenerate(auth: AuthContext, workspaceId: string, projectId: string, input: z.infer<typeof lightDoneSchema>, kind: CaptureKind) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const song = await lightSong(projectId, input.assetId);
+  // A failed try is tried again on request.
+  if (song.meta.lightFailed) await sql`UPDATE studio_assets SET meta = meta - 'lightFailed' WHERE id = ${song.id}`;
+  void queueLightCopy(song.id, { force: true });
+  return captureSongCheck(auth, workspaceId, projectId, kind);
 }
 
 /** Where the creator's MP3 version of the song goes (beside the song: it becomes its light copy). */
@@ -529,6 +541,11 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
     plan = guide.parts;
     general = guide.general;
   }
+  // Never a link that makes the phone download the big file (a WAV can take hours on mobile data):
+  // the panel asks first (generate the MP3, or upload one), so this only stops an old page.
+  if (!lightOf(songAsset) && needsLight(songAsset)) {
+    throw AppError.conflict('This song needs an MP3 for the link first: generate one or upload your MP3 (the panel shows both), then send again.');
+  }
   // One capture of each kind per character at a time: an earlier one still out is closed.
   await sql`UPDATE mv_captures SET status = 'CANCELED', previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END, token = NULL, updated_at = now()
     WHERE project_id = ${projectId} AND character_id = ${characterId} AND kind = ${kind} AND status IN ('OPEN', 'REVIEWING', 'RETAKES', 'EXPIRED')`;
@@ -539,8 +556,6 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
       now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${songKey}, ${json(plan)}, ${json({ general })})
     RETURNING *`;
   await singerInvite(row!, token);
-  // Sent without a light copy: one is made now when the platform makes them (the page picks it up when it opens).
-  if (!lightOf(songAsset) && needsLight(songAsset)) queueLightCopy(songAsset.id);
   logger.info({ projectId, characterId, kind, parts: plan.length }, 'capture link sent');
   return listCaptures(auth, workspaceId, projectId);
 }
@@ -685,21 +700,23 @@ const views = new Map<string, { version: string; at: number; view: SingerView }>
 type SingerView = Awaited<ReturnType<typeof buildView>>;
 
 /** What the singer's page shows. */
-export async function publicCapture(token: string): Promise<SingerView> {
-  const [head] = await sql<{ updatedAt: Date; status: string; open: boolean; waiting: boolean }[]>`
-    SELECT updated_at, status, (status = 'OPEN' AND expires_at > now() - ${SEND_GRACE_MINUTES} * interval '1 minute') AS open,
+export async function publicCapture(token: string): Promise<SingerView & { songPreparing?: boolean }> {
+  const [head] = await sql<{ updatedAt: Date; status: string; open: boolean; waiting: boolean; songKey: string }[]>`
+    SELECT updated_at, status, song_key, (status = 'OPEN' AND expires_at > now() - ${SEND_GRACE_MINUTES} * interval '1 minute') AS open,
       (status = 'REVIEWING' OR EXISTS (SELECT 1 FROM jsonb_each(takes) AS take WHERE take.value->>'status' = 'CHECKING')) AS waiting
     FROM mv_captures WHERE token = ${token}`;
   if (!head) return buildView(token);
   const version = `${head.updatedAt.getTime()}:${head.status}:${head.open}:${head.waiting ? Math.floor(Date.now() / 120_000) : ''}`;
+  // Never cached: the page waits on it before loading the song (the light MP3 being made, seconds).
+  const songPreparing = head.open ? await lightPreparing(head.songKey).catch(() => false) : false;
   const kept = views.get(token);
-  if (kept && kept.version === version && Date.now() - kept.at < VIEW_TTL_MS) return kept.view;
+  if (kept && kept.version === version && Date.now() - kept.at < VIEW_TTL_MS) return { ...kept.view, songPreparing };
   const view = await buildView(token);
   views.delete(token);
   views.set(token, { version, at: Date.now(), view });
   // The oldest go first (a Map keeps insertion order).
   while (views.size > 500) views.delete(views.keys().next().value!);
-  return view;
+  return { ...view, songPreparing };
 }
 
 async function buildView(token: string) {
@@ -768,7 +785,9 @@ async function buildView(token: string) {
 /** The song, through the API (same CORS as every call): the page decodes it to play it loud and sample-exact. */
 export async function captureSong(token: string) {
   const row = await openRow(token, true);
-  // The light MP3 copy when there is one; the song itself when the copy is missing.
+  // The light MP3 copy; a song still without one gets it now (seconds on the server, not hours on a phone).
+  // (The page waits for it first; this short wait covers a page that did not, under its 20 s stall limit.)
+  await ensureLightCopy(row.songKey, 15_000);
   const playable = await playableKey(row.songKey);
   const object = (playable.light ? await getObjectStream(playable.key) : null) ?? (await getObjectStream(row.songKey));
   if (!object) throw AppError.notFound('Song');

@@ -7,8 +7,10 @@
  *   AUTO         (super admin setting, studio settings `capture.lightSong`) the song is converted in
  *                the background after upload, after a mix render, or the first time the capture panel
  *                asks about it (songs uploaded before this existed)
- *   ASK          the creator is asked to upload an MP3 version before sending a link; optional, with a
- *                warning that the person will wait for the big file
+ *   ASK          nothing in advance
+ *   always       a link is never sent without a light copy: the capture panel's modal generates one
+ *                (forced) or takes the creator's own MP3; a link opened on a song still without one gets
+ *                it made on the server first (lightPreparing: the page waits seconds, not hours)
  *
  * The copy sits beside the song (`<song key>.light.mp3`), named in the song's meta (lightKey,
  * lightSize, lightBy). Capture links keep the song's own key as their identity (vibe recordings are
@@ -70,14 +72,17 @@ async function setLight(assetId: string, patch: Partial<AssetRow['meta']>, drop:
 }
 
 /**
- * Converts the song to its light MP3 in the background (AUTO), once. Never throws: a failure is noted
- * on the song (the capture panel shows it and offers an upload instead).
+ * Converts the song to its light MP3 in the background, once at a time. On its own only when the
+ * platform makes them (AUTO); `force` when someone asked for it (the creator's "Generate the MP3", or a
+ * link opened on a song still without one). Never throws: a failure is noted on the song (the capture
+ * panel shows it and offers an upload instead).
  */
-export function queueLightCopy(assetId: string): void {
-  if (converting.has(assetId)) return;
+export function queueLightCopy(assetId: string, options: { force?: boolean } = {}): Promise<void> {
+  const running = converting.get(assetId);
+  if (running) return running;
   const job = (async () => {
     const { capture } = await getStudioSettings();
-    if (capture.lightSong !== 'AUTO') return;
+    if (!options.force && capture.lightSong !== 'AUTO') return;
     const [asset] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${assetId} AND status = 'READY'`;
     if (!asset?.key || lightOf(asset) || !needsLight(asset)) return;
     await makeLightCopy(asset);
@@ -88,6 +93,33 @@ export function queueLightCopy(assetId: string): void {
     })
     .finally(() => converting.delete(assetId));
   converting.set(assetId, job);
+  return job;
+}
+
+/**
+ * For a link's page: true while the song's light copy is being made (the page waits for it, then loads
+ * the light copy, rather than the big file). Opening the page starts it when there is none.
+ */
+export async function lightPreparing(songKey: string): Promise<boolean> {
+  const [asset] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE key = ${songKey} AND status = 'READY' LIMIT 1`;
+  if (!asset || lightOf(asset) || !needsLight(asset)) return false;
+  // A copy that failed before is not retried on every refresh (the page then plays the song as it is).
+  if (!converting.has(asset.id) && asset.meta.lightFailed) return false;
+  void queueLightCopy(asset.id, { force: true });
+  return converting.has(asset.id);
+}
+
+/**
+ * A link opened on a song that still has no light copy (sent before this existed): the copy is made
+ * now, on the server (seconds), rather than the phone downloading the big file for minutes or hours.
+ * Waits up to `waitMs`; past that the song plays as it is.
+ */
+export async function ensureLightCopy(songKey: string, waitMs: number): Promise<void> {
+  const [asset] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE key = ${songKey} AND status = 'READY' LIMIT 1`;
+  if (!asset || lightOf(asset) || !needsLight(asset)) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([queueLightCopy(asset.id, { force: true }), new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
+  clearTimeout(timer);
 }
 
 async function makeLightCopy(asset: AssetRow): Promise<void> {
@@ -99,11 +131,6 @@ async function makeLightCopy(asset: AssetRow): Promise<void> {
     // Stereo 44.1 kHz, tags and cover art dropped; the Xing header lets browsers seek it exactly.
     await ffmpeg(['-i', source, '-vn', '-map_metadata', '-1', '-ac', '2', '-ar', '44100', '-c:a', 'libmp3lame', '-b:a', LIGHT_BITRATE, '-write_xing', '1', output]);
     const { size } = await stat(output);
-    // Never "lighter" than the song itself (a small MP3 already): nothing to gain.
-    if (size >= Number(asset.size)) {
-      await setLight(asset.id, {}, ['lightFailed']);
-      return;
-    }
     const key = lightKeyFor(asset.key);
     await uploadFile(key, output, 'audio/mpeg');
     // Counted with the creator's files; over their storage the copy is dropped (the song still plays).

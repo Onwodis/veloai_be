@@ -900,7 +900,7 @@ export async function buildMix(auth: AuthContext, workspaceId: string, project: 
   try {
     const seconds = await charged(auth, workspaceId, project.id, 'MV_MIX', costs.mvMix, `Music video · ${project.title.slice(0, 50)}: mix render`, () => renderMix(song.key, edits, layerKeys, key));
     await sql`UPDATE studio_assets SET key = ${key}, status = 'READY', meta = ${json({ durationSec: +seconds.toFixed(3) })} WHERE id = ${mix!.id}`;
-    queueLightCopy(mix!.id);
+    void queueLightCopy(mix!.id);
   } catch (error) {
     await sql`DELETE FROM studio_assets WHERE id = ${mix!.id}`;
     throw error;

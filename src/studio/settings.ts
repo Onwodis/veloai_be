@@ -120,7 +120,8 @@ export const studioSettingsSchema = z.strictObject({
    * Capture links (lip sync and vibe, be/src/musicvideo/lightSong.ts): the phone downloads the whole
    * song before the first part, so it gets a light MP3 copy (128 kbps).
    *   AUTO  a song that is not an MP3 (or a very big one) is converted in the background after upload
-   *   ASK   the creator is asked to upload an MP3 version before sending a link (optional, with a warning)
+   *   ASK   nothing in advance: sending a link on a song without one asks the creator to generate it
+   *         then or pick their own MP3 (a link never goes out with the big file)
    */
   capture: z.strictObject({
     lightSong: z.enum(['AUTO', 'ASK']),

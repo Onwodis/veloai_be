@@ -418,6 +418,11 @@ musicVideoRouter.post('/:projectId/captures/song/light', validate({ params: proj
   const { workspaceId, projectId } = p(res, projectParams);
   return await capture.lightUploadUrl(requireAuth(req), workspaceId, projectId, validBody(req, capture.lightUploadSchema));
 }));
+musicVideoRouter.post('/:projectId/captures/song/light/generate', validate({ params: projectParams, body: capture.lightGenerateSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const body = validBody(req, capture.lightGenerateSchema);
+  return { check: await capture.lightGenerate(requireAuth(req), workspaceId, projectId, body, body.kind) };
+}));
 musicVideoRouter.post('/:projectId/captures/song/light/done', validate({ params: projectParams, body: capture.lightDoneSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
   return await capture.lightUploadDone(requireAuth(req), workspaceId, projectId, validBody(req, capture.lightDoneSchema));
