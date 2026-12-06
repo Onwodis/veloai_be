@@ -17,6 +17,7 @@ import { syncCraftLibrary } from './studio/craft.js';
 import { purgeExpiredBin } from './studio/service.js';
 import { runStorageLifecycle } from './storage/lifecycle.js';
 import { sweepDeadUploads } from './storage/deadUploads.js';
+import { syncAllStoredCards } from './musicvideo/lyricVideo.js';
 import { sweepOffers } from './handover/service.js';
 import { expireTrials } from './billing/trial.js';
 import { recoverPrologues } from './musicvideo/prologue.js';
@@ -183,6 +184,13 @@ async function main(): Promise<void> {
     description: 'Paid storage: renewal reminders before a pack ends, over-quota warnings, and removal of the oldest generated files after the grace period',
     intervalMs: HOUR,
     run: runStorageLifecycle,
+  });
+  scheduleJob({
+    name: 'sync-lyric-video-lyrics',
+    description: 'Makes each project’s lyrics follow its lyric video’s arranged cards (words, line breaks, timing); a no-op once they match',
+    intervalMs: 24 * HOUR,
+    runOnBoot: true,
+    run: syncAllStoredCards,
   });
   scheduleJob({
     name: 'sweep-dead-uploads',

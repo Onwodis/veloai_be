@@ -480,6 +480,48 @@ async function asPhrases(row: CaptureRow): Promise<CaptureRow> {
 }
 
 /**
+ * The project's lyrics changed (a fix in the lyric video or the Lyrics editor): links already sent
+ * show the new words, line breaks and timing in every part nothing was recorded or corrected on yet
+ * (same part, its span widened when a line now runs past it). Recorded parts keep what was sung to.
+ */
+export async function followLyrics(projectId: string): Promise<number> {
+  const rows = await sql<CaptureRow[]>`SELECT * FROM mv_captures WHERE project_id = ${projectId} AND status IN ('OPEN', 'RETAKES')`;
+  if (!rows.length) return 0;
+  const [mv] = await sql<{ lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null }[]>`SELECT lyrics FROM mv_projects WHERE project_id = ${projectId}`;
+  const lyrics = mv?.lyrics?.lines ?? [];
+  if (!lyrics.some((line) => line.text.trim())) return 0;
+  const words = mv?.lyrics?.words ?? [];
+  const arranged = await arrangedLyricRows(projectId).catch(() => null);
+  const shape = (lines: readonly CaptureLine[]): string => JSON.stringify(lines.map((line) => [line.text, +line.start.toFixed(2), +line.end.toFixed(2)]));
+  let updated = 0;
+  for (const row of rows) {
+    const touched = new Set((row.lyricFixes ?? []).map((fix) => fix.part));
+    let changed = false;
+    const parts = row.parts.map((part, at) => {
+      if (row.takes[String(part.index)] || touched.has(part.index)) return part;
+      // This part's lines now: from its first sung line to the next part's (the count-in before a part is not its own).
+      const firstOf = (item: (typeof row.parts)[number] | undefined): number | null => (item?.lines[0] ? Math.min(...item.lines.map((line) => line.start)) : null);
+      const from = (firstOf(part) ?? part.from) - 0.3;
+      const until = (firstOf(row.parts[at + 1]) ?? Number.POSITIVE_INFINITY) - 0.3;
+      const own = lyrics.map((line, source) => ({ ...line, source })).filter((line) => line.text.trim() && line.start >= from && line.start < until);
+      if (!own.length) return part;
+      const sources = new Set(own.map((line) => line.source));
+      const rowsHere = (arranged ?? []).filter((item) => sources.has(item.source) && item.start >= from && item.start < until);
+      const lines = singerLines(own, words, rowsHere.length ? rowsHere : null);
+      if (shape(lines) === shape(part.lines)) return part;
+      changed = true;
+      const last = Math.max(...lines.map((line) => line.end));
+      return { ...part, lines, to: Math.max(part.to, +(last + 0.5).toFixed(2)) };
+    });
+    if (!changed) continue;
+    await sql`UPDATE mv_captures SET parts = ${json(parts)}, updated_at = now() WHERE id = ${row.id} AND status IN ('OPEN', 'RETAKES')`;
+    updated += 1;
+  }
+  if (updated) logger.info({ projectId, captures: updated }, 'capture links follow the new lyrics');
+  return updated;
+}
+
+/**
  * The page asks every few seconds while a part is checked: the view is kept per link and rebuilt
  * only when the row changed (one small read per ask instead of the row, the project, the owner and
  * a signed URL). While a check or review runs it is rebuilt at least every two minutes, which is

@@ -37,6 +37,7 @@ import { phrasesOf, type Phrase } from './phrases.js';
 import { readSong, type SongReading } from './songReading.js';
 import { linesIn, songContext } from './songmap.js';
 import { exportTitle } from '../utils/exportTitle.js';
+import { cardsFollow, lyricsFromCards, songMapping, type SyncCard } from './lyricSync.js';
 
 const id = z.string().trim().min(1).max(40);
 export const lyricVideoPlanSchema = z.strictObject({
@@ -357,6 +358,8 @@ export function lyricVideoStatus(value: unknown): { status: Stored['status']; re
 /** Everything the lyric video editor and player need. */
 export async function lyricVideoView(auth: AuthContext, workspaceId: string, projectId: string) {
   await access(auth, workspaceId, false);
+  // Cards from before the lyrics followed them: synced first, so the lines below are the cards' own.
+  await syncStoredCards(projectId);
   const { project, mv } = await load(workspaceId, projectId);
   const [context, state] = await Promise.all([songContext(projectId), stored(projectId)]);
   const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
@@ -494,9 +497,90 @@ export async function saveLyricVideoPlan(auth: AuthContext, workspaceId: string,
   if (!scenes.length) throw AppError.badRequest('A lyric video needs at least one scene.');
   const state = await stored(projectId);
   const status = state.output ? 'RENDERED' : 'DRAFT';
-  await saveStored(projectId, { ...state, status, plan: { ...plan, scenes }, skippedAt: null });
+  let cards = plan.cards ?? null;
+  let lyricsChanged = false;
+  // The cards are the project's lyrics (lyricSync.ts): a correction made here reaches every scene, the film and the capture links.
+  if (cards?.length) {
+    try {
+      const { lyrics, map } = await songMapping(projectId);
+      const synced = lyricsFromCards(lyrics, cards, (state.plan?.cards as SyncCard[] | null | undefined) ?? null, map);
+      if (synced) {
+        cards = synced.cards as typeof cards;
+        if (synced.changed) {
+          await sql`UPDATE mv_projects SET lyrics = ${json(synced.lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
+          lyricsChanged = true;
+        }
+      }
+    } catch (error) {
+      logger.warn({ err: error, projectId }, 'lyric video cards not synced to the lyrics');
+    }
+  }
+  await saveStored(projectId, { ...state, status, plan: { ...plan, scenes, cards }, skippedAt: null });
+  if (lyricsChanged) await lyricsMoved(projectId);
   // Saved as the artist edits (every second or so): just the new status, not the whole view.
-  return { status };
+  return { status, lyricsChanged };
+}
+
+/**
+ * Cards saved before the two were one arrangement: the project's lyrics take the cards' words, line
+ * breaks and timing (once; a no-op when they already match). On opening the lyric video, and for
+ * every project at start-up and daily (server.ts). True when the lyrics changed.
+ */
+export async function syncStoredCards(projectId: string): Promise<boolean> {
+  try {
+    const state = await stored(projectId);
+    const cards = state.plan?.cards;
+    if (!state.plan || !cards?.length) return false;
+    const { lyrics, map } = await songMapping(projectId);
+    const synced = lyricsFromCards(lyrics, cards as SyncCard[], cards as SyncCard[], map);
+    if (!synced?.changed) return false;
+    await sql`UPDATE mv_projects SET lyrics = ${json(synced.lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
+    await saveStored(projectId, { ...state, plan: { ...state.plan, cards: synced.cards as typeof cards } });
+    await lyricsMoved(projectId);
+    logger.info({ projectId, lines: synced.lyrics.lines.length }, 'project lyrics now follow the lyric video');
+    return true;
+  } catch (error) {
+    logger.warn({ err: error, projectId }, 'lyric video cards not synced to the lyrics');
+    return false;
+  }
+}
+
+export async function syncAllStoredCards(): Promise<string> {
+  const rows = await sql<{ projectId: string }[]>`
+    SELECT project_id FROM mv_projects WHERE jsonb_typeof(lyric_video->'plan'->'cards') = 'array' AND jsonb_array_length(lyric_video->'plan'->'cards') > 0`;
+  let changed = 0;
+  for (const row of rows) if (await syncStoredCards(row.projectId)) changed += 1;
+  return `${changed} of ${rows.length} lyric video project(s) synced to their lyrics`;
+}
+
+/** After the lyrics changed: every scene's words and the open capture links follow. */
+async function lyricsMoved(projectId: string): Promise<void> {
+  await refreshSceneLyrics(projectId);
+  // Imported here: capture.ts imports this module.
+  const { followLyrics } = await import('./capture.js');
+  await followLyrics(projectId).catch((error: unknown) => logger.warn({ err: error, projectId }, 'capture links not updated to the lyrics'));
+}
+
+/**
+ * The project's lyrics were edited elsewhere (the Lyrics editor): the arranged cards follow
+ * (lyricSync.cardsFollow), then the capture links. Never throws.
+ */
+export async function lyricsEdited(projectId: string, before: Lyrics['lines']): Promise<void> {
+  try {
+    const state = await stored(projectId);
+    const cards = state.plan?.cards;
+    if (state.plan && cards?.length) {
+      const { lyrics, map } = await songMapping(projectId);
+      const [row] = await sql<{ songStart: number | null }[]>`SELECT (brief->>'songStart')::float8 AS song_start FROM studio_projects WHERE id = ${projectId}`;
+      const spanStart = Math.max(0, row?.songStart ?? 0);
+      const span = { start: spanStart, end: Math.max(spanStart + 5, ...cards.map((card) => card.end), ...(state.plan.scenes ?? []).map((scene) => scene.end)) };
+      const next = cardsFollow(cards as SyncCard[], before, lyrics?.lines ?? [], map, span);
+      if (next) await saveStored(projectId, { ...state, plan: { ...state.plan, cards: next as typeof cards } });
+    }
+  } catch (error) {
+    logger.warn({ err: error, projectId }, 'lyric video cards did not follow the lyrics');
+  }
+  await lyricsMoved(projectId);
 }
 
 /** Skip the stage (or bring it back). */

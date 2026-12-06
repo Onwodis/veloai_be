@@ -51,7 +51,7 @@ import { TEXT_TEMPLATES } from '../media/textfx.js';
 import { checkContent, isContentFlag } from '../studio/contentCheck.js';
 import { sharedFromView } from './characterShare.js';
 import { lessonsForDirector } from '../studio/lessons.js';
-import { lyricVideoStatus, refreshSceneLyrics } from './lyricVideo.js';
+import { lyricsEdited, lyricVideoStatus } from './lyricVideo.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -853,8 +853,8 @@ export async function updateLyrics(auth: AuthContext, workspaceId: string, proje
   const { mv } = await load(workspaceId, projectId);
   const lyrics: Lyrics = { text: lines.map((line) => line.text).join('\n'), lines, language: mv.lyrics?.language ?? null, languages: mv.lyrics?.languages ?? null, voice: mv.lyrics?.voice ?? null, engine: mv.lyrics ? `${mv.lyrics.engine} + artist edits` : 'artist', words: mv.lyrics?.words ?? null };
   await sql`UPDATE mv_projects SET lyrics = ${json(lyrics)}, updated_at = now() WHERE project_id = ${projectId}`;
-  // One source of truth: every scene's "words under it" follow the edit (the lyric video reads them live).
-  await refreshSceneLyrics(projectId);
+  // One source of truth: the lyric video's cards, every scene's "words under it" and the open capture links follow the edit.
+  await lyricsEdited(projectId, mv.lyrics?.lines ?? []);
   return view(auth, workspaceId, projectId);
 }
 
