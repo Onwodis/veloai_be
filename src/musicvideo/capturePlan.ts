@@ -322,6 +322,22 @@ export interface MouthTrack {
   brow: number[];
   /** 1 when one face was found in the frame, 0 when not (turned away, out of frame, dark). */
   face: number[];
+  /*
+   * The head and the rest of the face (newer pages; older takes have none): what the neck does and
+   * the feeling on the face, so the singing shots move like this singer, not only their mouth.
+   */
+  /** Head turned left / right, degrees (from the face's 3D pose). */
+  yaw?: number[] | undefined;
+  /** Head up / down, degrees (nods). */
+  pitch?: number[] | undefined;
+  /** Head leaning to a shoulder, degrees (tilt). */
+  roll?: number[] | undefined;
+  /** Eyes closed (eyeBlink, 0-1). */
+  blink?: number[] | undefined;
+  /** Brows knitted down (browDown, 0-1): intensity, hurt, anger. */
+  frown?: number[] | undefined;
+  /** Eyes narrowed (eyeSquint, 0-1): intensity, a real smile. */
+  squint?: number[] | undefined;
 }
 
 /** Recording time (s) → song time of the part: the song started `offset` s into the recording. */
@@ -540,6 +556,127 @@ export function mouthNote(words: readonly WordMouth[], peak: number, widest: num
   return parts.slice(0, 3).join(', ');
 }
 
+/** What the head and face did on a line, measured (needs the head series: newer pages). */
+export interface LineFace {
+  /** Degrees the head moved up and down (nodding), and side to side (turning). */
+  nod: number;
+  turn: number;
+  /** Its lean to a shoulder, degrees (absolute). */
+  tilt: number;
+  /** Share of the line sung with the eyes closed. */
+  eyesClosed: number;
+  /** Brows lifted (pleading, longing), knitted (intensity), smiling (0-1, a strong moment on the line). */
+  brow: number;
+  frown: number;
+  smile: number;
+  /** The feeling the face shows, in a word or two. */
+  emotion: string;
+  /** For the video model: "aching: head nods with the beat, eyes close, brows lift". */
+  note: string;
+}
+
+/** How the singer moves over the whole take. */
+export interface MotionProfile {
+  nodsPerMin: number;
+  /** Typical head movement while singing (degrees, up-down and side to side together). */
+  headRange: number;
+  /** Their usual lean (degrees, absolute). */
+  tilt: number;
+  /** Share of the singing with the eyes closed. */
+  eyesClosed: number;
+  /** The feelings the face showed, most first (share of lines). */
+  emotions: { label: string; share: number }[];
+  note: string;
+}
+
+const hasHead = (track: MouthTrack): boolean => Boolean(track.pitch?.length === track.t.length && track.yaw?.length === track.t.length);
+const range = (values: number[]): number => (values.length < 3 ? 0 : percentile(values, 0.9) - percentile(values, 0.1));
+const pick = (series: number[] | undefined, indexes: readonly number[]): number[] => (series ? indexes.map((index) => series[index]!).filter((value) => Number.isFinite(value)) : []);
+
+/** The feeling on a face from its strongest moments on a line. */
+export function emotionOf(face: { smile: number; brow: number; frown: number; squint: number; eyesClosed: number }): string {
+  if (face.smile >= 0.35) return face.brow >= 0.3 ? 'joyful' : 'warm';
+  if (face.frown >= 0.35 && face.squint >= 0.3) return 'fierce';
+  if (face.frown >= 0.3) return 'intense';
+  if (face.brow >= 0.35 && face.eyesClosed >= 0.3) return 'aching';
+  if (face.brow >= 0.35) return 'pleading';
+  if (face.eyesClosed >= 0.4) return 'lost in the song';
+  return 'calm';
+}
+
+/** Per line (same order as the part's lines): the head, eyes and brows, measured; null without the head series. */
+export function lineFaces(track: MouthTrack, lines: readonly CaptureLine[], timing: Timing, lags?: readonly (number | null | undefined)[]): LineFace[] | null {
+  if (!hasHead(track)) return null;
+  return lines.map((line, lineIndex) => {
+    const lag = lags?.[lineIndex] ?? timing.lag;
+    const toRec = (song: number): number => song - timing.from + timing.offset + lag;
+    const samples = during(track, toRec(line.start) - 0.1, toRec(line.end) + 0.2);
+    const strong = (series: number[] | undefined): number => round2(percentile(pick(series, samples), 0.8));
+    const blink = pick(track.blink, samples);
+    const face = {
+      nod: Math.round(range(pick(track.pitch, samples))),
+      turn: Math.round(range(pick(track.yaw, samples))),
+      tilt: Math.round(Math.abs(percentile(pick(track.roll, samples), 0.5))),
+      eyesClosed: round2(blink.length ? blink.filter((value) => value >= 0.5).length / blink.length : 0),
+      brow: strong(track.brow),
+      frown: strong(track.frown),
+      smile: strong(track.smile),
+    };
+    const emotion = emotionOf({ ...face, squint: strong(track.squint) });
+    const parts: string[] = [];
+    if (face.nod >= 8) parts.push(face.nod >= 18 ? 'head nods hard with the beat' : 'head nods with the beat');
+    if (face.turn >= 12) parts.push('turns the head side to side');
+    if (face.tilt >= 7) parts.push('head tilted to one side');
+    if (face.eyesClosed >= 0.3) parts.push(face.eyesClosed >= 0.6 ? 'eyes closed through the line' : 'eyes close on the long notes');
+    if (face.brow >= 0.35) parts.push('brows lift');
+    if (face.frown >= 0.3) parts.push('brows knit');
+    if (!parts.length) parts.push(face.nod < 3 && face.turn < 4 ? 'head held still' : 'small, natural head movement');
+    return { ...face, emotion, note: `${emotion}: ${parts.slice(0, 3).join(', ')}` };
+  });
+}
+
+/** The whole take's movement: nods a minute, how much the head moves, the usual lean, eyes, feelings. */
+export function motionProfile(track: MouthTrack, faces: readonly LineFace[] | null): MotionProfile | null {
+  if (!hasHead(track) || !faces?.length) return null;
+  const seen = track.t.map((_, index) => index).filter((index) => track.face[index]);
+  const pitch = pick(track.pitch, seen);
+  // Nods: up-down swings of 4 degrees or more (each nod is a down and an up).
+  let swings = 0;
+  let turn = pitch[0] ?? 0;
+  let direction = 0;
+  for (const value of pitch) {
+    if (direction === 0) {
+      if (Math.abs(value - turn) >= 4) {
+        direction = value > turn ? 1 : -1;
+        turn = value;
+        swings += 1;
+      }
+    } else if (direction > 0 ? value > turn : value < turn) {
+      turn = value;
+    } else if (Math.abs(value - turn) >= 4) {
+      direction = -direction;
+      turn = value;
+      swings += 1;
+    }
+  }
+  const seconds = seen.length ? (track.t[seen.at(-1)!]! - track.t[seen[0]!]!) / 1000 : 0;
+  const nodsPerMin = seconds > 5 ? Math.round((swings / 2 / seconds) * 60) : 0;
+  const middle = (values: number[]): number => (values.length ? [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]! : 0);
+  const headRange = Math.round(middle(faces.map((face) => Math.hypot(face.nod, face.turn))));
+  const tilt = Math.round(middle(faces.map((face) => face.tilt)));
+  const eyesClosed = round2(faces.reduce((sum, face) => sum + face.eyesClosed, 0) / faces.length);
+  const counts = new Map<string, number>();
+  for (const face of faces) counts.set(face.emotion, (counts.get(face.emotion) ?? 0) + 1);
+  const emotions = [...counts.entries()].map(([label, count]) => ({ label, share: round2(count / faces.length) })).sort((a, b) => b.share - a.share);
+  const parts: string[] = [];
+  parts.push(nodsPerMin >= 25 ? `nods with the beat a lot (about ${nodsPerMin} a minute)` : nodsPerMin >= 8 ? `nods with the beat (about ${nodsPerMin} a minute)` : 'keeps the head fairly still');
+  if (headRange >= 15) parts.push('big, free head movement');
+  if (tilt >= 7) parts.push('a habitual head tilt');
+  if (eyesClosed >= 0.25) parts.push(`eyes closed on about ${Math.round(eyesClosed * 100)}% of the lines`);
+  const feel = emotions.slice(0, 2).map((item) => item.label).join(', then ');
+  return { nodsPerMin, headRange, tilt, eyesClosed, emotions, note: `Mostly ${feel}; ${parts.join(', ')}.` };
+}
+
 /** What the character keeps from an approved capture: a still and a note per sung line. */
 export interface CharacterCapture {
   captureId: string;
@@ -550,7 +687,11 @@ export interface CharacterCapture {
     note: string;
     /** Measured from the singer's face: how wide (0-1 of their own widest) and the shapes in words. */
     mouth?: { open: number; relative: number; note: string } | undefined;
+    /** Measured head, eyes and brows on the line, and its feeling. */
+    face?: { emotion: string; note: string } | undefined;
   }[];
+  /** How they move over the whole capture: nods, head range, lean, eyes, feelings (newer captures). */
+  motion?: MotionProfile | undefined;
   /** How wide this singer opens when they sing (raw jawOpen, 0-1), measured over the whole capture. */
   articulation?: number | undefined;
   /** The singer's lips lead (positive ms) or trail their voice: real singers shape words just before the sound. */
@@ -567,8 +708,11 @@ export function captureFor(capture: CharacterCapture | null | undefined, matches
   return {
     stills: lines.map((line) => line.still),
     notes: lines
-      .filter((line) => line.note.trim() || line.mouth?.note)
-      .map((line) => `On “${line.text.slice(0, 80)}”: ${[line.note.trim(), line.mouth?.note ? `measured mouth: ${line.mouth.note}` : ''].filter(Boolean).join('; ')}`),
+      .filter((line) => line.note.trim() || line.mouth?.note || line.face?.note)
+      .map(
+        (line) =>
+          `On “${line.text.slice(0, 80)}”: ${[line.note.trim(), line.mouth?.note ? `measured mouth: ${line.mouth.note}` : '', line.face?.note ? `head and face: ${line.face.note}` : ''].filter(Boolean).join('; ')}`,
+      ),
     ...(articulation !== undefined ? { articulation: Math.round(articulation * 100) / 100 } : {}),
   };
 }

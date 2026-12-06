@@ -247,7 +247,7 @@ export function captureInviteMail(params: {
   const heading = again ? 'A few parts to sing again' : `${params.from} invites you to a performance capture`;
   const list = again ? params.retakes!.map((item) => `Part ${item.part + 1}: ${item.reason}`).join(' · ') : '';
   const intro = again
-    ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. Your earlier link no longer works. This one gives you ${windowText(params.minutes)} to record those parts; nothing else about the video is on a clock.`
+    ? `Thanks for recording “${params.project}”. The director checked every part and needs ${params.retakes!.length} again: ${list}. It is the same link as before (if the page is still open, the parts are already waiting there). Everything you passed is kept; only these parts are asked for.`
     : `For the music video “${params.project}”, record yourself singing along to the song on camera, in ${params.parts} short part${params.parts === 1 ? '' : 's'}. ` +
       `It guides how your face and lips move in the singing shots (your look on screen comes from your casting photos). Use a phone or laptop with a camera, wear headphones, face a window or a lamp. ` +
       `This link gives you ${windowText(params.minutes)} from this email to record the singing guide (about ${Math.max(5, params.parts * 2)} minutes of actual singing). That window is only for the recording: the video itself is made afterwards, with no deadline for you.${params.message ? ` Note from ${params.from}: ${params.message}` : ''}`;

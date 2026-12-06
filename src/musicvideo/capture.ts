@@ -51,7 +51,7 @@ import type { AssetRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { arrangedLyricRows } from './lyricVideo.js';
-import { expectedVoicing, isWall, lineDensity, lineMouths, lineTimings, mouthActivity, mouthMatch, planParts, replacePhrase, singerLines, voicedFrames, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineMouth, type LineTiming, type MouthSync, type MouthTrack } from './capturePlan.js';
+import { expectedVoicing, isWall, lineDensity, lineFaces, lineMouths, lineTimings, motionProfile, mouthActivity, mouthMatch, planParts, replacePhrase, singerLines, voicedFrames, voicingMatch, type CaptureLine, type CapturePart, type CharacterCapture, type LineFace, type LineMouth, type LineTiming, type MotionProfile, type MouthSync, type MouthTrack } from './capturePlan.js';
 export type { CharacterCapture } from './capturePlan.js';
 import { access, charged, load, loadCharacter, updateLyrics } from './service.js';
 
@@ -107,6 +107,8 @@ export interface TakeState {
   mouth?: { sync: MouthSync; lines: Omit<LineMouth, 'words'>[] } | undefined;
   /** Each line's own timing (same order as the part's lines), from the lips when readable, else the voice. */
   timing?: LineTiming[] | undefined;
+  /** The head, eyes and brows on each line and over the take (newer pages send the head series). */
+  face?: { lines: LineFace[]; motion: MotionProfile | null } | undefined;
 }
 
 /** A singer's correction to a line's words (mv_captures.lyric_fixes). */
@@ -171,10 +173,29 @@ export const startSchema = z.strictObject({
 export const consentSchema = z.strictObject({ name: z.string().trim().min(2).max(120) });
 export const uploadSchema = z.strictObject({ contentType: z.string().trim().min(1).max(100), size: z.number().int().positive() });
 const unit = z.array(z.number().min(0).max(1)).max(MOUTH_SAMPLES);
+const degrees = z.array(z.number().min(-180).max(180)).max(MOUTH_SAMPLES);
 /** The face read in the browser while the part was sung (capturePlan.MouthTrack). */
 const mouthSchema = z
-  .strictObject({ t: z.array(z.number().min(0).max(400_000)).max(MOUTH_SAMPLES), open: unit, round: unit, closed: unit, smile: unit, brow: unit, face: unit })
-  .refine((track) => [track.open, track.round, track.closed, track.smile, track.brow, track.face].every((series) => series.length === track.t.length), 'Every mouth series needs one value per sample.');
+  .strictObject({
+    t: z.array(z.number().min(0).max(400_000)).max(MOUTH_SAMPLES),
+    open: unit,
+    round: unit,
+    closed: unit,
+    smile: unit,
+    brow: unit,
+    face: unit,
+    // The head (degrees) and the rest of the face: newer pages send them.
+    yaw: degrees.optional(),
+    pitch: degrees.optional(),
+    roll: degrees.optional(),
+    blink: unit.optional(),
+    frown: unit.optional(),
+    squint: unit.optional(),
+  })
+  .refine(
+    (track) => [track.open, track.round, track.closed, track.smile, track.brow, track.face, track.yaw, track.pitch, track.roll, track.blink, track.frown, track.squint].every((series) => series === undefined || series.length === track.t.length),
+    'Every face series needs one value per sample.',
+  );
 export const doneSchema = z.strictObject({
   key: z.string().min(1).max(600),
   offsetMs: z.number().min(0).max(15_000),
@@ -591,10 +612,19 @@ async function buildView(token: string) {
               // Per line: the mouth as measured (for the page's line-by-line marks).
               mouth: take.mouth ? take.mouth.lines.map((line) => ({ relative: line.relative, mumbled: line.mumbled, note: line.note })) : null,
               lipSync: take.mouth ? Math.round(take.mouth.sync.agreement * 100) : null,
+              // What the camera read of their head, eyes and feeling (shown with the result: the video copies it).
+              feel: take.face?.motion?.note ?? null,
+              // Per line, when it was off the beat (for "how to sing it this time").
+              offBeat: (take.timing ?? []).flatMap((item, line) => (item.coverage >= 0.4 && Math.abs(item.lag) >= 0.3 ? [{ line, seconds: Math.round(item.lag * 10) / 10 }] : [])),
             }
           : null,
       };
     }),
+    /** The director's final review asked for these parts again (on this same link). */
+    retakes:
+      status === 'OPEN' && (row.review as unknown as Review | null)?.verdict === 'RETAKES'
+        ? ((row.review as unknown as Review).retakes ?? []).filter((item) => row.takes[String(item.part)]?.status !== 'OK').map((item) => ({ part: item.part, reason: item.reason, howTo: item.howTo }))
+        : [],
   };
 }
 
@@ -851,6 +881,9 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
       return own && own.coverage >= 0.4 ? own.lag : lag;
     };
     const mouths = track && readable ? lineMouths(track, part.lines, { from: part.from, offset, lag }, part.lines.map((_, index) => lineLag(index))) : null;
+    // The head, eyes and brows on each line, and how the singer moves over the take (the video's singing shots copy them).
+    const faces = track && readable ? lineFaces(track, part.lines, { from: part.from, offset, lag }, part.lines.map((_, index) => lineLag(index))) : null;
+    const motion = track && faces ? motionProfile(track, faces) : null;
     // Lines sung clearly but off the beat by themselves (the take's overall lag is coached on its own).
     const offBeat = (timing ?? [])
       .map((item, index) => ({ ...item, line: part.lines[index]! }))
@@ -874,7 +907,12 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const blocks = await Promise.all(frames.map((key) => photoBlock(key)));
     const measured = (index: number): string => {
       const mouth = mouths?.[index];
-      return mouth ? ` (face tracking: jaw opened to ${Math.round(mouth.open * 100)}%, ${Math.round(mouth.relative * 100)}% of their widest${mouth.note ? `; ${mouth.note}` : ''})` : '';
+      const face = faces?.[index];
+      const parts = [
+        mouth ? `jaw opened to ${Math.round(mouth.open * 100)}%, ${Math.round(mouth.relative * 100)}% of their widest${mouth.note ? `; ${mouth.note}` : ''}` : '',
+        face ? `head nod ${face.nod}°, turn ${face.turn}°, tilt ${face.tilt}°, eyes closed ${Math.round(face.eyesClosed * 100)}%; ${face.note}` : '',
+      ].filter(Boolean);
+      return parts.length ? ` (face tracking: ${parts.join('; ')})` : '';
     };
     const { data: look } = await parse(
       'music-video',
@@ -917,11 +955,20 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     if (!visual && lipsClear && look.coach.trim()) reasons.push(look.coach.trim());
     else if (!visual && lipsClear) reasons.push('Keep your whole face in the oval, facing the camera, lit from the front, with nothing over your mouth.');
     if (readable && lips!.seen < 0.8 && reasons.length < 2) reasons.push('Your face left the frame for part of it: keep it inside the oval the whole time.');
-    const ok = inTime && visual;
+    // Never a loop without end: from the third try, a take with a clear face and a sung, mostly-in-time
+    // part is kept (the director works with it), with the note on what was off.
+    const usable = look.face && look.mouth && look.onePerson && (readable ? lips!.coverage >= 0.45 && lips!.agreement >= 0.45 : sync.coverage >= 0.4 && sync.agreement >= 0.45);
+    const accepted = !(inTime && visual) && take.attempts >= 3 && usable;
+    const ok = (inTime && visual) || accepted;
     // Passed, with room to grow: the quietest line by name.
     const small = mouths?.map((mouth, index) => ({ mouth, line: part.lines[index]! })).filter((item) => !item.mouth.mumbled && item.mouth.relative < 0.35 && item.line.text.split(/\s+/).length >= 3);
-    const polish = !look.expressive
+    const still = motion && motion.headRange < 4 && motion.nodsPerMin < 4;
+    const polish = accepted
+      ? `Kept after ${take.attempts} tries: ${reasons[0] ?? 'it is close enough'} ${env.BOT_NAME} will work with it.`
+      : !look.expressive
       ? 'Usable. Next time let the feeling show more in your eyes and brows.'
+      : still
+        ? 'Usable. Let your head move with the song next time (a nod on the beat, a tilt on the long notes): the video copies how you move.'
       : small?.length
         ? `Usable. Open a little wider on “${small[0]!.line.text.slice(0, 40)}” next time.`
         : offBeat.length
@@ -937,6 +984,7 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
       coach: ok ? polish : reasons.slice(0, 2).join(' '),
       ...(lips && mouths ? { mouth: { sync: lips, lines: mouths.map(({ words: _words, ...line }) => line) } } : {}),
       ...(timing ? { timing } : {}),
+      ...(faces ? { face: { lines: faces, motion } } : {}),
     });
   } catch (error) {
     logger.warn({ err: error, captureId, partIndex }, 'capture take check failed');
@@ -963,6 +1011,7 @@ async function reviewCapture(captureId: string): Promise<void> {
         (take.mouth
           ? `Face tracking: lips in time ${Math.round(take.mouth.sync.agreement * 100)}%, mouth moving on ${Math.round(take.mouth.sync.coverage * 100)}% of the words, opens to ${Math.round(take.mouth.sync.articulation * 100)}% on big notes; per line: ${take.mouth.lines.map((line) => `${Math.round(line.relative * 100)}%${line.mumbled ? ' (mumbled)' : ''}${line.note ? ` ${line.note}` : ''}`).join(' | ')}. `
           : '') +
+        (take.face?.motion ? `Head and face, measured: ${take.face.motion.note} Per line: ${take.face.lines.map((line) => line.note).join(' | ')}. ` : '') +
         `Line notes: ${(take.lineNotes ?? []).join(' | ')}`,
     );
   }
@@ -978,7 +1027,10 @@ async function reviewCapture(captureId: string): Promise<void> {
       ...images.flatMap((item, index) => [{ type: 'text' as const, text: `Frame ${index}: part ${item.part}, line ${item.line + 1}` }, blocks[index]!]),
     ],
   );
-  const retakes = data.verdict === 'RETAKES' ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
+  // Retakes go back on the SAME link (the singer is usually still on the page, which shows them at
+  // once); after AUTO_ROUNDS reviews the session is approved as it is (every part passed its own
+  // check): never a loop the singer can't get out of.
+  const retakes = data.verdict === 'RETAKES' && row.rounds < AUTO_ROUNDS ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
   const review: Review = { verdict: retakes.length ? 'RETAKES' : 'APPROVE', summary: data.summary, retakes, profile: data.profile, at: new Date().toISOString() };
   const merged = { ...((row.review as unknown as Record<string, unknown>) ?? {}), ...review };
 
@@ -987,14 +1039,15 @@ async function reviewCapture(captureId: string): Promise<void> {
       const take = row.takes[String(item.part)];
       if (take) await setTake(row.id, item.part, { ...take, status: 'REDO', coach: `${item.reason} ${item.howTo}`.trim() });
     }
-    await sql`UPDATE mv_captures SET review = ${json(merged)}, updated_at = now() WHERE id = ${row.id}`;
-    if (row.rounds < AUTO_ROUNDS) {
-      const token = await relink(row, retakes.map((item) => item.part), row.rounds + 1);
-      await singerInvite(await byId(row.id), token, retakes.map((item) => ({ part: item.part, reason: item.reason })));
-    } else {
-      // Enough rounds by email: the creator decides (Resend from the project).
-      await sql`UPDATE mv_captures SET status = 'RETAKES', token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END WHERE id = ${row.id}`;
-    }
+    const [reopened] = await sql<{ token: string | null }[]>`
+      UPDATE mv_captures SET status = 'OPEN', rounds = rounds + 1, review = ${json(merged)},
+        expires_at = GREATEST(COALESCE(expires_at, now()), now() + interval '45 minutes'), upload_grants = LEAST(upload_grants, ${UPLOAD_GRANTS - 20}), updated_at = now()
+      WHERE id = ${row.id} AND status = 'REVIEWING' RETURNING token`;
+    // In case they left the page: the same link, by email, with what to sing again.
+    const token = reopened?.token ?? (await relink(row, row.askParts, row.rounds + 1));
+    await singerInvite(await byId(row.id), token, retakes.map((item) => ({ part: item.part, reason: item.reason }))).catch((error: unknown) =>
+      logger.warn({ err: error, captureId: row.id }, 'retake email not sent'),
+    );
     return;
   }
 
@@ -1011,8 +1064,15 @@ async function reviewCapture(captureId: string): Promise<void> {
     if (!take?.frames) continue;
     for (const [index, line] of part.lines.slice(0, FRAMES_MAX).entries()) {
       const mouth = take.mouth?.lines[index];
+      const face = take.face?.lines[index];
       if (take.frames[index]) {
-        lines.push({ text: line.text, still: await copy(take.frames[index]!), note: take.lineNotes?.[index] ?? '', ...(mouth ? { mouth: { open: mouth.open, relative: mouth.relative, note: mouth.note } } : {}) });
+        lines.push({
+          text: line.text,
+          still: await copy(take.frames[index]!),
+          note: take.lineNotes?.[index] ?? '',
+          ...(mouth ? { mouth: { open: mouth.open, relative: mouth.relative, note: mouth.note } } : {}),
+          ...(face ? { face: { emotion: face.emotion, note: face.note } } : {}),
+        });
       }
     }
   }
@@ -1029,15 +1089,47 @@ async function reviewCapture(captureId: string): Promise<void> {
     articulation !== undefined
       ? ` Measured from their face: the jaw opens to about ${Math.round(articulation * 100)}% on the big notes (${articulation >= 0.45 ? 'a wide, open singer' : articulation >= 0.25 ? 'a natural, medium opening' : 'a small, close-mouthed delivery'})${leadMs !== undefined && Math.abs(leadMs) >= 30 ? `, lips ${leadMs > 0 ? 'shaping each word about' : 'trailing the voice by about'} ${Math.abs(leadMs)} ms${leadMs > 0 ? ' before it is heard' : ''}` : ''}.`
       : '';
+  // How they move over the whole session (the takes' own profiles, merged): nods, head range, lean, eyes, feelings.
+  const profiles = row.parts.flatMap((part) => {
+    const motion = row.takes[String(part.index)]?.face?.motion;
+    return motion ? [motion] : [];
+  });
+  const faceLines = row.parts.flatMap((part) => row.takes[String(part.index)]?.face?.lines ?? []);
+  const motion: MotionProfile | undefined = profiles.length
+    ? (() => {
+        const counts = new Map<string, number>();
+        for (const face of faceLines) counts.set(face.emotion, (counts.get(face.emotion) ?? 0) + 1);
+        const emotions = [...counts.entries()].map(([label, count]) => ({ label, share: Math.round((count / Math.max(1, faceLines.length)) * 100) / 100 })).sort((a, b) => b.share - a.share);
+        const nodsPerMin = middle(profiles.map((item) => item.nodsPerMin)) ?? 0;
+        const headRange = middle(profiles.map((item) => item.headRange)) ?? 0;
+        const tilt = middle(profiles.map((item) => item.tilt)) ?? 0;
+        const eyesClosed = middle(profiles.map((item) => item.eyesClosed)) ?? 0;
+        const habits = [
+          nodsPerMin >= 25 ? `nods with the beat a lot (about ${nodsPerMin} a minute)` : nodsPerMin >= 8 ? `nods with the beat (about ${nodsPerMin} a minute)` : 'keeps the head fairly still',
+          headRange >= 15 ? 'big, free head and neck movement' : '',
+          tilt >= 7 ? 'a habitual head tilt' : '',
+          eyesClosed >= 0.25 ? `eyes closed on about ${Math.round(eyesClosed * 100)}% of the lines` : '',
+        ].filter(Boolean);
+        return { nodsPerMin, headRange, tilt, eyesClosed, emotions, note: `Mostly ${emotions.slice(0, 2).map((item) => item.label).join(', then ')}; ${habits.join(', ')}.` };
+      })()
+    : undefined;
+  const movedLine = motion ? ` Head, neck and feeling, measured: ${motion.note}` : '';
   const stillKeys = data.stills.flatMap((index) => (images[index] ? [images[index]!.key] : [])).slice(0, 6);
   const stills = await Promise.all((stillKeys.length ? stillKeys : images.slice(0, 4).map((item) => item.key)).map(copy));
   const character = await sql<{ expressionKeys: string[] | null; capture: CharacterCapture | null }[]>`SELECT expression_keys, capture FROM mv_characters WHERE id = ${row.characterId}`;
   const earlier = character[0]?.capture ? new Set([...character[0].capture.lines.map((line) => line.still)]) : new Set<string>();
   // Real singing stills from the capture first; stills from uploaded videos keep the rest of the room.
   const expressionKeys = [...stills, ...(character[0]?.expressionKeys ?? []).filter((key) => !earlier.has(key) && !key.includes('/capture/'))].slice(0, 6);
-  const capture: CharacterCapture = { captureId: row.id, at: new Date().toISOString(), lines, ...(articulation !== undefined ? { articulation } : {}), ...(leadMs !== undefined ? { leadMs } : {}) };
+  const capture: CharacterCapture = {
+    captureId: row.id,
+    at: new Date().toISOString(),
+    lines,
+    ...(articulation !== undefined ? { articulation } : {}),
+    ...(leadMs !== undefined ? { leadMs } : {}),
+    ...(motion ? { motion } : {}),
+  };
   await sql`
-    UPDATE mv_characters SET expression_keys = ${expressionKeys}::text[], performance = ${`From their performance capture: ${data.profile.trim()}${measuredLine}`.slice(0, 1500)},
+    UPDATE mv_characters SET expression_keys = ${expressionKeys}::text[], performance = ${`From their performance capture: ${data.profile.trim()}${measuredLine}${movedLine}`.slice(0, 1500)},
       capture = ${json(capture)}, updated_at = now()
     WHERE id = ${row.characterId}`;
   await sql`UPDATE mv_captures SET status = 'APPROVED', approved_at = now(), token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END,
