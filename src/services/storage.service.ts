@@ -81,7 +81,7 @@ export const keys = {
   studio: (workspaceId: string, projectId: string): string => `workspaces/${workspaceId}/studio/${projectId}`,
   studioAsset: (workspaceId: string, projectId: string, assetId: string, fileName: string): string =>
     `${keys.studio(workspaceId, projectId)}/assets/${assetId}-${fileName.replace(/[^A-Za-z0-9._-]/g, '_').slice(-80)}`,
-  studioTake: (workspaceId: string, projectId: string, takeId: string, file: 'keyframe.png' | 'frame.png' | 'video.mp4' | 'thumb.jpg' | 'audio.m4a' | 'audio.wav'): string =>
+  studioTake: (workspaceId: string, projectId: string, takeId: string, file: 'keyframe.png' | 'frame.png' | 'video.mp4' | 'thumb.jpg' | 'audio.m4a' | 'audio.wav' | 'motion.mp4'): string =>
     `${keys.studio(workspaceId, projectId)}/takes/${takeId}/${file}`,
   studioOutput: (workspaceId: string, projectId: string, stamp: string, ext: 'mp4' | 'jpg'): string => `${keys.studio(workspaceId, projectId)}/final/${stamp}.${ext}`,
   /** Per-user files: users/<userId>/… (counted against that user's storage). */

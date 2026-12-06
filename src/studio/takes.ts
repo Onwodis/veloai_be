@@ -480,7 +480,7 @@ export async function runTake(takeId: string): Promise<void> {
       await downloadToFile(ref.key, source);
       const clip = join(workDir, 'motion.mp4');
       await cutMotionClip(source, ref.from, length, clip);
-      const key = `${keys.studio(take.workspaceId, take.projectId)}/takes/${takeId}/motion.mp4`;
+      const key = keys.studioTake(owner.workspaceId, owner.projectId, takeId, 'motion.mp4');
       await uploadFile(key, clip, 'video/mp4');
       return { url: await readUrl(key), name: ref.name };
     };

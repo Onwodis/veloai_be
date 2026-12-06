@@ -132,18 +132,31 @@ const r2 = (value: number): number => Math.round(value * 100) / 100;
 function swings(values: readonly number[], step: number): number {
   let turns = 0;
   let direction = 0;
-  let extreme = values[0] ?? 0;
+  let high = values[0] ?? 0;
+  let low = high;
   for (const value of values) {
-    if (direction >= 0 && value > extreme) extreme = value;
-    else if (direction <= 0 && value < extreme) extreme = value;
-    if (direction >= 0 && value < extreme - step) {
-      if (direction > 0) turns += 1;
-      direction = -1;
-      extreme = value;
-    } else if (direction <= 0 && value > extreme + step) {
-      if (direction < 0) turns += 1;
+    if (direction === 0) {
+      high = Math.max(high, value);
+      low = Math.min(low, value);
+      if (high - value > step) {
+        direction = -1;
+        low = value;
+      } else if (value - low > step) {
+        direction = 1;
+        high = value;
+      }
+    } else if (direction > 0) {
+      if (value > high) high = value;
+      else if (high - value > step) {
+        turns += 1;
+        direction = -1;
+        low = value;
+      }
+    } else if (value < low) low = value;
+    else if (value - low > step) {
+      turns += 1;
       direction = 1;
-      extreme = value;
+      high = value;
     }
   }
   return turns;
@@ -507,12 +520,24 @@ export async function applyVibe(input: {
 /** The longest motion clip a reference shot is given (Seedance takes up to 15 s of reference video). */
 export const MOTION_CLIP_MAX = 15;
 
-/** The vibe at a moment of the mix: that part's note, and the slice of the recording (when it is long enough). */
+/**
+ * The vibe at a moment of the mix: that part's note, and the slice of the recording (when it is long
+ * enough). Each recording also holds its count-in (the song plays from a few seconds before the part),
+ * so a scene starting just before a part is covered by that part's recording.
+ */
 export function vibeAt(vibe: CharacterVibe, start: number, seconds: number): { note: string; clip: { key: string; from: number; seconds: number } | null } | null {
-  const part = vibe.parts.find((item) => start >= item.from - 0.05 && start < item.to);
-  if (!part) return null;
-  const length = Math.min(seconds, MOTION_CLIP_MAX, part.to - start);
-  return { note: part.note, clip: length >= 2 ? { key: part.key, from: Math.max(0, start - part.from + part.offsetMs / 1000), seconds: Math.round(length * 100) / 100 } : null };
+  const covering = vibe.parts
+    .map((part) => ({ part, begins: part.from - part.offsetMs / 1000 }))
+    .filter((item) => start >= item.begins - 0.05 && start < item.part.to)
+    .sort((a, b) => b.part.to - a.part.to);
+  const best = covering[0];
+  const own = vibe.parts.find((part) => start >= part.from - 0.05 && start < part.to) ?? best?.part;
+  if (!own) return null;
+  const length = best ? Math.min(seconds, MOTION_CLIP_MAX, best.part.to - start) : 0;
+  return {
+    note: own.note,
+    clip: best && length >= 2 ? { key: best.part.key, from: Math.max(0, start - best.part.from + best.part.offsetMs / 1000), seconds: Math.round(length * 100) / 100 } : null,
+  };
 }
 
 /** The body as measured, for every shot with them (one line). */
