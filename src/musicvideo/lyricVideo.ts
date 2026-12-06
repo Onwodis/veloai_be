@@ -8,9 +8,13 @@
  *             is saved to the project's lyrics (and from there reaches every scene, see
  *             refreshSceneLyrics), and an edit made anywhere else shows up here.
  *   plan      the scenes and the look (mv_projects.lyric_video, mig 061), saved as the artist edits
- *   render    in the artist's browser, frame by frame (WebCodecs H.264, nothing dropped), uploaded
- *             as a video asset; the server then lays the song under it (ffmpeg, AAC, the same slice
- *             of the mix) and keeps the result as the project's lyric video
+ *   render    in the artist's browser, frame by frame (WebCodecs H.264, nothing dropped), with the
+ *             song mixed in there too (WebCodecs AAC, the same slice of the mix): the finished MP4
+ *             is the artist's to download the moment the last frame is drawn. A copy is then
+ *             uploaded as a video asset and kept as the project's lyric video; the server only
+ *             writes the export details into it (stream copy, nothing re-encoded). A render made
+ *             without the song (a browser with no audio encoder, or the song would not load) gets
+ *             the song laid under it here instead (ffmpeg, AAC).
  */
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -403,7 +407,8 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
       : null,
     aspect: project.aspect,
     title: project.title,
-    song: mix ? { url: await readUrl(mix.key), durationSec: context.songSeconds ?? mix.meta.durationSec ?? null, start: context.songStart } : null,
+    // assetId: the browser export mixes this file in itself, read through the API (GET …/audio/source?assetId) when the device has no copy.
+    song: mix ? { url: await readUrl(mix.key), assetId: mix.id, durationSec: context.songSeconds ?? mix.meta.durationSec ?? null, start: context.songStart } : null,
     /** On the mix timeline; `source` = the line's index in the project's lyrics (edits go there); `words` = heard word timings. */
     lines: videoLines,
     /** What the singer sings in one breath (phrases.ts): the units the cards are made of. */
@@ -504,8 +509,12 @@ export async function skipLyricVideo(auth: AuthContext, workspaceId: string, pro
 }
 
 /**
- * The browser rendered the picture (uploaded as a video asset): lay the song under it, keep it as
- * the project's lyric video, and remove the silent upload and any older lyric video.
+ * The browser's render arrived (uploaded as a video asset): keep it as the project's lyric video,
+ * with the export details written in, and remove the upload and any older lyric video.
+ *
+ * The browser mixes the song in itself (the artist downloads that file at once): then the streams
+ * are copied as they are (seconds, whatever the length). A render without sound (no audio encoder
+ * in that browser, or the song would not load) gets the same slice of the mix laid under it here.
  */
 export async function finalizeLyricVideo(
   auth: AuthContext,
@@ -517,27 +526,43 @@ export async function finalizeLyricVideo(
   const { project } = await load(workspaceId, projectId);
   const [upload] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${input.assetId} AND project_id = ${projectId} AND role = 'VIDEO' AND status = 'READY'`;
   if (!upload) throw AppError.badRequest('The rendered video did not arrive. Render it again.');
-  const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
-  if (!mix) throw AppError.badRequest('The song is missing: upload it on the Song stage first.');
   const dir = await mkdtemp(join(tmpdir(), 'lyric-video-'));
   try {
     const picture = join(dir, 'picture.mp4');
-    const song = join(dir, 'song');
-    await Promise.all([downloadToFile(upload.key, picture), downloadToFile(mix.key, song)]);
+    await downloadToFile(upload.key, picture);
     const media = await probe(picture);
     const out = join(dir, 'lyric-video.mp4');
-    // The picture as rendered (no re-encode) over the same slice of the mix it was rendered against.
-    await ffmpeg([
-      '-i', picture,
-      '-ss', Math.max(0, input.start).toFixed(3), '-i', song,
-      '-map', '0:v:0', '-map', '1:a:0',
-      '-c:v', 'copy', '-c:a', 'aac', '-b:a', `${input.audioKbps ?? 256}k`, '-ar', '48000',
-      // The export dialog's details as the file's own tags (title, artist, release date, copyright, …).
-      ...metadataArgs(input.details),
-      // A short fade in (an excerpt may start mid-phrase) and out (it may end mid-song).
-      '-af', 'afade=t=in:st=0:d=0.15,afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
-      '-shortest', '-movflags', '+faststart', out,
-    ]);
+    const kbps = `${input.audioKbps ?? 256}k`;
+    if (media.hasAudio) {
+      // The song is already in it (mixed and faded in the browser): copied as it is. AAC is what
+      // every player and distributor expects; another codec (Opus, from a browser without AAC) is
+      // turned into AAC here.
+      await ffmpeg([
+        '-i', picture,
+        '-map', '0:v:0', '-map', '0:a:0',
+        '-c:v', 'copy',
+        ...(media.audioCodec === 'aac' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', kbps, '-ar', '48000']),
+        ...metadataArgs(input.details),
+        '-movflags', '+faststart', out,
+      ]);
+    } else {
+      const [mix] = project.musicAssetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'` : [];
+      if (!mix) throw AppError.badRequest('The song is missing: upload it on the Song stage first.');
+      const song = join(dir, 'song');
+      await downloadToFile(mix.key, song);
+      // The picture as rendered (no re-encode) over the same slice of the mix it was rendered against.
+      await ffmpeg([
+        '-i', picture,
+        '-ss', Math.max(0, input.start).toFixed(3), '-i', song,
+        '-map', '0:v:0', '-map', '1:a:0',
+        '-c:v', 'copy', '-c:a', 'aac', '-b:a', kbps, '-ar', '48000',
+        // The export dialog's details as the file's own tags (title, artist, release date, copyright, …).
+        ...metadataArgs(input.details),
+        // A short fade in (an excerpt may start mid-phrase) and out (it may end mid-song).
+        '-af', 'afade=t=in:st=0:d=0.15,afade=t=out:st=' + Math.max(0, (media.durationSec || input.durationSec) - 1.5).toFixed(2) + ':d=1.5',
+        '-shortest', '-movflags', '+faststart', out,
+      ]);
+    }
     const thumb = join(dir, 'thumb.jpg');
     await thumbnail(out, thumb, Math.min(4, (media.durationSec || 8) / 3));
     const stamp = Date.now();

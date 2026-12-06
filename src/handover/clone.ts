@@ -294,6 +294,8 @@ export async function cloneProject(options: CloneOptions): Promise<CloneResult> 
         const lost = await tx<{ id: string }[]>`
           UPDATE studio_takes SET status = 'CANCELED' WHERE project_id = ${newProjectId} AND video_key = ANY(${missing}::text[]) RETURNING id`;
         if (lost.length) await tx`UPDATE studio_scenes SET selected_take_id = NULL, shot_approved_at = NULL WHERE project_id = ${newProjectId} AND selected_take_id = ANY(${lost.map((row) => row.id)}::uuid[])`;
+        // An upload that never finished (no file in storage) belongs to the browser that started it: not copied as a dead row.
+        await tx`DELETE FROM studio_assets WHERE project_id = ${newProjectId} AND status = 'PENDING' AND key = ANY(${missing}::text[])`;
       }
       await tx`UPDATE studio_projects SET deleted_at = NULL, updated_at = now() WHERE id = ${newProjectId}`;
     });

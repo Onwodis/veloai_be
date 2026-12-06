@@ -1538,6 +1538,12 @@ export async function sendMessage(auth: AuthContext, workspaceId: string, projec
     discuss(context, history, message),
   );
   // The director's opening-titles proposal, validated like the artist's own edits.
+  const proposed = result.titles;
+  // A title drop after scene N: that scene's id (the scene list can change; the id keeps its place).
+  const [afterScene] =
+    proposed.propose && proposed.intro !== 'none' && proposed.introAt === 'after-scene' && proposed.afterScene >= 1
+      ? await sql<{ id: string }[]>`SELECT id FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position OFFSET ${Math.floor(proposed.afterScene) - 1} LIMIT 1`
+      : [];
   const proposedTitles = result.titles.propose
     ? titlesSchema.safeParse({
         enabled: true,
@@ -1553,6 +1559,12 @@ export async function sendMessage(auth: AuthContext, workspaceId: string, projec
           .map((card) => ({ text: card.text.trim().slice(0, 220), seconds: Math.min(8, Math.max(2, Math.round(card.seconds * 2) / 2)) })),
         style: result.titles.style,
         placement: result.titles.placement,
+        ...(proposed.year.trim() ? { year: proposed.year.trim().slice(0, 20) } : {}),
+        ...(proposed.album.trim() ? { album: proposed.album.trim().slice(0, 80) } : {}),
+        intro:
+          proposed.intro === 'none'
+            ? null
+            : { template: proposed.intro, at: proposed.introAt === 'after-scene' && !afterScene ? 'over-start' : proposed.introAt, ...(afterScene && proposed.introAt === 'after-scene' ? { sceneId: afterScene.id } : {}) },
       })
     : null;
   const titlesProposal = proposedTitles?.success ? { ...proposedTitles.data, why: result.titles.why.slice(0, 300), applied: false } : null;
@@ -1586,11 +1598,13 @@ export async function setTitles(auth: AuthContext, workspaceId: string, projectI
 /** Uses the director's proposed titles from one message (the artist's call). */
 export async function applyTitles(auth: AuthContext, workspaceId: string, projectId: string, messageId: string) {
   await access(auth, workspaceId, true);
-  await load(workspaceId, projectId);
+  const { mv } = await load(workspaceId, projectId);
   const [message] = await sql<MessageRow[]>`SELECT * FROM mv_messages WHERE id = ${messageId} AND project_id = ${projectId}`;
   if (!message?.titles) throw AppError.notFound('Titles proposal');
   const { why: _why, applied: _applied, ...titles } = message.titles;
-  const parsed = titlesSchema.safeParse(titles);
+  // The artist's own details the proposal doesn't cover (rights, write-ups, credits, looks…) are kept.
+  const current = titlesSchema.safeParse(mv.titles);
+  const parsed = titlesSchema.safeParse({ ...(current.success ? current.data : {}), ...titles });
   if (!parsed.success) throw AppError.badRequest('That proposal is no longer valid.');
   await sql`UPDATE mv_projects SET titles = ${json(parsed.data)}, updated_at = now() WHERE project_id = ${projectId}`;
   await sql`UPDATE mv_messages SET titles = ${json({ ...message.titles, applied: true })} WHERE id = ${messageId}`;

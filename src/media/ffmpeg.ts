@@ -76,6 +76,8 @@ export interface ProbeResult {
   height: number;
   hasAudio: boolean;
   videoCodec: string | null;
+  /** The first audio stream's codec (aac, opus, …); null without audio. */
+  audioCodec: string | null;
   rotation: number;
 }
 
@@ -98,6 +100,7 @@ export async function probe(file: string): Promise<ProbeResult> {
     height: rotation === 90 ? width : height,
     hasAudio: Boolean(audio),
     videoCodec: video.codec_name ?? null,
+    audioCodec: audio?.codec_name ?? null,
     rotation,
   };
 }

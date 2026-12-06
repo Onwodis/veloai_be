@@ -528,12 +528,12 @@ export async function runAssembly(projectId: string): Promise<void> {
         log.push({ at: new Date().toISOString(), stage, engine: 'subtitles skipped', ms: 0, detail: "this server's ffmpeg has no subtitle (libass) support" });
       }
     }
-    // Opening titles over the intro + "Directed by" end credit (music videos).
+    // Opening titles over the intro (or an intro template after its scene) + "Directed by" end credit (music videos).
     const titles = mv?.titles ? parseTitles(mv.titles, mv.artistName, project.title) : null;
     let titleFilter = '';
     if (titles?.enabled) {
       const overlay = join(workDir, 'titles.ass');
-      if ((await writeOverlayAss(titles, overlay, { width, height, total })) && (await canBurnSubtitles(overlay).catch(() => false))) titleFilter = subtitlesFilter(overlay);
+      if ((await writeOverlayAss(titles, overlay, { width, height, total, scenes: scenes.map((scene, index) => ({ id: scene.id, start: startFrames[index]! / FPS })) })) && (await canBurnSubtitles(overlay).catch(() => false))) titleFilter = subtitlesFilter(overlay);
     }
     const finishing = [
       LOOKS[finish.look],

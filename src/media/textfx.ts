@@ -263,16 +263,28 @@ const ms = (seconds: number): number => Math.round(seconds * 1000);
  * One animated line (or block: \n breaks lines) from `start` for `seconds`, in the named style.
  * The entrance and exit are override tags on the line; the glow halo is the style's blurred border.
  */
-export function textEvent(input: { styleName: string; style: TextStyle; text: string; start: number; seconds: number; frame: TextFrame; layer?: number }): string {
+export function textEvent(input: {
+  styleName: string;
+  style: TextStyle;
+  text: string;
+  start: number;
+  seconds: number;
+  frame: TextFrame;
+  layer?: number;
+  /** An exact point (pixels), the text aligned on it by `style.align` and centred vertically (layouts with several lines). */
+  at?: { x: number; y: number };
+  /** More override tags for the line (e.g. a slow letter-spacing change). */
+  extra?: string;
+}): string {
   const { style, frame } = input;
   const seconds = Math.max(0.4, input.seconds);
   const inMs = Math.min(ms(style.inSec), ms(seconds * 0.6));
   const outMs = style.out === 'none' ? 0 : Math.min(ms(style.outSec), ms(seconds * 0.4));
   const end = ms(seconds);
-  const at = point(style, frame);
+  const at = input.at ?? point(style, frame);
   const raw = style.uppercase ? input.text.toUpperCase() : input.text;
   const glowBlur = style.glow > 0 ? `\\blur${+(2 + style.glow * 10).toFixed(1)}` : '';
-  const tags: string[] = [`\\an${anchor(style)}`];
+  const tags: string[] = [`\\an${input.at ? 4 + ALIGN[style.align] : anchor(style)}`];
   let body = assEscape(raw);
 
   // Entrance.
@@ -356,6 +368,7 @@ export function textEvent(input: { styleName: string; style: TextStyle; text: st
   const fadeIn = style.in === 'none' || style.in === 'typewriter' || style.in === 'words' || style.in === 'glow' ? 0 : style.in === 'fade' || style.in === 'blur' ? inMs : Math.min(inMs, 250);
   const fadeOut = outMs;
   if (fadeIn || fadeOut) tags.push(`\\fad(${fadeIn},${fadeOut})`);
+  if (input.extra) tags.push(input.extra);
 
   // Exit.
   const from = Math.max(0, end - outMs);

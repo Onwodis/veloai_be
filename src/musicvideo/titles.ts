@@ -7,6 +7,11 @@
  *   credits     "A XYZ FILMS PRODUCTION" → "XYZ RECORDS PRESENTS" →
  *               ARTIST / "SONG TITLE" (ft. …), letter-spaced, fading in and
  *               out, either over the intro footage or on black before it
+ *   intro       or a designed intro template (introTemplates.ts: the premiere,
+ *               the broadcast credit block, a title drop, a release card…)
+ *               with the album, the year and the technical credits, played
+ *               on black before the film, over the first shot, or over the
+ *               picture right after a chosen scene
  *   write-ups   text cards over the video at chosen moments
  *   end credit  "Directed by …" and the publishing rights over the last seconds
  *
@@ -19,6 +24,7 @@
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assHeader, stamp, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextFrame, type TextStyle, type TextTemplateId } from '../media/textfx.js';
+import { INTRO_PLACES, INTRO_TEMPLATE_IDS, introAss, resolveIntro } from './introTemplates.js';
 
 export const TITLE_STYLES = ['classic', 'minimal', 'typewriter', 'bold'] as const;
 export type TitleStyle = (typeof TITLE_STYLES)[number];
@@ -59,6 +65,27 @@ export const titlesSchema = z.strictObject({
   rights: z.string().trim().max(300).optional(),
   /** Text cards over the video at chosen moments (seconds from the start of the video). */
   writeUps: z.array(z.strictObject({ text: z.string().trim().min(1).max(220), at: z.number().min(0).max(3600), seconds: z.number().min(1.5).max(15) })).max(12).optional(),
+  /** Release details the intro templates show. */
+  album: field(80).optional(),
+  /** Year (or date) of release, e.g. "2026". */
+  year: field(20).optional(),
+  /** Technical credits ("Director of photography" · "Ada Obi"); "Directed by" comes from `director`. */
+  credits: z.array(z.strictObject({ role: field(40).min(1), name: field(80).min(1) })).max(6).optional(),
+  /**
+   * A designed intro (introTemplates.ts) in place of the plain credit cards: where it plays, on
+   * black before the film, over the first shot, or over the picture right after a scene.
+   */
+  intro: z
+    .strictObject({
+      template: z.enum(INTRO_TEMPLATE_IDS),
+      at: z.enum(INTRO_PLACES),
+      /** The scene it follows (after-scene). */
+      sceneId: z.string().trim().min(1).max(64).optional(),
+      /** The rules' and the glow's colour. */
+      accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+    })
+    .nullable()
+    .optional(),
 });
 export type Titles = z.infer<typeof titlesSchema>;
 
@@ -73,8 +100,13 @@ export function parseTitles(value: unknown, artist: string, song: string): Title
 
 /* ------------------------------------------------------------------ timing */
 
+/** The intro template's length (0 without one). */
+export const introSeconds = (titles: Titles): number => (titles.intro ? resolveIntro(titles.intro.template, titles, titles.intro.accent).seconds : 0);
+
 /** Seconds of credit cards on black (0 when they sit over the intro). */
 function blackCreditSeconds(titles: Titles): number {
+  // A designed intro replaces the plain credit cards: on black only when it plays before the film.
+  if (titles.intro) return titles.intro.at === 'start' ? introSeconds(titles) : 0;
   if (titles.placement !== 'on-black') return 0;
   return (titles.presenter ? 3.4 : 0) + (titles.label ? 3.4 : 0) + (titles.artist || titles.song ? 4.6 : 0);
 }
@@ -174,13 +206,18 @@ export async function writeOpeningAss(titles: Titles, file: string, frame: Frame
   if (seconds === 0) return 0;
   const looks = titleLooks(titles);
   const events: string[] = [];
+  const extra: { name: string; style: TextStyle }[] = [];
   let at = 0.3;
   for (const card of titles.prologue) {
     events.push(line('story', looks, frame, card.text, at, card.seconds));
     at += card.seconds;
   }
-  if (titles.placement === 'on-black') events.push(...creditEvents(titles, looks, frame, at));
-  await writeFile(file, [...header(frame, looks), ...events, ''].join('\n'), 'utf8');
+  if (titles.intro?.at === 'start') {
+    const intro = introAss(titles.intro.template, titles, frame, at, titles.intro.accent);
+    extra.push(...intro.styles);
+    events.push(...intro.events);
+  } else if (!titles.intro && titles.placement === 'on-black') events.push(...creditEvents(titles, looks, frame, at));
+  await writeFile(file, [...withStyles(header(frame, looks), frame, extra), ...events, ''].join('\n'), 'utf8');
   return seconds;
 }
 
@@ -189,11 +226,28 @@ export async function writeOpeningAss(titles: Titles, file: string, frame: Frame
  * write-ups at their times, the "Directed by" credit and the publishing rights over the last
  * seconds. Returns false when there is nothing to draw.
  */
-export async function writeOverlayAss(titles: Titles, file: string, frame: Frame & { total: number }): Promise<boolean> {
+export async function writeOverlayAss(titles: Titles, file: string, frame: Frame & { total: number; scenes?: { id: string; start: number }[] }): Promise<boolean> {
   if (!titles.enabled) return false;
   const looks = titleLooks(titles);
   const events: string[] = [];
-  if (titles.placement === 'over-intro') {
+  const extra: { name: string; style: TextStyle }[] = [];
+  if (titles.intro && titles.intro.at !== 'start') {
+    // Over the first shot, or over the picture right after the chosen scene (the next scene's first moment).
+    const length = introSeconds(titles);
+    let start = 0.8;
+    if (titles.intro.at === 'after-scene' && titles.intro.sceneId && frame.scenes) {
+      const index = frame.scenes.findIndex((scene) => scene.id === titles.intro?.sceneId);
+      const next = index >= 0 ? frame.scenes[index + 1] : undefined;
+      if (next) start = next.start + 0.25;
+    }
+    // Always whole on screen: a short cut pulls it earlier.
+    start = Math.max(0, Math.min(start, frame.total - length - 0.4));
+    if (length > 0 && length < frame.total) {
+      const intro = introAss(titles.intro.template, titles, frame, start, titles.intro.accent);
+      extra.push(...intro.styles);
+      events.push(...intro.events);
+    }
+  } else if (!titles.intro && titles.placement === 'over-intro') {
     // Fit inside the first half of the video for very short cuts.
     const credits = creditEvents(titles, looks, frame, 0.8);
     const scale = Math.min(1, (frame.total * 0.5) / 12);
@@ -207,8 +261,17 @@ export async function writeOverlayAss(titles: Titles, file: string, frame: Frame
   if (titles.director && frame.total > 8) events.push(line('end', looks, frame, `Directed by ${titles.director}`, frame.total - tail, tail - 0.3));
   if (titles.rights?.trim() && frame.total > 4) events.push(line('rights', looks, frame, titles.rights.trim(), frame.total - tail, tail - 0.3));
   if (events.length === 0) return false;
-  await writeFile(file, [...header(frame, looks), ...events, ''].join('\n'), 'utf8');
+  await writeFile(file, [...withStyles(header(frame, looks), frame, extra), ...events, ''].join('\n'), 'utf8');
   return true;
+}
+
+/** The header with the intro's own style rows added to [V4+ Styles] (before the events). */
+function withStyles(head: string[], frame: Frame, styles: { name: string; style: TextStyle }[]): string[] {
+  if (!styles.length) return head;
+  const rows = assHeader(frame, styles).filter((row) => row.startsWith('Style: '));
+  const events = head.indexOf('[Events]');
+  // The blank line before [Events] stays where it is.
+  return [...head.slice(0, events - 1), ...rows, ...head.slice(events - 1)];
 }
 
 /** Compresses an event's timing (for videos too short for the full sequence). */

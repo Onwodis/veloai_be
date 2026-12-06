@@ -23,6 +23,7 @@ import { ROLE_LABEL, type CharacterRow } from './cast.js';
 import { groundBeats, type GroundLine } from './grounding.js';
 import { PRO_RULES } from './songmap.js';
 import { TITLE_STYLES, type Titles } from './titles.js';
+import { INTRO_PLACES, INTRO_TEMPLATE_IDS, INTRO_TEMPLATES } from './introTemplates.js';
 
 const RULES =
   'Never identify real people from their photos and never speculate about sensitive traits. ' +
@@ -135,7 +136,7 @@ export function contextText(context: DirectorContext): string {
     context.songMap ? clip(context.songMap, SONG_MAP_MAX) : context.lyrics ? `<lyrics>\n${clip(context.lyrics, LYRICS_MAX)}\n</lyrics>` : '<lyrics>not transcribed</lyrics>',
     `</song>`,
     context.titles?.enabled
-      ? `<opening_titles>${JSON.stringify({ presenter: context.titles.presenter, label: context.titles.label, artist: context.titles.artist, song: context.titles.song, featuring: context.titles.featuring, prologue: context.titles.prologue.map((card) => card.text), style: context.titles.style, placement: context.titles.placement })}</opening_titles>`
+      ? `<opening_titles>${JSON.stringify({ presenter: context.titles.presenter, label: context.titles.label, artist: context.titles.artist, song: context.titles.song, featuring: context.titles.featuring, prologue: context.titles.prologue.map((card) => card.text), style: context.titles.style, placement: context.titles.placement, intro: context.titles.intro ?? null, year: context.titles.year ?? '', album: context.titles.album ?? '', credits: context.titles.credits ?? [] })}</opening_titles>`
       : '<opening_titles>none yet</opening_titles>',
     `<cast>\n${cast || 'no characters yet'}\n</cast>`,
     `<scenes>\n${scenes || 'no scenes yet'}\n</scenes>`,
@@ -539,6 +540,17 @@ const DiscussSchema = z.object({
         .describe('0-3 text cards shown on black before the song, only when the story needs setting up (time, place, what happened)'),
       style: z.enum(TITLE_STYLES).describe('classic = serif, letter-spaced; minimal = thin lowercase; typewriter = mono, words appear one by one; bold = heavy sans'),
       placement: z.enum(['over-intro', 'on-black']).describe('Credits over the intro footage, or on black before the song'),
+      intro: z
+        .enum(['none', ...INTRO_TEMPLATE_IDS])
+        .describe(
+          'A designed intro that introduces the song: ' +
+            INTRO_TEMPLATE_IDS.map((id) => `${id} = ${INTRO_TEMPLATES[id].use}`).join('; ') +
+            '. Pick the one that suits the song and the story, or none for the plain credit cards.',
+        ),
+      introAt: z.enum(INTRO_PLACES).describe('start = on black before the film; over-start = over the first shot; after-scene = over the picture right after scene number afterScene (a cold open, then the title)'),
+      afterScene: z.number().describe('For after-scene: the scene number (1 = the first) the intro follows; else 0'),
+      year: z.string().describe('Year of release, e.g. "2026", when known, else empty'),
+      album: z.string().describe('The album or EP the song is from, when the artist said, else empty'),
       why: z.string().describe('One sentence on why this opening suits the song'),
     })
     .describe('Opening titles: propose them when the artist asks about the intro / titles / opening / label / production credit, or in your first reply when none exist yet. Otherwise propose = false.'),
@@ -557,7 +569,8 @@ export async function discuss(context: DirectorContext, history: { author: 'CREA
       'The artist is the lead director and has the final word; you are the expert who argues when it matters. ' +
       'Reference real, famous music videos only when you are sure they exist (title, artist), and say concretely what to borrow: framing, colour, choreography, pacing, transitions. ' +
       `Tie ideas to the song's lyrics and structure (intro, verses, hooks, bridge, outro), using the song map when given. ` +
-      'You also own the opening: discuss a proper music-video opening with the artist (production credit, record label, artist and song title cards, and story text cards on black when the story needs a set-up), ' +
+      'You also own the opening: discuss a proper music-video opening with the artist (production credit, record label, artist and song title cards, the year of release, the technical credits, and story text cards on black when the story needs a set-up), ' +
+      'choose how the song is introduced (an intro template, and whether it plays on black before the film, over the first shot, or as a title drop after a cold-open scene), ' +
       'ask for their real company / label names if unknown, and propose it in the titles field. ' +
       (context.place
         ? ''
