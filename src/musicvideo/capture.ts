@@ -46,7 +46,7 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { sendMail } from '../services/mail/mail.service.js';
 import { captureDoneMail, captureInviteMail, captureLyricFixMail } from '../services/mail/templates.js';
-import { completeMultipart, copyObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, startRelayMultipart, uploadBuffer, uploadFile } from '../services/storage.service.js';
+import { completeFromStorage, copyObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, startRelayMultipart, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { notify } from '../notices/service.js';
 import { parse, photoBlock } from '../studio/director.js';
 import { getStudioSettings } from '../studio/settings.js';
@@ -943,11 +943,18 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
   const row = await openRow(token, true);
   if (!row.askParts.includes(partIndex)) throw AppError.badRequest('This link does not ask for that part.');
   if (!input.key.startsWith(`${folder(row)}part-${partIndex}/`)) throw AppError.badRequest('That recording does not belong to this part. Record it again.');
-  if (input.uploadId && input.parts?.length) {
-    await completeMultipart(input.key, input.uploadId, input.parts).catch((error: unknown) => {
-      logger.warn({ err: error, captureId: row.id }, 'capture multipart not completed');
-      throw AppError.badRequest('The recording did not arrive whole. Send it again.');
+  if (input.uploadId && input.parts?.length && !(await headObject(input.key))) {
+    // Joined from storage's own list of the parts it holds (a proxy can alter the receipts the phone kept).
+    const expected = Math.max(...input.parts.map((part) => part.partNumber));
+    const joined = await completeFromStorage(input.key, input.uploadId, expected).catch((error: unknown) => {
+      logger.warn({ err: error, captureId: row.id, key: input.key, expected }, 'capture multipart not completed');
+      return null;
     });
+    if (!joined) throw AppError.badRequest('The recording did not arrive whole. Send it again.');
+    if (joined.missing.length) {
+      logger.warn({ captureId: row.id, key: input.key, missing: joined.missing }, 'capture multipart missing parts');
+      throw AppError.badRequest(`Piece${joined.missing.length === 1 ? '' : 's'} ${joined.missing.join(', ')} of the recording did not arrive. Send it again.`);
+    }
   }
   if (!(await headObject(input.key))) throw AppError.badRequest('The recording has not finished uploading.');
   const previous = row.takes[String(partIndex)];

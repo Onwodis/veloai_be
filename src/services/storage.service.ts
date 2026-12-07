@@ -32,6 +32,7 @@ import {
   HeadBucketCommand,
   HeadObjectCommand,
   ListObjectsV2Command,
+  ListPartsCommand,
   PutBucketCorsCommand,
   PutObjectCommand,
   S3Client,
@@ -196,15 +197,47 @@ export async function startMultipart(key: string, contentType: string, size: num
   return { uploadId: UploadId, partSize: PART_SIZE, parts };
 }
 
+/**
+ * An ETag as storage wants it back. A proxy in front of the API (Cloudflare, nginx gzip) turns the
+ * relay's strong `"abc"` into a weak `W/"abc"`; joined with that, the upload is refused.
+ */
+export const cleanEtag = (etag: string): string => `"${etag.trim().replace(/^W\//i, '').replaceAll('"', '')}"`;
+
 export async function completeMultipart(key: string, uploadId: string, parts: { partNumber: number; etag: string }[]): Promise<void> {
   await s3().send(
     new CompleteMultipartUploadCommand({
       Bucket: bucket(),
       Key: key,
       UploadId: uploadId,
-      MultipartUpload: { Parts: [...parts].sort((a, b) => a.partNumber - b.partNumber).map((part) => ({ PartNumber: part.partNumber, ETag: part.etag })) },
+      MultipartUpload: { Parts: [...parts].sort((a, b) => a.partNumber - b.partNumber).map((part) => ({ PartNumber: part.partNumber, ETag: cleanEtag(part.etag) })) },
     }),
   );
+}
+
+/** The parts storage holds for a multipart upload (its own record: number, ETag, size). */
+export async function listUploadedParts(key: string, uploadId: string): Promise<{ partNumber: number; etag: string; size: number }[]> {
+  const out: { partNumber: number; etag: string; size: number }[] = [];
+  let marker: string | undefined;
+  for (let page = 0; page < 20; page += 1) {
+    const result = await s3().send(new ListPartsCommand({ Bucket: bucket(), Key: key, UploadId: uploadId, ...(marker ? { PartNumberMarker: marker } : {}) }));
+    for (const part of result.Parts ?? []) if (part.PartNumber && part.ETag) out.push({ partNumber: part.PartNumber, etag: part.ETag, size: part.Size ?? 0 });
+    if (!result.IsTruncated || !result.NextPartNumberMarker) break;
+    marker = result.NextPartNumberMarker;
+  }
+  return out.sort((a, b) => a.partNumber - b.partNumber);
+}
+
+/**
+ * Joins a relayed multipart upload from storage's own list of parts (never from what the browser
+ * reports, which a proxy can alter). `expected` parts must all be there, else it says which are missing.
+ */
+export async function completeFromStorage(key: string, uploadId: string, expected: number): Promise<{ missing: number[] }> {
+  const held = await listUploadedParts(key, uploadId);
+  const have = new Set(held.map((part) => part.partNumber));
+  const missing = Array.from({ length: expected }, (_, index) => index + 1).filter((number) => !have.has(number));
+  if (missing.length) return { missing };
+  await completeMultipart(key, uploadId, held.filter((part) => part.partNumber <= expected));
+  return { missing: [] };
 }
 
 export async function abortMultipart(key: string, uploadId: string): Promise<void> {
