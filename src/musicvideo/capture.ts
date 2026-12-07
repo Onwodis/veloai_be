@@ -178,7 +178,22 @@ interface CaptureRow {
   lyricFixes: LyricFix[];
   reviewingAt: Date | null;
   approvedAt: Date | null;
+  /** The creator's own say (migration 073): over the director's verdict. */
+  ownerVerdict: 'APPROVED' | 'UNAPPROVED' | null;
+  ownerAt: Date | null;
+  ownerNote: string | null;
+  /** What an unapproved capture had given the character, kept to put straight back. */
+  applied: AppliedSnapshot | null;
   createdAt: Date;
+}
+
+/** What a capture gave its character (taken off on "unapprove", put back on "approve"). */
+interface AppliedSnapshot {
+  capture?: CharacterCapture | null;
+  expressionKeys?: string[];
+  performance?: string | null;
+  vibe?: CharacterVibe | null;
+  signatureMoves?: string | null;
 }
 
 /* ------------------------------------------------------------------ schemas */
@@ -228,6 +243,8 @@ export const doneSchema = z.strictObject({
 });
 export const lineFixSchema = z.strictObject({ text: z.string().trim().min(1).max(300) });
 export const fixDecisionSchema = z.strictObject({ action: z.enum(['apply', 'dismiss']) });
+export const decideSchema = z.strictObject({ action: z.enum(['approve', 'unapprove']), note: z.string().trim().max(600).optional() });
+export const retakeSchema = z.strictObject({ note: z.string().trim().max(600).optional() });
 
 const GuideSchema = z.object({
   general: z.array(z.string()).describe('3-5 short setup tips for recording on a phone or laptop (headphones, light in front, face filling the oval, sing out as at a real show)'),
@@ -328,8 +345,20 @@ async function ownerView(row: CaptureRow) {
   const open = isOpen(row);
   const takes = row.parts.map((part) => {
     const take = row.takes[String(part.index)];
-    return { index: part.index, from: part.from, to: part.to, lines: part.lines.length, status: take?.status ?? null, coach: take?.coach ?? null, attempts: take?.attempts ?? 0 };
+    return {
+      index: part.index,
+      from: part.from,
+      to: part.to,
+      lines: part.lines.length,
+      words: part.lines.map((line) => line.text),
+      status: take?.status ?? null,
+      coach: take?.coach ?? null,
+      attempts: take?.attempts ?? 0,
+      // The recording itself, to watch (signed, short-lived).
+      video: take?.key ? { key: take.key, contentType: take.contentType, at: take.at } : null,
+    };
   });
+  const videos = await Promise.all(takes.map((take) => (take.video ? readUrl(take.video.key).catch(() => null) : Promise.resolve(null))));
   const character = await sql<{ capture: CharacterCapture | null; expressionKeys: string[] | null; vibe: CharacterVibe | null }[]>`SELECT capture, expression_keys, vibe FROM mv_characters WHERE id = ${row.characterId}`;
   const applied = row.kind === 'SING' && character[0]?.capture?.captureId === row.id ? character[0].capture : null;
   const vibe = row.kind === 'VIBE' && character[0]?.vibe?.captureId === row.id ? character[0].vibe : null;
@@ -345,7 +374,12 @@ async function ownerView(row: CaptureRow) {
     expiresAt: open ? row.expiresAt!.toISOString() : null,
     rounds: row.rounds,
     askParts: row.askParts,
-    parts: takes,
+    parts: takes.map(({ video, ...take }, index) => ({ ...take, video: video && videos[index] ? { url: videos[index]!, contentType: video.contentType, at: video.at } : null })),
+    // The creator's say, and whether the character uses this capture right now.
+    ownerVerdict: row.ownerVerdict ?? null,
+    ownerAt: row.ownerAt?.toISOString() ?? null,
+    ownerNote: row.ownerNote ?? null,
+    inUse: Boolean(applied || vibe),
     consentAt: row.consentAt?.toISOString() ?? null,
     review,
     approvedAt: row.approvedAt?.toISOString() ?? null,
@@ -597,6 +631,137 @@ export async function cancelCapture(auth: AuthContext, workspaceId: string, proj
   // An approved capture's stills were copied to the character: only the raw recordings go.
   await deletePrefix(folder(row)).catch((error: unknown) => logger.warn({ err: error, captureId }, 'capture files not deleted'));
   return listCaptures(auth, workspaceId, projectId);
+}
+
+/**
+ * The creator's own say, over the director's, at any time:
+ *   approve    approved before (and unapproved since): what it gave the character goes straight back.
+ *              Not approved yet: every part needs a checked recording; the director's review then runs
+ *              and approves it (its notes kept, nothing asked again) and the character gets it.
+ *   unapprove  the character stops using it (its capture, singing stills and performance note, or its
+ *              vibe, are taken off and kept here); the recordings stay to watch, approve again or redo.
+ */
+export async function decideCapture(auth: AuthContext, workspaceId: string, projectId: string, captureId: string, input: z.infer<typeof decideSchema>) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const row = await byId(captureId);
+  if (row.projectId !== projectId) throw AppError.notFound('Performance capture');
+  if (row.status === 'CANCELED') throw AppError.badRequest('This capture was cancelled and its recordings deleted.');
+  if (row.status === 'REVIEWING') throw AppError.badRequest(`${env.BOT_NAME} is reviewing it right now: decide once the review is in (a minute or two).`);
+  const note = input.note?.trim() || null;
+  if (input.action === 'unapprove') {
+    if (row.status === 'APPROVED') {
+      const snapshot = await takeOff(row);
+      await sql`UPDATE mv_captures SET owner_verdict = 'UNAPPROVED', owner_at = now(), owner_note = ${note}, applied = ${snapshot ? json(snapshot) : row.applied ? json(row.applied) : null}, updated_at = now() WHERE id = ${row.id}`;
+    } else {
+      await sql`UPDATE mv_captures SET owner_verdict = 'UNAPPROVED', owner_at = now(), owner_note = ${note}, updated_at = now() WHERE id = ${row.id}`;
+    }
+    logger.info({ captureId: row.id, kind: row.kind }, 'capture unapproved by the creator');
+    return listCaptures(auth, workspaceId, projectId);
+  }
+  if (row.status === 'APPROVED') {
+    if (row.ownerVerdict === 'UNAPPROVED' && row.applied) await putBack(row, row.applied);
+    await sql`UPDATE mv_captures SET owner_verdict = 'APPROVED', owner_at = now(), owner_note = ${note}, applied = NULL, updated_at = now() WHERE id = ${row.id}`;
+    logger.info({ captureId: row.id, kind: row.kind }, 'capture approved by the creator');
+    return listCaptures(auth, workspaceId, projectId);
+  }
+  // Not approved by the director (yet): every part needs a recording that has been checked.
+  const missing = row.parts.filter((part) => {
+    const take = row.takes[String(part.index)];
+    return !take || take.status === 'CHECKING';
+  });
+  if (missing.length) {
+    throw AppError.badRequest(`Part ${missing.map((part) => part.index + 1).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no checked recording yet: there is nothing to approve for ${missing.length === 1 ? 'it' : 'them'}.`);
+  }
+  const [moved] = await sql<{ id: string }[]>`
+    UPDATE mv_captures SET owner_verdict = 'APPROVED', owner_at = now(), owner_note = ${note}, status = 'REVIEWING', reviewing_at = now(),
+      previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END, token = NULL, updated_at = now()
+    WHERE id = ${row.id} AND status IN ('OPEN', 'RETAKES', 'EXPIRED') RETURNING id`;
+  if (!moved) throw AppError.conflict('The capture changed meanwhile: look again.');
+  // Every recording counts now (a take the check sent back included): the review approves it.
+  for (const part of row.parts) {
+    const take = row.takes[String(part.index)];
+    if (take && take.status === 'REDO') await setTake(row.id, part.index, { ...take, status: 'OK' });
+  }
+  background(`${row.id}:review`, () => reviewCapture(row.id));
+  logger.info({ captureId: row.id, kind: row.kind }, 'capture approved by the creator before the director');
+  return listCaptures(auth, workspaceId, projectId);
+}
+
+/** A part sent back by the creator: the link reopens for it (2 hours) and the person is emailed why. */
+export async function retakePart(auth: AuthContext, workspaceId: string, projectId: string, captureId: string, partIndex: number, input: z.infer<typeof retakeSchema>) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const row = await byId(captureId);
+  if (row.projectId !== projectId) throw AppError.notFound('Performance capture');
+  if (row.status === 'CANCELED') throw AppError.badRequest('This capture was cancelled. Send a new link.');
+  if (row.status === 'REVIEWING') throw AppError.badRequest(`${env.BOT_NAME} is reviewing it right now: ask again in a minute or two.`);
+  if (!row.parts.some((part) => part.index === partIndex)) throw AppError.notFound('Part');
+  const reason = input.note?.trim() || 'The creator would like this part sung again.';
+  const take = row.takes[String(partIndex)];
+  if (take) await setTake(row.id, partIndex, { ...take, status: 'REDO', coach: reason });
+  // Still open: the part joins what the link asks for. Else a new link (the approved capture stays in use until the new review).
+  const open = row.status === 'OPEN' && isOpen(row);
+  const ask = [...new Set([...(open ? row.askParts : []), partIndex])].sort((a, b) => a - b);
+  const token = await relink(row, ask, row.rounds + 1);
+  await sql`UPDATE mv_captures SET owner_verdict = NULL, owner_at = now(), owner_note = ${input.note?.trim() || null}, updated_at = now() WHERE id = ${row.id}`;
+  await singerInvite(await byId(row.id), token, [{ part: partIndex, reason }]);
+  logger.info({ captureId: row.id, part: partIndex }, 'capture part sent back by the creator');
+  return listCaptures(auth, workspaceId, projectId);
+}
+
+/** The director approved one the creator had unapproved: it is applied, then taken off again (kept to put back). */
+async function honourOwner(captureId: string): Promise<void> {
+  const row = await byId(captureId);
+  if (row.ownerVerdict !== 'UNAPPROVED') return;
+  const snapshot = await takeOff(row);
+  if (snapshot) await sql`UPDATE mv_captures SET applied = ${json(snapshot)}, updated_at = now() WHERE id = ${row.id}`;
+}
+
+/** Takes what this capture gave the character off it; returns what was taken (to put back). */
+async function takeOff(row: CaptureRow): Promise<AppliedSnapshot | null> {
+  const [character] = await sql<{ capture: CharacterCapture | null; expressionKeys: string[] | null; performance: string | null; vibe: CharacterVibe | null; attributes: Record<string, unknown> | null }[]>`
+    SELECT capture, expression_keys, performance, vibe, attributes FROM mv_characters WHERE id = ${row.characterId}`;
+  if (!character) return null;
+  if (row.kind === 'VIBE') {
+    if (character.vibe?.captureId !== row.id) return null;
+    const attributes = { ...(character.attributes ?? {}) };
+    const moves = typeof attributes['signatureMoves'] === 'string' ? attributes['signatureMoves'] : null;
+    // Their moves came from this vibe: they go with it (height and build are facts about the person, kept).
+    if (moves && moves === character.vibe.moves.slice(0, 300)) delete attributes['signatureMoves'];
+    await sql`UPDATE mv_characters SET vibe = NULL, attributes = ${json(attributes)}, updated_at = now() WHERE id = ${row.characterId}`;
+    return { vibe: character.vibe, signatureMoves: moves };
+  }
+  if (character.capture?.captureId !== row.id) return null;
+  const stills = (character.expressionKeys ?? []).filter((key) => key.includes('/capture/'));
+  const performance = character.performance?.startsWith('From their performance capture:') ? character.performance : null;
+  await sql`
+    UPDATE mv_characters SET capture = NULL, expression_keys = ${(character.expressionKeys ?? []).filter((key) => !key.includes('/capture/'))}::text[],
+      performance = ${performance ? null : character.performance}, updated_at = now()
+    WHERE id = ${row.characterId}`;
+  return { capture: character.capture, expressionKeys: stills, performance };
+}
+
+/** Puts back what an unapproved capture had given the character. */
+async function putBack(row: CaptureRow, snapshot: AppliedSnapshot): Promise<void> {
+  const [character] = await sql<{ expressionKeys: string[] | null; performance: string | null; attributes: Record<string, unknown> | null }[]>`
+    SELECT expression_keys, performance, attributes FROM mv_characters WHERE id = ${row.characterId}`;
+  if (!character) return;
+  if (row.kind === 'VIBE') {
+    if (!snapshot.vibe) return;
+    const attributes = { ...(character.attributes ?? {}) };
+    if (snapshot.signatureMoves && !attributes['signatureMoves']) attributes['signatureMoves'] = snapshot.signatureMoves;
+    await sql`UPDATE mv_characters SET vibe = ${json(snapshot.vibe)}, attributes = ${json(attributes)}, updated_at = now() WHERE id = ${row.characterId}`;
+    return;
+  }
+  if (!snapshot.capture) return;
+  // Its singing stills first again (any newer capture's stills make way: one capture is used at a time).
+  const keysNow = (character.expressionKeys ?? []).filter((key) => !key.includes('/capture/'));
+  const expressionKeys = [...(snapshot.expressionKeys ?? []), ...keysNow].slice(0, 6);
+  await sql`
+    UPDATE mv_characters SET capture = ${json(snapshot.capture)}, expression_keys = ${expressionKeys}::text[],
+      performance = ${snapshot.performance ?? character.performance}, updated_at = now()
+    WHERE id = ${row.characterId}`;
 }
 
 /* ------------------------------------------------------------------ the singer (public) */
@@ -1222,7 +1387,8 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
  * as it is (every part passed its own check): never a loop they can't get out of.
  */
 async function settleReview(row: CaptureRow, data: { verdict: 'APPROVE' | 'RETAKES'; summary: string; retakes: Review['retakes']; profile: string }): Promise<{ review: Review; merged: Record<string, unknown>; reopened: boolean }> {
-  const retakes = data.verdict === 'RETAKES' && row.rounds < AUTO_ROUNDS ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
+  // The creator approved it themselves: the director's notes are kept, but nothing is asked again.
+  const retakes = data.verdict === 'RETAKES' && row.rounds < AUTO_ROUNDS && row.ownerVerdict !== 'APPROVED' ? data.retakes.filter((item) => row.parts.some((part) => part.index === item.part)) : [];
   const review: Review = { verdict: retakes.length ? 'RETAKES' : 'APPROVE', summary: data.summary, retakes, profile: data.profile, at: new Date().toISOString() };
   const merged = { ...((row.review as unknown as Record<string, unknown>) ?? {}), ...review };
   if (!retakes.length) return { review, merged, reopened: false };
@@ -1252,6 +1418,7 @@ async function reviewVibeCapture(row: CaptureRow): Promise<void> {
   await sql`UPDATE mv_captures SET status = 'APPROVED', approved_at = now(), token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END,
     review = ${json(merged)}, updated_at = now() WHERE id = ${row.id}`;
   logger.info({ captureId: row.id }, 'vibe capture approved');
+  await honourOwner(row.id);
   await approvedMail(row, result.data.summary);
 }
 
@@ -1395,5 +1562,6 @@ async function reviewCapture(captureId: string): Promise<void> {
   await sql`UPDATE mv_captures SET status = 'APPROVED', approved_at = now(), token = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END,
     review = ${json(merged)}, updated_at = now() WHERE id = ${row.id}`;
   logger.info({ captureId: row.id, lines: lines.length }, 'performance capture approved');
+  await honourOwner(row.id);
   await approvedMail(row, data.summary);
 }

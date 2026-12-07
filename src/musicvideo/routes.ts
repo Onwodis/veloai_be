@@ -439,6 +439,16 @@ musicVideoRouter.delete('/:projectId/captures/:captureId', validate({ params: ca
   const { workspaceId, projectId, captureId } = p(res, captureParams);
   return { captures: await capture.cancelCapture(requireAuth(req), workspaceId, projectId, captureId) };
 }));
+// The creator's own say on a capture (approve / unapprove, over the director's), and sending one part back.
+musicVideoRouter.post('/:projectId/captures/:captureId/decide', validate({ params: captureParams, body: capture.decideSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, captureId } = p(res, captureParams);
+  return { captures: await capture.decideCapture(requireAuth(req), workspaceId, projectId, captureId, validBody(req, capture.decideSchema)) };
+}));
+const partParams = captureParams.extend({ index: z.coerce.number().int().min(0).max(200) });
+musicVideoRouter.post('/:projectId/captures/:captureId/parts/:index/retake', validate({ params: partParams, body: capture.retakeSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, captureId, index } = p(res, partParams);
+  return { captures: await capture.retakePart(requireAuth(req), workspaceId, projectId, captureId, index, validBody(req, capture.retakeSchema)) };
+}));
 // A singer's lyric fix: apply it to the song's lyrics, or dismiss it.
 const fixParams = captureParams.extend({ fixId: uuid });
 musicVideoRouter.post('/:projectId/captures/:captureId/fixes/:fixId', validate({ params: fixParams, body: capture.fixDecisionSchema }), send(async (req, res) => {
