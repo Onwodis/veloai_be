@@ -94,7 +94,8 @@ export async function probe(file: string): Promise<ProbeResult> {
   const width = video.width ?? 0;
   const height = video.height ?? 0;
   return {
-    durationSec: Number(data.format?.duration ?? video.duration ?? 0),
+    // A browser recording has no duration in its header: its last packet says how long it is.
+    durationSec: await recordedDuration(file, Number(data.format?.duration ?? video.duration ?? 0)),
     // Phone videos are often stored landscape with a 90° rotation flag.
     width: rotation === 90 ? height : width,
     height: rotation === 90 ? width : height,
@@ -103,6 +104,21 @@ export async function probe(file: string): Promise<ProbeResult> {
     audioCodec: audio?.codec_name ?? null,
     rotation,
   };
+}
+
+/**
+ * A file's real length in seconds. A browser recording (MediaRecorder WebM) carries no duration in
+ * its header, so probe() reads 0 for it: then the last packet's time is read (no decoding).
+ */
+export async function recordedDuration(file: string, probed?: number): Promise<number> {
+  if (probed && Number.isFinite(probed) && probed > 0) return probed;
+  const out = await run(FFPROBE, ['-v', 'error', '-show_entries', 'packet=pts_time,duration_time', '-of', 'csv=p=0', file]).catch(() => '');
+  let end = 0;
+  for (const line of out.split('\n')) {
+    const [pts, length] = line.split(',').map(Number);
+    if (pts !== undefined && Number.isFinite(pts)) end = Math.max(end, pts + (length !== undefined && Number.isFinite(length) ? length : 0));
+  }
+  return end;
 }
 
 let subtitleSupport: Promise<boolean> | null = null;
@@ -132,7 +148,7 @@ export async function mediaDuration(file: string): Promise<number> {
   const out = await run(FFPROBE, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
   const data = JSON.parse(out) as { format?: { duration?: string }; streams?: { duration?: string }[] };
   const duration = Number(data.format?.duration ?? data.streams?.find((stream) => stream.duration)?.duration ?? 0);
-  return Number.isFinite(duration) ? duration : 0;
+  return recordedDuration(file, Number.isFinite(duration) ? duration : 0);
 }
 
 export async function versions(): Promise<{ ffmpeg: string; ffprobe: string }> {

@@ -109,6 +109,12 @@ export interface TakeState {
   lineNotes?: string[] | undefined;
   /** Indexes of the frames that best show how they sing. */
   best?: number[] | undefined;
+  /**
+   * Per line (same order as the part's lines): recorded and good enough to guide the shots. A take is
+   * never sent back for a gap: what it has is kept, a line missing here can come from another part
+   * with the same words, and only lines no part has are asked for, once the whole session is in.
+   */
+  usable?: boolean[] | undefined;
   /** For the singer: what to change (when REDO). */
   coach?: string | undefined;
   checkedAt?: string | undefined;
@@ -315,6 +321,12 @@ function resume(row: CaptureRow): void {
   const stale = (at: string | Date | null | undefined, minutes: number): boolean => Boolean(at && Date.now() - new Date(at).getTime() > minutes * 60_000);
   for (const [index, take] of Object.entries(row.takes)) {
     if (take.status === 'CHECKING' && stale(take.at, 4)) background(`${row.id}:${index}`, () => evaluateTake(row.id, Number(index)));
+    // Turned down by the old length check (a phone recording carries no duration, read as 0 s): checked again properly.
+    if (take.status === 'REDO' && take.coach?.startsWith('The recording stopped early') && !running.has(`${row.id}:${index}`) && (row.status === 'OPEN' || row.status === 'EXPIRED' || row.status === 'RETAKES')) {
+      void setTake(row.id, Number(index), { ...take, status: 'CHECKING', at: new Date().toISOString() })
+        .then(() => background(`${row.id}:${index}`, () => evaluateTake(row.id, Number(index))))
+        .catch((error: unknown) => logger.warn({ err: error, captureId: row.id }, 'old take not re-checked'));
+    }
   }
   if (row.status === 'REVIEWING' && stale(row.reviewingAt, 6)) background(`${row.id}:review`, () => reviewCapture(row.id));
 }
@@ -1159,7 +1171,7 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
 export async function captureFinish(token: string) {
   const row = await openRow(token, true);
   const waiting = row.askParts.filter((index) => row.takes[String(index)]?.status !== 'OK');
-  if (waiting.length) throw AppError.badRequest(`Part ${waiting.map((index) => index + 1).join(', ')} still need${waiting.length === 1 ? 's' : ''} a take that passes the check.`);
+  if (waiting.length) throw AppError.badRequest(`Part ${waiting.map((index) => index + 1).join(', ')} still need${waiting.length === 1 ? 's' : ''} a recording.`);
   await sql`UPDATE mv_captures SET status = 'REVIEWING', reviewing_at = now(), updated_at = now() WHERE id = ${row.id} AND status = 'OPEN'`;
   background(`${row.id}:review`, () => reviewCapture(row.id));
   return publicCapture(token);
@@ -1224,10 +1236,13 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const length = part.to - part.from;
     const offset = take.offsetMs / 1000;
     const done = async (patch: Partial<TakeState>): Promise<void> => setTake(captureId, partIndex, { ...take, ...patch, checkedAt: new Date().toISOString() });
-    if (!durationSec || durationSec < length * 0.8 + offset) {
-      await done({ status: 'REDO', coach: row.kind === 'VIBE' ? 'The recording stopped early. Keep going to the end of the part.' : 'The recording stopped early. Sing the whole part, to the end of the last line.' });
+    // Nothing at all recorded after the count-in: nothing to keep (the page carries on to the next part).
+    if (!durationSec || durationSec < offset + 1) {
+      await done({ status: 'OK', usable: part.lines.map(() => false), coach: 'This recording stopped before the singing started. Carry on: anything still missing is asked for at the end, only if no other part has it.' });
       return;
     }
+    // A shorter take is kept for what it has (VIBE: its moves so far).
+    const short = durationSec < length * 0.8 + offset;
     if (row.kind === 'VIBE') {
       const track = take.poseKey ? await jsonTrack<PoseTrack>(take.poseKey, dir, 'pose.json') : null;
       const result = await checkVibeTake({
@@ -1244,7 +1259,12 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
           return key;
         },
       });
-      await done({ status: result.ok ? 'OK' : 'REDO', coach: result.coach, frames: result.frames, best: [0, 2], vibe: { ...result.vibe, ...(take.poseKey ? { poseKey: take.poseKey } : {}) } });
+      // Kept either way: a part that cannot guide the moves is asked for once, at the end of the session.
+      await done({
+        status: 'OK',
+        usable: [result.ok],
+        coach: result.ok ? result.coach : `Kept for now. ${result.coach} If it cannot be used, ${env.BOT_NAME} asks for this part once, at the end.`,
+        frames: result.frames, best: [0, 2], vibe: { ...result.vibe, ...(take.poseKey ? { poseKey: take.poseKey } : {}) } });
       return;
     }
     // In time: the voice against when each word is heard (song time = part.from + t - offset).
@@ -1278,8 +1298,15 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
       .sort((a, b) => Math.abs(b.lag) - Math.abs(a.lag));
     const quote = (text: string): string => `“${text.slice(0, 40)}${text.length > 40 ? '…' : ''}”`;
 
-    // On camera: one frame per line, at its clearest mouth shape (else mid-line), moved by the measured lag.
-    const lines = part.lines.slice(0, FRAMES_MAX);
+    // Lines the recording reaches (it may have stopped early: those after it are simply not in this take).
+    const recorded = part.lines.map((line, index) => line.end - part.from + offset + lineLag(index) <= durationSec + 0.25);
+    // On camera: one frame per recorded line, at its clearest mouth shape (else mid-line), moved by the measured lag.
+    const reached = recorded.indexOf(false);
+    const lines = part.lines.slice(0, Math.min(FRAMES_MAX, reached < 0 ? part.lines.length : reached));
+    if (!lines.length) {
+      await done({ status: 'OK', usable: part.lines.map(() => false), sync, coach: 'The recording stopped before the first line ended. Carry on: anything still missing is asked for at the end, only if no other part has it.' });
+      return;
+    }
     const frames: string[] = [];
     for (const [index, line] of lines.entries()) {
       const peak = mouths?.[index]?.peakAt;
@@ -1361,14 +1388,29 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
         : offBeat.length
           ? `Usable. ${quote(offBeat[0]!.line.text)} was a touch ${offBeat[0]!.lag > 0 ? 'late' : 'early'}: land it on the highlight next time.`
           : '';
+    // Never sent back here: what this take has is kept, line by line. A line is usable when it was
+    // recorded, the take reads (face, mouth, in time) and the lips moved on it; the rest can come from
+    // another part with the same words, and what no part has is asked for once, at the end.
+    const takeGood = ok || usable;
+    const mumbledAt = new Set((mouths ?? []).flatMap((mouth, index) => (mouth.mumbled ? [index] : [])));
+    const upTo = reached < 0 ? part.lines.length : reached;
+    const usableLines = part.lines.map((_, index) => index < upTo && takeGood && !mumbledAt.has(index));
+    const kept = usableLines.filter(Boolean).length;
+    const gapNote =
+      kept === part.lines.length
+        ? ''
+        : kept === 0
+          ? `Kept, but nothing in it can guide the shots yet${reasons[0] ? `: ${reasons[0]}` : '.'} Carry on: if no other part has these lines, ${env.BOT_NAME} asks for them once, at the end.`
+          : `Kept: ${kept} of ${part.lines.length} lines are usable${short ? ' (it stopped early)' : ''}. Carry on: lines your other parts have are taken from them, and only what is still missing is asked for at the end.`;
     await done({
-      status: ok ? 'OK' : 'REDO',
+      status: 'OK',
+      usable: usableLines,
       sync,
       look: { face: look.face, frontal: look.frontal, light: look.light, mouth: look.mouth, onePerson: look.onePerson, singing: look.singing, expressive: look.expressive },
       frames,
       lineNotes: look.lineNotes.slice(0, frames.length).map((note) => note.slice(0, 200)),
       best: look.best.filter((index) => index >= 0 && index < frames.length).slice(0, 3),
-      coach: ok ? polish : reasons.slice(0, 2).join(' '),
+      coach: gapNote || (ok ? polish : reasons.slice(0, 2).join(' ')),
       ...(lips && mouths ? { mouth: { sync: lips, lines: mouths.map(({ words: _words, ...line }) => line) } } : {}),
       ...(timing ? { timing } : {}),
       ...(faces ? { face: { lines: faces, motion } } : {}),
@@ -1442,10 +1484,69 @@ async function approvedMail(row: CaptureRow, summary: string): Promise<void> {
 }
 
 /** The director's review of the whole session: approve it, or ask for some parts again (same link). */
+/** Lyrics compared by their words only (case, punctuation and spacing aside). */
+const sameWords = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** A take's line can guide the shots (older takes, before per-line keeping: a passed take with its frame). */
+const lineKept = (take: TakeState | undefined, index: number): boolean => Boolean(take && (take.usable ? take.usable[take.usable.length === 1 && index > 0 ? 0 : index] : take.status === 'OK' && take.frames?.[index]));
+
+/** The words of every line some part (other than `except`) has usable. */
+function coveredLines(row: CaptureRow, except?: number): Set<string> {
+  const have = new Set<string>();
+  for (const part of row.parts) {
+    if (part.index === except) continue;
+    const take = row.takes[String(part.index)];
+    part.lines.forEach((line, index) => {
+      if (lineKept(take, index)) have.add(sameWords(line.text));
+    });
+  }
+  return have;
+}
+
+/**
+ * What the whole session still lacks, once every part is in. Lip sync: lines that no part has usable
+ * (a chorus sung clearly once covers every chorus). Vibe: parts that could not guide the moves.
+ */
+function sessionGaps(row: CaptureRow): Review['retakes'] {
+  const quote = (text: string): string => `“${text.slice(0, 48)}${text.length > 48 ? '…' : ''}”`;
+  if (row.kind === 'VIBE') {
+    return row.parts.flatMap((part) => {
+      const take = row.takes[String(part.index)];
+      return take && !lineKept(take, 0) ? [{ part: part.index, reason: 'This part could not guide the moves.', howTo: take.coach ?? 'Whole body in frame, moving with the song.' }] : [];
+    });
+  }
+  const have = coveredLines(row);
+  return row.parts.flatMap((part) => {
+    const missing = part.lines.filter((line) => sameWords(line.text) && !have.has(sameWords(line.text)));
+    if (!missing.length) return [];
+    const take = row.takes[String(part.index)];
+    return [
+      {
+        part: part.index,
+        reason: `Still needed (no part has ${missing.length === 1 ? 'it' : 'them'} clearly yet): ${missing.slice(0, 3).map((line) => quote(line.text)).join(', ')}${missing.length > 3 ? ` and ${missing.length - 3} more` : ''}.`,
+        howTo: take?.coach && !take.coach.startsWith('Kept') ? take.coach : 'Face in the oval, mouth open on every word, right on the highlight.',
+      },
+    ];
+  });
+}
+
 async function reviewCapture(captureId: string): Promise<void> {
   const row = await byId(captureId);
   if (row.status !== 'REVIEWING') return;
-  if (row.kind === 'VIBE') return reviewVibeCapture(row);
+  // The whole session is in: only what no part has is asked for (once per round, never on the spot).
+  const gaps = sessionGaps(row);
+  if (gaps.length && row.ownerVerdict !== 'APPROVED') {
+    const summary = `${gaps.length === 1 ? 'One part has' : `${gaps.length} parts have`} something no other part covers. Everything else is kept.`;
+    const { reopened } = await settleReview(row, { verdict: 'RETAKES', summary, retakes: gaps, profile: row.review?.profile ?? '' });
+    if (reopened) return;
+  }
+  if (row.kind === 'VIBE') return reviewVibeCapture(await byId(captureId));
   const shown: { key: string; part: number; line: number }[] = [];
   const summary: string[] = [];
   for (const part of row.parts) {
@@ -1475,7 +1576,14 @@ async function reviewCapture(captureId: string): Promise<void> {
       ...images.flatMap((item, index) => [{ type: 'text' as const, text: `Frame ${index}: part ${item.part}, line ${item.line + 1}` }, blocks[index]!]),
     ],
   );
-  const { merged, reopened } = await settleReview(row, data);
+  // A part is asked again only when something in it is not covered by the other parts.
+  const needed = data.retakes.filter((item) => {
+    const part = row.parts.find((candidate) => candidate.index === item.part);
+    if (!part) return false;
+    const elsewhere = coveredLines(row, part.index);
+    return part.lines.some((line) => sameWords(line.text) && !elsewhere.has(sameWords(line.text)));
+  });
+  const { merged, reopened } = await settleReview(row, { ...data, verdict: needed.length ? data.verdict : 'APPROVE', retakes: needed });
   if (reopened) return;
 
   // Approved: the guide goes onto the character (stills copied out of the capture's folder).
@@ -1492,7 +1600,8 @@ async function reviewCapture(captureId: string): Promise<void> {
     for (const [index, line] of part.lines.slice(0, FRAMES_MAX).entries()) {
       const mouth = take.mouth?.lines[index];
       const face = take.face?.lines[index];
-      if (take.frames[index]) {
+      // Only lines kept as usable (another part with the same words gives the rest).
+      if (take.frames[index] && lineKept(take, index)) {
         lines.push({
           text: line.text,
           still: await copy(take.frames[index]!),
