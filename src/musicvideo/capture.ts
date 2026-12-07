@@ -368,9 +368,35 @@ async function ownerView(row: CaptureRow) {
       attempts: take?.attempts ?? 0,
       // The recording itself, to watch (signed, short-lived).
       video: take?.key ? { key: take.key, contentType: take.contentType, at: take.at } : null,
+      // The director's read of the take, for the creator: the scores, and line by line what it saw.
+      analysis:
+        take && take.status !== 'CHECKING' && take.checkedAt
+          ? {
+              checkedAt: take.checkedAt,
+              lagSec: take.mouth?.sync.lag ?? take.sync?.lag ?? null,
+              voice: take.sync ? { inTime: Math.round(take.sync.agreement * 100), heard: Math.round(take.sync.coverage * 100), songInMic: take.sync.bleed } : null,
+              lips: take.mouth ? { inTime: Math.round(take.mouth.sync.agreement * 100), moving: Math.round(take.mouth.sync.coverage * 100), faceSeen: Math.round(take.mouth.sync.seen * 100), opens: Math.round(take.mouth.sync.articulation * 100) } : null,
+              look: take.look ?? null,
+              motion: take.face?.motion?.note ?? null,
+              vibe: take.vibe ? { note: take.vibe.note, build: take.vibe.build } : null,
+              lines: part.lines.map((line, index) => ({
+                text: line.text,
+                usable: take.usable ? Boolean(take.usable[take.usable.length === 1 && row.kind === 'VIBE' ? 0 : index]) : take.status === 'OK',
+                note: take.lineNotes?.[index] ?? null,
+                open: take.mouth?.lines[index] ? Math.round(take.mouth.lines[index]!.relative * 100) : null,
+                mumbled: take.mouth?.lines[index]?.mumbled ?? false,
+                timing: take.timing?.[index] && take.timing[index]!.coverage >= 0.4 ? Math.round(take.timing[index]!.lag * 100) / 100 : null,
+                frameKey: take.frames?.[index] || null,
+              })),
+            }
+          : null,
     };
   });
   const videos = await Promise.all(takes.map((take) => (take.video ? readUrl(take.video.key).catch(() => null) : Promise.resolve(null))));
+  // Each line's still (what the director looked at), signed.
+  const stills = await Promise.all(
+    takes.map((take) => Promise.all((take.analysis?.lines ?? []).map((line) => (line.frameKey ? readUrl(line.frameKey).catch(() => null) : Promise.resolve(null))))),
+  );
   const character = await sql<{ capture: CharacterCapture | null; expressionKeys: string[] | null; vibe: CharacterVibe | null }[]>`SELECT capture, expression_keys, vibe FROM mv_characters WHERE id = ${row.characterId}`;
   const applied = row.kind === 'SING' && character[0]?.capture?.captureId === row.id ? character[0].capture : null;
   const vibe = row.kind === 'VIBE' && character[0]?.vibe?.captureId === row.id ? character[0].vibe : null;
@@ -386,7 +412,11 @@ async function ownerView(row: CaptureRow) {
     expiresAt: open ? row.expiresAt!.toISOString() : null,
     rounds: row.rounds,
     askParts: row.askParts,
-    parts: takes.map(({ video, ...take }, index) => ({ ...take, video: video && videos[index] ? { url: videos[index]!, contentType: video.contentType, at: video.at } : null })),
+    parts: takes.map(({ video, analysis, ...take }, index) => ({
+      ...take,
+      video: video && videos[index] ? { url: videos[index]!, contentType: video.contentType, at: video.at } : null,
+      analysis: analysis ? { ...analysis, lines: analysis.lines.map(({ frameKey: _frameKey, ...line }, lineIndex) => ({ ...line, still: stills[index]?.[lineIndex] ?? null })) } : null,
+    })),
     // The creator's say, and whether the character uses this capture right now.
     ownerVerdict: row.ownerVerdict ?? null,
     ownerAt: row.ownerAt?.toISOString() ?? null,

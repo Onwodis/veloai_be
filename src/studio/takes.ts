@@ -59,8 +59,15 @@ type IdentityElement = NonNullable<TakeSpec['identityElements']>[number];
  * and mouth move instead of inventing a generic singer. Never a generated frame.
  */
 export function identityImages(person: IdentityElement, count: number, singing: boolean): string[] {
-  const photos = person.keys.slice(0, count);
   const still = singing ? person.expressions?.[0] : undefined;
+  // A performance capture leads: their real face singing these words is the frontal image, then the rest.
+  if (person.captured) {
+    const ordered = [...new Set([...(still ? [still] : []), ...person.keys])].slice(0, count);
+    // One casting photo stays whenever there is room (styling and hair); the capture keeps the lead.
+    const photo = person.keys.find((key) => !key.includes('/capture/'));
+    return count >= 2 && photo && !ordered.includes(photo) ? [...ordered.slice(0, count - 1), photo] : ordered;
+  }
+  const photos = person.keys.slice(0, count);
   return still && photos.length >= 2 ? [...photos.slice(0, -1), still] : photos;
 }
 
@@ -115,7 +122,7 @@ export async function referenceUrl(key: string): Promise<string> {
 const KEYFRAME_REFERENCES = 5;
 
 /** Tells the keyframe model what each reference image is, in the order they are given. */
-export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean }): string {
+export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean }): string {
   if (!input.photos) return '';
   const parts: string[] = [];
   let next = 1;
@@ -126,6 +133,16 @@ export function keyframeGuide(input: { place: boolean; venue: boolean; photos: n
         : `Reference image 1 is the scene photo the creator gave: follow its place, composition and light.`,
     );
     next = 2;
+  }
+  if (input.still && input.stillFirst) {
+    // A performance capture leads: their real face singing, then the photos for styling and angles.
+    parts.push(
+      `Reference image ${next} is a frame of the person's real face from their own performance capture: their face and expression come FIRST from it (match that face and how it moves exactly); take no wardrobe, place or light from it.`,
+    );
+    const first = next + 1;
+    const end = first + input.photos - 1;
+    parts.push(input.photos === 1 ? `Reference image ${first} is a real photo of the cast: styling, hair and angles.` : `Reference images ${first} to ${end} are real photos of the cast: styling, hair and angles.`);
+    return parts.join(' ');
   }
   const last = next + input.photos - 1;
   parts.push(input.photos === 1 ? `Reference image ${next} is a real photo of the cast: the identity.` : `Reference images ${next} to ${last} are real photos of the cast: the identity.`);
@@ -187,7 +204,12 @@ async function referenceRequest(
   );
   const named = people.map((person, i) => `@Element${i + 1} is ${person.name}`).join('; ');
   const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame${
-    singing && people.some((person) => person.expressions?.length) ? ', and their face moves while singing the way it does in their element’s singing still' : ''
+    people.some((person) => person.captured)
+      ? '. Their faces and expressions follow the frames of their real face first (the performance capture: the frontal image of their element), the photos only add styling and angles' +
+          (singing ? ', and their face moves while singing exactly the way it does in those frames' : '')
+      : singing && people.some((person) => person.expressions?.length)
+        ? ', and their face moves while singing the way it does in their element’s singing still'
+        : ''
   }.`;
   return {
     ...model.extra,
@@ -421,11 +443,13 @@ export async function runTake(takeId: string): Promise<void> {
           const place = spec.sceneKey ? [spec.sceneKey] : [];
           const singer = syncing && (spec.identityElements?.length ?? 0) <= 1 ? spec.identityElements?.[0]?.expressions?.[0] : undefined;
           const room = KEYFRAME_REFERENCES - place.length;
-          const still = singer && room >= 3 && spec.identityKeys.length >= 2 ? [singer] : [];
-          const photos = spec.identityKeys.slice(0, room - still.length);
-          const references = [...place, ...photos, ...still];
+          const captured = Boolean(spec.identityElements?.[0]?.captured);
+          // A performance capture leads (their real face and expression first); else the still only joins the photos.
+          const still = singer && (captured ? room >= 2 : room >= 3 && spec.identityKeys.length >= 2) ? [singer] : [];
+          const photos = spec.identityKeys.filter((key) => !still.includes(key)).slice(0, room - still.length);
+          const references = captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still];
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0 });
+          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured });
           const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, referenceGuide: guide }), image_urls: urls });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;

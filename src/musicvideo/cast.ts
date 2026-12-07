@@ -75,7 +75,7 @@ export interface CharacterRow {
 export interface SceneCast {
   referenceKeys: string[];
   /** Per-character photos in cast order (identity reference elements for the video model). */
-  elements: { name: string; keys: string[]; expressions?: string[] }[];
+  elements: { name: string; keys: string[]; expressions?: string[]; captured?: boolean }[];
   profile: string;
   /** What the cast wears in this scene (its own prompt line, so it is never trimmed off the profile). */
   wardrobe?: string | undefined;
@@ -152,8 +152,6 @@ export async function sceneCasts(
     const cast = scene.characterIds.map((id) => byId.get(id)).filter((item): item is CharacterRow => Boolean(item));
     if (cast.length === 0) continue;
     const perCharacter = Math.max(1, Math.floor(MAX_REFERENCES / cast.length));
-    // Each person's own photos, grouped by person, in the order the people are listed.
-    const referenceKeys = cast.flatMap((character) => character.referenceKeys.slice(0, perCharacter)).slice(0, MAX_REFERENCES);
     // Their own way of singing, studied from their videos: the face moves like THEM, not a generic
     // singer. Its own field (the lip-sync and performance prompts carry it), so the profile stays
     // short enough that the identity lines below are never trimmed.
@@ -165,6 +163,22 @@ export async function sceneCasts(
         return [character.id, heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] as string[] }] as const;
       }),
     );
+    // The face and expressions come FIRST from the performance capture (frames of their real face,
+    // singing: real footage, never a generated frame): this scene's own lines, then their best capture
+    // stills. The uploaded casting photos come after, for styling, hair and the angles the capture lacks.
+    const faces = new Map(
+      cast.map((character) => [
+        character.id,
+        [...new Set([...(captured.get(character.id)?.stills ?? []), ...(character.expressionKeys ?? []).filter((key) => key.includes('/capture/'))])],
+      ]),
+    );
+    // Each person's references, grouped by person in the order listed: capture face first, then photos.
+    const referenceKeys = cast
+      .flatMap((character) => {
+        const face = faces.get(character.id) ?? [];
+        return [...face.slice(0, Math.max(1, Math.ceil(perCharacter / 2))), ...character.referenceKeys].slice(0, perCharacter);
+      })
+      .slice(0, MAX_REFERENCES);
     // One singer on the shot: their measured mouth on these lines drives how much the lip sync moves the face.
     const measured = cast.length === 1 ? (captured.get(cast[0]!.id) as { articulation?: number } | undefined)?.articulation : undefined;
     const singing = cast
@@ -182,6 +196,12 @@ export async function sceneCasts(
       })
       // Measured from their own full-length video: height and frame hold in every shot.
       .concat(cast.flatMap((character) => (character.vibe ? [bodyLine(character.name, character.vibe)].filter(Boolean) : [])))
+      // Captured faces lead: their real face and expressions outrank the uploaded photos.
+      .concat(
+        cast
+          .filter((character) => faces.get(character.id)?.length)
+          .map((character) => `${character.name}'s face and expressions come first from their performance-capture stills (their real face, mid-song): match that face and the way it moves exactly; the other photos only add styling, hair and angles the capture does not show.`),
+      )
       .concat(['Faces must match the reference photos exactly (same face shape, features, skin, marks, hairline); do not beautify or idealise.'])
       .concat([
         'The same person in every scene of this video: age, skin tone, hair length, colour and style, facial hair, height and body build never change between shots; only the wardrobe the scene asks for changes.',
@@ -193,17 +213,16 @@ export async function sceneCasts(
     // stills of their peak expressions from the videos the artist uploaded of them (real footage of the
     // same face mid-song: how THEIR brows, eyes and mouth move), used on the singing shots.
     const elements = cast
-      .filter((character) => character.referenceKeys.length > 0)
-      .map((character) => ({
-        name: character.name,
-        keys: character.referenceKeys.slice(0, 4),
+      .filter((character) => character.referenceKeys.length > 0 || faces.get(character.id)?.length)
+      .map((character) => {
+        const face = faces.get(character.id) ?? [];
+        // Capture face first (the frontal image), then the casting photos.
+        const keys = [...face.slice(0, 2), ...character.referenceKeys].slice(0, 4);
         // This scene's own captured lines first (the expression for exactly these words), then their best stills.
-        ...(() => {
-          const expressions = [...new Set([...(captured.get(character.id)?.stills ?? []), ...(character.expressionKeys ?? [])])].slice(0, 2);
-          return expressions.length ? { expressions } : {};
-        })(),
-      }));
-    const missing = cast.filter((character) => character.referenceKeys.length === 0).map((character) => character.name);
+        const expressions = [...new Set([...face, ...(character.expressionKeys ?? [])])].slice(0, 3);
+        return { name: character.name, keys, ...(face.length ? { captured: true } : {}), ...(expressions.length ? { expressions } : {}) };
+      });
+    const missing = cast.filter((character) => character.referenceKeys.length === 0 && !faces.get(character.id)?.length).map((character) => character.name);
     // How they move here, from their vibe recordings; the first one recorded to the current mix also
     // gives the shot the real footage of this moment (only movement is taken from it).
     const when = timing?.at(scene.id) ?? null;

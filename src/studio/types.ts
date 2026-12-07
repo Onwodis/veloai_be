@@ -240,7 +240,8 @@ export interface TakeSpec {
    * Music videos: each on-screen character's photos, kept per person (R2 keys, best first),
    * so the video model gets one identity reference element per character, not a pooled set.
    */
-  identityElements?: { name: string; keys: string[]; expressions?: string[] | undefined }[] | undefined;
+  /** `captured`: the keys start with frames of their real face from a performance capture (they lead). */
+  identityElements?: { name: string; keys: string[]; expressions?: string[] | undefined; captured?: boolean | undefined }[] | undefined;
   /** Scene photo to start from (R2 key), if any. */
   sceneKey?: string | undefined;
   /**

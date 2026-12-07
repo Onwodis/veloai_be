@@ -533,7 +533,8 @@ export function lineMouths(track: MouthTrack, lines: readonly CaptureLine[], tim
     const relative = round2(Math.min(1, open / widest));
     // Mumbled: the jaw hardly moves on a line of several words (a held or hummed line is not mumbled).
     const many = words.length >= 3 && line.end - line.start < words.length * 0.9;
-    const mumbled = seen >= 0.5 && many && open < 0.12;
+    // Measured against how wide this singer opens (a naturally small mouth is not "mumbling").
+    const mumbled = seen >= 0.5 && many && open < Math.min(0.12, Math.max(0.06, widest * 0.4));
     return { open: round2(open), relative, peakAt, seen: round2(seen), mumbled, words, note: mouthNote(words, open, widest) };
   });
 }
