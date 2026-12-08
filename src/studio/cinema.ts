@@ -9,6 +9,7 @@
  *   3. finishing: grade, grain, halation-free sharpening, letterbox and a
  *      proper encode at assembly (see assemble.ts).
  */
+import { FX_TRANSITIONS } from '../media/fxLibrary.js';
 
 export const SHOTS = {
   'aerial-establishing': 'Aerial drone establishing shot, slow steady forward glide over the real location',
@@ -51,18 +52,7 @@ export const isAerial = (shot: string): boolean => shot.startsWith('aerial-');
  * editor cutting to the music: a crossfade lasts one beat at any tempo
  * (`seconds` is the fallback when the tempo is unknown; clamped 0.25-1.2 s).
  */
-export const TRANSITIONS = {
-  cut: { xfade: 'fade', seconds: 0, beats: 0 },
-  crossfade: { xfade: 'fade', seconds: 0.6, beats: 1 },
-  'dip-black': { xfade: 'fadeblack', seconds: 0.8, beats: 1.5 },
-  'flash-white': { xfade: 'fadewhite', seconds: 0.3, beats: 0.5 },
-  'whip-left': { xfade: 'smoothleft', seconds: 0.35, beats: 0.75 },
-  'whip-right': { xfade: 'smoothright', seconds: 0.35, beats: 0.75 },
-  'zoom-in': { xfade: 'zoomin', seconds: 0.5, beats: 1 },
-  'wipe-up': { xfade: 'wipeup', seconds: 0.5, beats: 1 },
-  dissolve: { xfade: 'dissolve', seconds: 0.6, beats: 1 },
-  'circle-open': { xfade: 'circleopen', seconds: 0.6, beats: 1 },
-} as const;
+export const TRANSITIONS = FX_TRANSITIONS;
 export type Transition = keyof typeof TRANSITIONS;
 export const TRANSITION_IDS = Object.keys(TRANSITIONS) as [Transition, ...Transition[]];
 

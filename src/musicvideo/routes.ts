@@ -68,6 +68,7 @@ import * as prologue from './prologue.js';
 import * as god from './godMode.js';
 import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
+import { fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
 import * as versions from './versions.js';
 import * as intake from './intake.js';
@@ -932,6 +933,12 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/split/apply', validate({ para
 musicVideoRouter.post('/:projectId/scenes/:sceneId/split/keep', validate({ params: sceneParams }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return { project: await sceneTools.keepOneShot(requireAuth(req), workspaceId, projectId, sceneId) };
+}));
+/* Fit to sync (fitSync.ts): lip-synced footage back on its words after scenes were trimmed or moved (one scene, or all). */
+const fitSyncSchema = z.strictObject({ sceneId: uuid.optional() });
+musicVideoRouter.post('/:projectId/sync/fit', validate({ params: projectParams, body: fitSyncSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return fitSync(requireAuth(req), workspaceId, projectId, validBody(req, fitSyncSchema).sceneId ?? null);
 }));
 const tweakSchema = z.strictObject({
   instruction: text(600).min(4, { error: 'Describe what should change (an expression, a motion…)' }),

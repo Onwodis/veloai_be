@@ -808,11 +808,12 @@ async function putBack(row: CaptureRow, snapshot: AppliedSnapshot): Promise<void
 
 /* ------------------------------------------------------------------ the singer (public) */
 
-async function byToken(token: string): Promise<CaptureRow | { replaced: true }> {
+async function byToken(token: string): Promise<CaptureRow | { replaced: true; next: string | null }> {
   const [row] = await sql<CaptureRow[]>`SELECT * FROM mv_captures WHERE token = ${token}`;
   if (row) return row;
-  const [old] = await sql<{ id: string }[]>`SELECT id FROM mv_captures WHERE ${token} = ANY(previous_tokens) LIMIT 1`;
-  if (old) return { replaced: true };
+  // The same capture (same person) has a newer link: the page moves to it (never to another capture's link).
+  const [old] = await sql<{ id: string; token: string | null; status: string }[]>`SELECT id, token, status FROM mv_captures WHERE ${token} = ANY(previous_tokens) LIMIT 1`;
+  if (old) return { replaced: true, next: old.status === 'OPEN' && old.token ? old.token : null };
   throw AppError.notFound('Recording link');
 }
 
@@ -933,7 +934,7 @@ export async function publicCapture(token: string): Promise<SingerView & { songP
 
 async function buildView(token: string) {
   const found = await byToken(token);
-  if ('replaced' in found) return { status: 'REPLACED' as const };
+  if ('replaced' in found) return { status: 'REPLACED' as const, next: found.next };
   const row = await asPhrases(found);
   resume(row);
   const [project] = await sql<{ title: string; artistName: string | null }[]>`

@@ -103,6 +103,11 @@ const assertEditable = (project: ProjectRow): void => {
 
 const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
 
+/** Words that say nothing about which place it is ("the", "at", "night"…), ignored when matching places. */
+const VENUE_FILLER = new Set(['the', 'and', 'with', 'for', 'from', 'inside', 'outside', 'near', 'room', 'area', 'scene', 'same', 'night', 'day', 'evening', 'morning', 'interior', 'exterior']);
+/** The script changes the clothes on purpose: the scene keeps its own wardrobe. */
+const WARDROBE_CHANGE = /(chang(?:e|es|ed|ing) (?:into|clothes|outfits?|costumes?)|new (?:outfit|look|clothes)|different (?:outfit|clothes|costume)|wardrobe change|costume change|now wear(?:s|ing))/i;
+
 /**
  * What the project view needs from a take: no full generation spec and no stored
  * engine outputs (tens of KB per take, sent on every load and every poll).
@@ -117,6 +122,8 @@ type TakeListRow = Pick<TakeRow, 'id' | 'sceneId' | 'status' | 'keyframeKey' | '
   /** The scene script the take was filmed from (music videos), to spot videos of an older script. */
   specDescription: string | null;
   musicVideo: boolean;
+  /** Lip-synced takes: the song second (on the mix) their mouth was synced from. */
+  musicStart: number | null;
 };
 
 const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
@@ -124,7 +131,8 @@ const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
     spec->'edit' AS edit, spec->'card' AS card, (outputs IS NOT NULL AND outputs <> '{}'::jsonb) AS has_outputs,
     CASE WHEN status = 'FAILED' THEN concat_ws(E'
 ', spec->>'prompt', spec->>'description', spec->>'identityProfile') END AS failed_text,
-    spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video
+    spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video,
+    CASE WHEN COALESCE((spec->>'lipSync')::boolean, false) THEN (spec->'music'->>'start')::float8 END AS music_start
   FROM studio_takes WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY created_at`;
 
 async function takeView(take: TakeListRow, scene?: { description: string }) {
@@ -141,6 +149,12 @@ async function takeView(take: TakeListRow, scene?: { description: string }) {
     edit: take.edit ? { kind: take.edit.kind, sourceTakeId: take.edit.sourceTakeId } : null,
     card: take.card ?? null,
     durationSec: take.durationSec,
+    /**
+     * Lip-synced takes: the second of the mix (counted from the very start of the song file) the mouth was
+     * synced from. The editors keep the footage on its words: in sync when trim-in + this = the
+     * scene's place in the song.
+     */
+    songAt: take.musicStart !== null && take.musicStart !== undefined ? Number(take.musicStart) : null,
     cost: take.cost,
     error: isContentFlag(take.error) ? 'The film engine refused this scene: its content checker flagged it.' : hideEngine(take.error),
     // Refused for its content: what most likely triggered it and what to change (free, no AI call).
@@ -814,13 +828,52 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   // Venues stay the same from scene to scene: a REAL photo the artist gave for one scene at a venue
   // is the location reference of every scene shot there (the cast drawn into it). Generated frames
   // never are: they would carry their rendering into every later shot.
-  const venueOf = (scene: Pick<SceneRow, 'location'>): string => (scene.location ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const venuePhotos = new Map<string, string>();
+  const words = (scene: Pick<SceneRow, 'location'>): string => (scene.location ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  // The same place written two ways ("the rooftop" / "rooftop at night, Lagos") is still one set.
+  const sameVenue = (a: string, b: string): boolean => {
+    if (!a || !b) return false;
+    if (a === b || (Math.min(a.length, b.length) >= 6 && (a.includes(b) || b.includes(a)))) return true;
+    const keyWords = (text: string): Set<string> => new Set(text.split(' ').filter((word) => word.length > 2 && !VENUE_FILLER.has(word)));
+    const left = keyWords(a);
+    const right = keyWords(b);
+    const shared = [...left].filter((word) => right.has(word)).length;
+    return Math.min(left.size, right.size) >= 2 && shared / Math.min(left.size, right.size) >= 0.75;
+  };
+  // Each place's MAIN scene: the first one shot there with a real photo, else the first one there.
+  // Every scene at a reused background takes its set (the photo, the wording of the place) and, unless
+  // its own script changes the clothes, its wardrobe: the same set and the same costumes in every shot.
+  const mains: SceneRow[] = [];
+  const photoOf = (scene: SceneRow): string | undefined => scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
   for (const scene of all) {
-    const venue = venueOf(scene);
-    const photo = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
-    if (venue && photo && !venuePhotos.has(venue)) venuePhotos.set(venue, photo);
+    const venue = words(scene);
+    if (!venue) continue;
+    const at = mains.findIndex((main) => sameVenue(words(main), venue));
+    if (at < 0) mains.push(scene);
+    else if (!photoOf(mains[at]!) && photoOf(scene)) mains[at] = scene;
   }
+  const mainOf = (scene: SceneRow): SceneRow | undefined => mains.find((main) => sameVenue(words(main), words(scene)));
+  const venueOf = (scene: SceneRow): string => {
+    const main = mainOf(scene);
+    return main ? words(main) : words(scene);
+  };
+  const venuePhotos = new Map<string, string>();
+  for (const main of mains) {
+    const photo = photoOf(main);
+    if (photo) venuePhotos.set(words(main), photo);
+  }
+  const changesClothes = (scene: SceneRow): boolean => WARDROBE_CHANGE.test(`${scene.description} ${scene.prompt ?? ''}`);
+  /** The set + costumes a scene inherits from its place's main scene (nothing for the main scene itself). */
+  const setOf = (scene: SceneRow): { venue?: string; wardrobe?: string; main?: number } => {
+    const main = mainOf(scene);
+    if (!main || main.id === scene.id) return {};
+    const place = main.location?.trim() ?? '';
+    const time = scene.timeOfDay?.trim() || main.timeOfDay?.trim() || '';
+    return {
+      ...(place ? { venue: `${place}${time ? `, ${time}` : ''}`.slice(0, 200) } : {}),
+      ...(main.costume?.trim() && !changesClothes(scene) ? { wardrobe: main.costume.trim().slice(0, 500) } : {}),
+      main: main.position + 1,
+    };
+  };
 
   const specs = wanted.map((scene) => {
     const cast = casts.get(scene.id);
@@ -829,7 +882,9 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       // Borrowed only when the keyframe model composes the cast into it (otherwise it would be the frame itself).
       const borrowed = !ownPhoto && settings.models.keyframe.enabled ? venuePhotos.get(venueOf(scene)) : undefined;
       const sceneKey = ownPhoto ?? borrowed;
-      const venue = scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined;
+      const set = setOf(scene);
+      const venue = set.venue ?? (scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined);
+      const wardrobe = set.wardrobe ?? cast.wardrobe;
       if (scene.lipSync && !music) throw AppError.badRequest(`Scene ${scene.position + 1} is lip-synced: upload the song first.`);
       const sceneStart = (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0);
       // Lip-sync audio covers the whole clip the model renders (it can run past the scene; trimmed at assembly).
@@ -862,7 +917,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         // The cast is drawn into the venue photo (their own or the venue's): the place from it, no person.
         ...(sceneKey && cast.referenceKeys.length > 0 ? { sceneIsVenue: true } : {}),
         ...(venue ? { venue } : {}),
-        ...(cast.wardrobe ? { wardrobe: cast.wardrobe } : {}),
+        ...(wardrobe ? { wardrobe } : {}),
         ...(scene.lipSync && cast.singing ? { singing: cast.singing } : {}),
         ...(cast.movement ? { movement: cast.movement } : {}),
         ...(cast.motionRef ? { motionRef: cast.motionRef } : {}),
@@ -1044,6 +1099,11 @@ export async function selectTake(auth: AuthContext, workspaceId: string, project
     UPDATE studio_scenes SET selected_take_id = CASE WHEN selected_take_id = ${takeId}::uuid THEN NULL ELSE ${takeId}::uuid END, updated_at = now() WHERE id = ${take.sceneId}
     RETURNING selected_take_id`;
   await followBeatAlign(take.sceneId, before?.selectedTakeId ?? null, after?.selectedTakeId ?? null);
+  // A picked lip-synced take starts on its own words, wherever its scene sits now.
+  if (after?.selectedTakeId === takeId && take.spec.lipSync && take.spec.musicVideo) {
+    const { fitSceneSync } = await import('../musicvideo/fitSync.js');
+    await fitSceneSync(projectId, [take.sceneId]);
+  }
   return fullView(await loadProject(workspaceId, projectId));
 }
 

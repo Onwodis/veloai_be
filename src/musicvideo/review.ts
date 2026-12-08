@@ -29,6 +29,7 @@ import { logger } from '../utils/logger.js';
 import { videoFrames } from './audio.js';
 import type { CharacterRow } from './cast.js';
 import { checkTake } from './polish.js';
+import { parseEdits } from '../studio/clipEdits.js';
 import { creditDismissal, creditFix, learnFromReview, lessonsForDirector } from '../studio/lessons.js';
 
 const ReviewSchema = z.object({
@@ -91,12 +92,15 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
     if (scene.lipSync && take.spec.music) {
       const all = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${take.projectId} ORDER BY position`;
       const planned = (project.brief.songStart ?? 0) + (sceneStarts(all)[all.findIndex((item) => item.id === scene.id)] ?? 0);
-      const drift = take.spec.music.start - planned;
+      // In sync when its slice + the scene's trim-in lands on the scene's place (fitSync.ts keeps it there).
+      const edits = parseEdits(scene.edits);
+      const drift = take.spec.music.start + edits.trimIn * edits.speed - planned;
       if (Math.abs(drift) > ISSUE_TIMING_DRIFT) {
         issues.push({
           kind: 'TIMING',
-          severity: 'medium',
-          detail: `The scene moved ${Math.abs(drift).toFixed(1)} s ${drift > 0 ? 'earlier' : 'later'} after this video was made: it still sings its original words (kept in sync in the master), but it no longer matches the storyboard slot.`,
+          // Free to fix ("Fit to sync" on the storyboard): a note, never a red flag that costs a new take.
+          severity: 'low',
+          detail: `The scene moved ${Math.abs(drift).toFixed(1)} s ${drift > 0 ? 'earlier' : 'later'} after this video was made: press "Fit to sync" on the storyboard to put the lips back on the words (free).`,
         });
       }
     }
@@ -109,6 +113,18 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
     const [mv] = await sql<{ genre: string; vision: string; mood: string | null }[]>`SELECT genre, vision, mood FROM mv_projects WHERE project_id = ${take.projectId}`;
     const soft = scene.lipSync && softDelivery({ lyric: take.spec.lyric, rhythm: take.spec.rhythm, performance: take.spec.performance });
     const known = await lessonsForDirector(take.projectId).catch(() => [] as string[]);
+    // A retake made to fix a flag: the reviewer checks those problems first, and stays consistent
+    // with itself (no new nit-picks raised to "high" on a fix that works: that is how fixes loop).
+    const fixed = take.spec.fixOf
+      ? (await sql<{ review: TakeReview | null }[]>`SELECT review FROM studio_takes WHERE id = ${take.spec.fixOf.takeId}`.catch(() => []))[0]?.review ?? null
+      : null;
+    const fixNote = fixed?.issues?.length
+      ? `This is a RETAKE made to fix these problems of the previous take: ${fixed.issues
+          .filter((issue) => issue.severity !== 'low')
+          .map((issue) => `${issue.kind}: ${issue.detail}`)
+          .join(' | ')
+          .slice(0, 900)}. Check those first. If they are fixed and the shot serves the script, pass it (score 7+): only flag something new when it is clearly visible and serious, never minor variations of wording or staging that still tell the script.`
+      : '';
     const context = [
       `Video: "${project.title}" (${mv?.genre ?? 'music video'}). Look and feel: ${(mv?.vision ?? '').slice(0, 600)}`,
       project.brief.script ? `Story of the video: ${project.brief.script.slice(0, 1200)}` : '',
@@ -126,6 +142,8 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
       issues.length ? `Already found by the technical check: ${issues.map((issue) => issue.detail).join(' ')}` : '',
       // What went wrong before in this video (or across many): check these first.
       known.length ? `Known recurring problems to check for (learned from earlier shots): ${known.join(' ')}` : '',
+      fixNote,
+      'Judge the shot against what the SCRIPT asks for (who, where, what they do, the mood), not against details it does not mention.',
     ]
       .filter(Boolean)
       .join('\n');

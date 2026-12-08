@@ -9,6 +9,8 @@
  *   adjust     brightness / contrast / saturation / warmth
  *   zoom       a slow push-in or pull-out over the clip ("Ken Burns", subtle)
  *   texts      titles / captions: text, timing within the clip, position, size
+ *   effects    shake, glitch, RGB split, strobe, beat pulse, VHS, grain, vignette, bars, glow…
+ *              for a window of the clip (the shared library: media/fxLibrary.ts)
  *
  * The browser previews the same edits with CSS filters and playbackRate, so
  * the timeline looks like the export.
@@ -17,6 +19,7 @@ import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { assHeader, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextStyle } from '../media/textfx.js';
 import { LOOK_IDS, LOOKS, type Look } from './cinema.js';
+import { effectFilters, effectSchema } from '../media/fxLibrary.js';
 
 export const textOverlaySchema = z.strictObject({
   id: z.string().trim().min(1).max(40),
@@ -49,6 +52,7 @@ export const clipEditsSchema = z.strictObject({
     .default({ brightness: 0, contrast: 1, saturation: 1, warmth: 0 }),
   zoom: z.enum(['none', 'in', 'out']).default('none'),
   texts: z.array(textOverlaySchema).max(8).default([]),
+  effects: z.array(effectSchema).max(12).default([]),
 });
 export type ClipEdits = z.infer<typeof clipEditsSchema>;
 
@@ -88,6 +92,7 @@ export function clipFilters(edits: ClipEdits, frame: { width: number; height: nu
     const cool = (-warmth * 0.08).toFixed(3);
     late.push(`colorbalance=rm=${amount}:rh=${amount}:bm=${cool}:bh=${cool}`);
   }
+  late.push(...effectFilters(edits.effects, frame));
   return { input, early, late };
 }
 

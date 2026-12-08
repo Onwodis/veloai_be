@@ -53,6 +53,7 @@ import { sharedFromView } from './characterShare.js';
 import { lessonsForDirector } from '../studio/lessons.js';
 import { lyricsEdited, lyricVideoStatus } from './lyricVideo.js';
 import { queueLightCopy } from './lightSong.js';
+import { fitSceneSync } from './fitSync.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -1438,7 +1439,15 @@ export async function directorContext(project: ProjectRow, mv: MvRow, withSongMa
 }
 
 /** The director expands (or re-expands, with the artist's notes) one scene. */
-export async function expand(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, notes?: string) {
+export async function expand(
+  auth: AuthContext,
+  workspaceId: string,
+  projectId: string,
+  sceneId: string,
+  notes?: string,
+  /** A fix: keepTiming holds the scene's length (every later scene stays on its words); keepScript keeps the artist's script. */
+  options: { keepTiming?: boolean; keepScript?: boolean } = {},
+) {
   await access(auth, workspaceId, true);
   const { project, mv } = await load(workspaceId, projectId);
   assertStage(mv, ...SCENE_STAGES);
@@ -1455,11 +1464,11 @@ export async function expand(auth: AuthContext, workspaceId: string, projectId: 
     {
       ...(scene.title?.trim() ? {} : { title: plan.title.slice(0, 80) }),
       ...(scene.subtitle?.trim() ? {} : { subtitle: plan.subtitle.slice(0, 120) }),
-      description: plan.description.slice(0, 1000),
+      ...(options.keepScript ? {} : { description: plan.description.slice(0, 1000) }),
       prompt: `${plan.prompt}${slowMotionNote(plan.speed, plan.lipSync)}`.slice(0, 2000),
       shot: plan.shot,
       transition: plan.transition,
-      durationSec: plan.durationSec,
+      ...(options.keepTiming ? {} : { durationSec: plan.durationSec }),
       characterIds: plan.characterIds,
       costume: plan.costume.slice(0, 500),
       location: plan.location.slice(0, 200),
@@ -2492,6 +2501,9 @@ export async function onTakeFinished(takeId: string): Promise<void> {
     const picked = await sql`UPDATE studio_scenes SET selected_take_id = ${takeId} WHERE id = ${take.sceneId} AND shot_approved_at IS NULL RETURNING id`;
     // Its beat alignment moves the scene's start too (dance / vibe / instrument shots).
     if (picked.length) await studio.followBeatAlign(take.sceneId, before?.selectedTakeId ?? null, takeId);
+    // A lip-synced take starts on its own words, wherever the scene sits now (an old trim-in from an
+    // earlier take or a drag would otherwise put the new footage off its words).
+    if (picked.length && take.spec.lipSync) await fitSceneSync(take.projectId, [take.sceneId]);
   }
   await advanceSequence(take.projectId, take).catch((error: unknown) => logger.error({ err: error, takeId }, 'generate-all step failed'));
   const [mv] = await sql<MvRow[]>`SELECT * FROM mv_projects WHERE project_id = ${take.projectId}`;
@@ -2588,8 +2600,10 @@ export async function fixScene(auth: AuthContext, workspaceId: string, projectId
   const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
   if (!scene) throw AppError.notFound('Scene');
   if (scene.shotApprovedAt && !dryRun) await sql`UPDATE studio_scenes SET shot_approved_at = NULL WHERE id = ${sceneId}`;
-  const [take] = await sql<{ id: string; review: TakeReview | null; specDescription: string | null }[]>`
-    SELECT t.id, t.review, t.spec->>'description' AS spec_description FROM studio_takes t
+  // One generation per scene at a time: a fix already filming is not started (or charged) twice.
+  if (!dryRun) await studio.assertScenesIdle(projectId, [sceneId]);
+  const [take] = await sql<{ id: string; review: TakeReview | null; specDescription: string | null; specPrompt: string | null }[]>`
+    SELECT t.id, t.review, t.spec->>'description' AS spec_description, t.spec->>'prompt' AS spec_prompt FROM studio_takes t
     WHERE t.scene_id = ${sceneId} AND t.status = 'READY'
     ORDER BY (t.id = ${scene.selectedTakeId ?? null}::uuid) DESC NULLS LAST, t.created_at DESC LIMIT 1`;
   const review = take?.review?.status === 'DONE' && take.review.verdict === 'FLAG' && !take.review.dismissedAt ? take.review : null;
@@ -2597,7 +2611,16 @@ export async function fixScene(auth: AuthContext, workspaceId: string, projectId
   if (!review && !outdated) throw AppError.badRequest('This scene has no flagged or outdated video to fix. Use Regenerate to try another version.');
 
   const issues = (review?.issues ?? []).filter((issue) => issue.severity !== 'low');
-  const rewrite = issues.some((issue) => REWRITE_KINDS.has(issue.kind)) || Boolean(review?.fixes?.some((fix) => fix.action === 'REWRITE_SCRIPT'));
+  // The script was edited but its shot plan (what the video model is given) was not: filming
+  // again would make the same video, so the plan is written for the current script first.
+  const planBase = scene.prompt?.trim().slice(0, 240) ?? '';
+  const stalePlan = outdated && Boolean(planBase) && Boolean(take?.specPrompt?.includes(planBase));
+  // Fixes that keep failing: the shot asks for more than one camera shot can show, so it is simplified.
+  const [{ failedFixes } = { failedFixes: 0 }] = await sql<{ failedFixes: number }[]>`
+    SELECT count(*)::int AS failed_fixes FROM studio_takes
+    WHERE scene_id = ${sceneId} AND spec ? 'fixOf' AND review->>'verdict' = 'FLAG' AND review->>'dismissedAt' IS NULL`;
+  const simplify = Boolean(review) && failedFixes >= 2;
+  const rewrite = stalePlan || simplify || issues.some((issue) => REWRITE_KINDS.has(issue.kind)) || Boolean(review?.fixes?.some((fix) => fix.action === 'REWRITE_SCRIPT'));
   const softer =
     Boolean(scene.lipSync) &&
     (issues.some((issue) => issue.kind === 'LIP_SYNC' && /wide|forced|over|gap|exaggerat|shout/i.test(issue.detail)) || Boolean(review?.fixes?.some((fix) => fix.action === 'SOFTER_DELIVERY')));
@@ -2606,7 +2629,9 @@ export async function fixScene(auth: AuthContext, workspaceId: string, projectId
   const lessons = review?.lessons ?? [];
   const plan = [
     review ? `What was wrong: ${[...new Set(issues.map((issue) => ISSUE_WORDS[issue.kind] ?? issue.kind.toLowerCase()))].join(', ') || review.summary || 'flagged by the review'}.` : 'The video was made for an older script of this scene.',
-    rewrite ? 'Rewrite the shot plan to fix exactly that (keeps the scene’s place in the song, its cast and what worked).' : '',
+    stalePlan ? 'Write the shot plan for your current script first (the old plan would film the old video again; your script stays as you wrote it).' : '',
+    simplify ? `${failedFixes} fixes did not pass: simplify the shot to one clear action a single camera shot can show, so it matches the script.` : '',
+    rewrite && !stalePlan ? 'Rewrite the shot plan to fix exactly that (keeps the scene’s length and place in the song, its cast, wardrobe, place and what worked).' : '',
     softer ? 'Sing it softer: a gentle delivery, lips barely parting.' : '',
     `Film one new take${lessons.length ? `, carrying ${lessons.length} lesson${lessons.length === 1 ? '' : 's'} learned from this` : ''}; it replaces the flagged one when it is ready.`,
   ].filter(Boolean);
@@ -2615,7 +2640,17 @@ export async function fixScene(auth: AuthContext, workspaceId: string, projectId
 
   if (rewrite) {
     const problems = issues.map((issue) => `${ISSUE_WORDS[issue.kind] ?? issue.kind}: ${issue.detail}`).join(' ');
-    await expand(auth, workspaceId, projectId, sceneId, `Fix these problems found in the last video of this scene: ${problems}. Keep what worked; change only what caused them.`.slice(0, 1500));
+    const notes = [
+      stalePlan ? 'The script of this scene was changed: write the shot plan for the script EXACTLY as it is now (who, where, what happens), dropping anything from the old plan it no longer says.' : '',
+      problems ? `Fix these problems found in the last video of this scene: ${problems}. Keep what worked; change only what caused them.` : '',
+      simplify
+        ? `Fixes of this scene failed ${failedFixes} times: the plan asks for more than one continuous camera shot can show. Plan ONE clear, filmable action in one continuous shot (no chain of actions, nothing appearing or vanishing, no complex choreography), the cast facing the camera when singing, so the video plainly shows what the script says.`
+        : '',
+      'Keep the same cast, wardrobe, place, time of day and look as the rest of the video: real-life footage with premium production value.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    await expand(auth, workspaceId, projectId, sceneId, notes.slice(0, 1500), { keepTiming: true, keepScript: stalePlan || !review });
   }
   if (softer) await sql`UPDATE studio_scenes SET intensity = 1, updated_at = now() WHERE id = ${sceneId}`;
   const startedAt = new Date();
