@@ -63,7 +63,7 @@ export function enginePhases(engine: string | null): { phase: string; model: str
   return out;
 }
 
-const MODEL_NOISE = new Set(['fal-ai', 'bytedance', 'us', 'eu', 'image-to-video', 'text-to-video', 'reference-to-video', 'edit']);
+const MODEL_NOISE = new Set(['fal-ai', 'xai', 'bytedance', 'us', 'eu', 'image-to-video', 'text-to-video', 'reference-to-video', 'edit']);
 /** A model id for people: "fal-ai/kling-video/o1/reference-to-video" → "Kling o1", "bytedance/seedance-2.5/…" → "Seedance 2.5". */
 export function modelName(model: string): string {
   if (!model.includes('/')) return /^reuse/i.test(model) ? 'Reused (no new render)' : model;

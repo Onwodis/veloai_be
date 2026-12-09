@@ -494,6 +494,17 @@ export async function lyricVideoView(auth: AuthContext, workspaceId: string, pro
           key: analysis.key ? { mode: analysis.key.mode, label: analysis.key.label } : null,
           envelope,
           duration: analysis.duration,
+          // The measured feel (songFeel.ts): emotion per 0.5 s, danceability, builds / drops / breakdowns / peaks.
+          feel: analysis.feel
+            ? {
+                mood: analysis.feel.mood,
+                danceability: analysis.feel.danceability,
+                arousal: analysis.feel.arousal,
+                valence: analysis.feel.valence,
+                sections: analysis.feel.sections,
+                moments: analysis.feel.moments,
+              }
+            : null,
         }
       : null,
   };
@@ -538,6 +549,7 @@ export async function readLyricVideoSong(auth: AuthContext, workspaceId: string,
       energy: analysis.energy,
       downbeats: analysis.downbeats,
       hits: rhythm?.hits ?? [],
+      feel: analysis.feel ?? null,
       lines: phrases.map((phrase) => ({ start: phrase.start, end: phrase.end, text: phrase.text, sungFrom: phrase.heard ? phrase.start : null, sungTo: phrase.heard ? phrase.end : null, heard: phrase.heard ? phrase.words.length : 0 })),
       heardWords: phrases.some((phrase) => phrase.heard),
     }),

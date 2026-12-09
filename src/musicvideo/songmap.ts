@@ -180,6 +180,23 @@ function barSeconds(analysis: AudioAnalysis | null): number | null {
   return analysis?.bpm ? (4 * 60) / analysis.bpm : null;
 }
 
+/** The song's big moments on the video timeline (builds, drops, breakdowns, peaks), for the director to cut to. */
+function momentsText(context: SongContext, total: number): string {
+  const feel = context.analysis?.feel;
+  if (!feel) return '';
+  const moments = feel.moments
+    .map((moment) => ({ ...moment, time: moment.time - context.songStart, until: moment.until === undefined ? undefined : moment.until - context.songStart }))
+    .filter((moment) => moment.time >= 0 && moment.time < total)
+    .slice(0, 16)
+    .map((moment) => `${moment.kind.toUpperCase()} ${moment.time.toFixed(1)}s${moment.until !== undefined ? `-${Math.min(total, moment.until).toFixed(1)}s` : ''}`);
+  return [
+    `Song feel: ${feel.mood.toUpperCase()} overall, danceability ${feel.danceability.toFixed(2)}.`,
+    moments.length ? `Moments: ${moments.join(' · ')}. A scene boundary sits exactly on each DROP and BREAKDOWN; a BUILD rises inside one scene toward the cut; the PEAK carries the biggest scene.` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
 /** The map the director plans on: sections, the words in each, bar length, instrumental gaps. */
 export function songMapText(context: SongContext, direction: Direction): string {
   const total = (context.songSeconds ?? context.analysis?.duration ?? 0) - context.songStart;
@@ -200,8 +217,11 @@ export function songMapText(context: SongContext, direction: Direction): string 
     // Analysis can leave energy/label null on some sections.
     const energy = typeof section.energy === 'number' && Number.isFinite(section.energy) ? section.energy : 0.5;
     const label = (section.label ?? 'Section').toString();
+    // The section's emotion and how danceable it is (songFeel.ts; same section times as the analysis).
+    const felt = context.analysis?.feel?.sections.find((item) => Math.abs(item.start - context.songStart - section.start) < 0.05);
+    const feel = felt ? `, feels ${felt.mood.toUpperCase()} (arousal ${felt.arousal.toFixed(2)}, valence ${felt.valence.toFixed(2)}, danceability ${felt.danceability.toFixed(2)})` : '';
     return (
-      `[${start.toFixed(1)}-${end.toFixed(1)}s] ${label.toUpperCase()} energy ${energy.toFixed(2)}, ${vocal < 0.15 ? 'INSTRUMENTAL (no singing: no lip sync here)' : `vocals ${Math.round(vocal * 100)}%`}` +
+      `[${start.toFixed(1)}-${end.toFixed(1)}s] ${label.toUpperCase()} energy ${energy.toFixed(2)}${feel}, ${vocal < 0.15 ? 'INSTRUMENTAL (no singing: no lip sync here)' : `vocals ${Math.round(vocal * 100)}%`}` +
       // Numbered as in context.lines (L0, L1…): the director cites them, grounding.ts checks them.
       (words.length ? `\n   ${words.map((line) => `L${context.lines.indexOf(line)} (${(line.start - context.songStart).toFixed(1)}) ${line.text.trim()}`).join('\n   ')}` : '')
     );
@@ -210,6 +230,7 @@ export function songMapText(context: SongContext, direction: Direction): string 
     '<song_map>',
     `Video length ${total.toFixed(1)} s${context.analysis?.bpm ? `, ${context.analysis.bpm} BPM, one bar = ${bar!.toFixed(2)} s` : ''}. Times are seconds into the video. Lyric lines are numbered L0, L1… with the second they are sung: cite those numbers, never words that are not listed.`,
     ...rows,
+    momentsText(context, total),
     '</song_map>',
     '<direction>',
     `Performance (artist singing to camera, lip-synced) ≈ ${Math.round(direction.performanceShare * 100)}% of the running time; the rest is story and atmosphere.`,
@@ -232,6 +253,7 @@ export const PRO_RULES =
   'NARRATIVE scenes act out what the words under them are about, following the lyric approach; one clear action each; nobody mouths words. ' +
   'BROLL scenes carry instrumentals, intros, breaks and transitions: places, details, hands, light, crowd, no singing. ' +
   'Energy follows the song: calmer, wider and slower in low-energy parts; closer, more movement and more cuts as the energy rises; the biggest moment on the final chorus. ' +
+  "Each section's feel (song map: euphoric, driving, intense, uplifting, steady, brooding, tender, reflective, melancholic) sets how the people carry themselves and how the camera moves, played real and grounded, never theatrical; set performance emotions that match it. " +
   'Story has a beginning, turn and resolution across the verses, bridge and outro; repeated lines get a visual echo.';
 
 export interface LockableScene {

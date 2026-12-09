@@ -2,7 +2,8 @@
  * Video models: what the app can film with, how each one is called, how each has performed, and
  * which the super admin has switched on.
  *
- *   catalog      Kling 2.1 Master, Kling O1 (reference), Seedance 1.0 Pro, 2.0, 2.5: endpoints per
+ *   catalog      Kling 2.1 Master, Kling O1 (reference), Seedance 1.0 Pro, 2.0, 2.5, Grok Imagine 1.5
+ *                (+ Lite): endpoints per
  *                job, clip lengths, resolution, native audio, lip sync, references, price
  *   jobs         imageToVideo (a shot from its first frame), textToVideo (no first frame),
  *                referenceVideo (music-video shots with cast: start frame + identity photos, and
@@ -52,6 +53,9 @@ export interface VideoModelInfo {
 
 const KLING_I2V = 'fal-ai/kling-video/v2.1/master/image-to-video';
 const S2 = (version: '2.0' | '2.5', job: 'image' | 'text' | 'reference'): string => `bytedance/seedance-${version}/us/${job}-to-video`;
+/** xAI Grok Imagine Video 1.5 on fal (durations are whole seconds; picture only: our own song is the sound). */
+const GROK = 'xai/grok-imagine-video/v1.5';
+const GROK_SECONDS = ['4', '5', '6', '8', '10', '12', '15'];
 
 export const VIDEO_MODELS: VideoModelInfo[] = [
   {
@@ -143,6 +147,41 @@ export const VIDEO_MODELS: VideoModelInfo[] = [
     strengths: ['Native 30-second shots', 'Timed shot lists in one prompt', 'Up to 30 reference images and 10 audio clips', 'Lip sync in major languages (vendor claim)'],
     watchOuts: ['No negative prompt', 'Image-to-video takes the frame’s aspect only', 'Newest: measure it here before making it the default'],
   },
+  {
+    id: 'grok-imagine-1.5',
+    name: 'Grok Imagine 1.5',
+    vendor: 'xAI',
+    jobs: {
+      imageToVideo: { endpoint: `${GROK}/image-to-video`, durations: GROK_SECONDS, extra: { resolution: '1080p', generate_audio: false } },
+      textToVideo: { endpoint: `${GROK}/text-to-video`, durations: GROK_SECONDS, extra: { resolution: '1080p', generate_audio: false } },
+      // Reference mode tops out at 720p: the start frame is <IMAGE_0>, the cast photos follow (7 images in all).
+      referenceVideo: { endpoint: `${GROK}/reference-to-video`, durations: ['4', '5', '6', '8', '10'], extra: { resolution: '720p', generate_audio: false } },
+    },
+    maxSeconds: 15,
+    resolution: '1080p (720p with cast references)',
+    nativeAudio: true,
+    lipSync: 'None for a given vocal: the lip-sync pass draws the mouth afterwards',
+    references: 7,
+    usdPerSecond: 0.25,
+    priceNote: '$0.25/s at 1080p, $0.14/s at 720p, +$0.01 per input image (fal list price; confirm on fal.ai/pricing)',
+    strengths: ['Cinematic camera moves and lighting with strong motion', 'Any whole-second length up to 15 s in one clip', 'Cast photos as references (up to 7 images, tagged in the prompt)'],
+    watchOuts: ['No negative prompt (the avoid list goes into the prompt)', 'Image → video takes the frame’s shape', 'Cast references at 720p only', 'Newest here: measure it before making it the default'],
+  },
+  {
+    id: 'grok-imagine-1.5-lite',
+    name: 'Grok Imagine 1.5 Lite',
+    vendor: 'xAI',
+    jobs: { imageToVideo: { endpoint: `${GROK}/lite/image-to-video`, durations: GROK_SECONDS, extra: { resolution: '720p', generate_audio: false } } },
+    maxSeconds: 15,
+    resolution: '720p',
+    nativeAudio: true,
+    lipSync: 'None built in: the lip-sync pass draws the mouth afterwards',
+    references: 1,
+    usdPerSecond: 0.03,
+    priceNote: '$0.03/s at 720p, +$0.01 per input image (fal list price; confirm on fal.ai/pricing)',
+    strengths: ['Very cheap image → video: drafts and B-roll', 'Up to 15 s in one clip'],
+    watchOuts: ['Image → video only', 'Lighter model: less detail than full 1.5', 'No negative prompt'],
+  },
 ];
 
 export const modelById = (id: string): VideoModelInfo | undefined => VIDEO_MODELS.find((model) => model.id === id);
@@ -152,7 +191,7 @@ export const modelByEndpoint = (endpoint: string): VideoModelInfo | null => VIDE
 /* ------------------------------------------------------------------ requests */
 
 /** Seedance has no negative prompt: the most important "avoid" items join the prompt instead. */
-function withAvoid(prompt: string, negative: string): string {
+export function withAvoid(prompt: string, negative: string): string {
   const avoid = negative
     .split(',')
     .map((item) => item.trim())
@@ -165,6 +204,15 @@ function withAvoid(prompt: string, negative: string): string {
 export function animationRequest(model: Pick<StudioModel, 'endpoint' | 'extra'>, input: { prompt: string; negative: string; duration: string | null; imageUrl: string | null; aspect: string }): Record<string, unknown> {
   const family = videoFamily(model.endpoint);
   const duration = input.duration ? { duration: input.duration } : {};
+  if (family === 'grok') {
+    // Grok: no negative prompt, whole-second integer durations, image-to-video takes the frame's shape.
+    return {
+      ...model.extra,
+      prompt: withAvoid(input.prompt, input.negative),
+      ...(input.duration ? { duration: Math.max(1, Math.round(Number.parseFloat(input.duration))) } : {}),
+      ...(input.imageUrl ? { image_url: input.imageUrl } : { aspect_ratio: input.aspect }),
+    };
+  }
   if (family === 'seedance1' || family === 'seedance2') {
     return {
       ...model.extra,
@@ -436,9 +484,9 @@ export interface Recommendation {
 
 /** What the app thinks each model is built for, when there aren't enough takes to judge. */
 const BUILT_FOR: Record<VideoJob, string[]> = {
-  imageToVideo: ['kling-2.1-master', 'seedance-2.5', 'seedance-2.0', 'seedance-1-pro'],
-  textToVideo: ['kling-2.1-master', 'seedance-2.5', 'seedance-2.0', 'seedance-1-pro'],
-  referenceVideo: ['kling-o1-reference', 'seedance-2.5', 'seedance-2.0'],
+  imageToVideo: ['kling-2.1-master', 'seedance-2.5', 'seedance-2.0', 'grok-imagine-1.5', 'seedance-1-pro', 'grok-imagine-1.5-lite'],
+  textToVideo: ['kling-2.1-master', 'seedance-2.5', 'seedance-2.0', 'grok-imagine-1.5', 'seedance-1-pro'],
+  referenceVideo: ['kling-o1-reference', 'seedance-2.5', 'seedance-2.0', 'grok-imagine-1.5'],
 };
 
 export async function videoModelAdvice(days = 90): Promise<{ stats: ModelStats[]; recommendations: Partial<Record<VideoJob, Recommendation>>; warnings: string[] }> {
@@ -572,7 +620,7 @@ function consequencesOf(model: VideoModelInfo, job: VideoJob, needs: ProjectNeed
   }
   out.push(`About ${tokensPer5s} tokens per 5-second shot${factor !== 1 ? ` (${factor}× the standard rate)` : ' (the standard rate)'}.`);
   if (needs.longest > model.maxSeconds) out.push(`Scenes longer than ${model.maxSeconds} s are filmed in parts and joined (each part starts from the last frame).`);
-  if (videoFamily(model.jobs[job]!.endpoint).startsWith('seedance')) out.push('It has no separate “avoid” list: the most important things to avoid are written into the prompt instead.');
+  if (/^(seedance|grok)/.test(videoFamily(model.jobs[job]!.endpoint))) out.push('It has no separate “avoid” list: the most important things to avoid are written into the prompt instead.');
   for (const item of model.watchOuts) out.push(/[.!?]$/.test(item) ? item : `${item}.`);
   return out;
 }

@@ -32,7 +32,7 @@ import { isReactLipSync, lipSyncInput, muxMaster, REACT_MAX_SECONDS, vocalSlice,
 import { getStudioSettings, pickDuration, type StudioModel, type StudioSettings } from './settings.js';
 import { json, sql, withSqlRetry } from './sql.js';
 import { ACTIVE_TAKE, type TakeRow, type TakeSpec, type TakeStatus } from './types.js';
-import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily, withModelPicks, type PricedModel } from './videoModels.js';
+import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily, withAvoid, withModelPicks, type PricedModel } from './videoModels.js';
 import { publishProgress } from '../realtime/events.js';
 import { cutMotionClip, MOTION_CLIP_MAX } from '../musicvideo/vibe.js';
 
@@ -184,10 +184,11 @@ async function referenceRequest(
     const references = `<IMAGE_0> is the opening frame: match its framing, place, light and wardrobe. ${named.join('; ')}; their face, bone structure, skin tone and hair stay exactly as in those images in every frame.`;
     return {
       ...model.extra,
-      prompt: motionPrompt({ ...input.prompt, references }),
+      // No negative prompt on Grok: the most important "avoid" items join the prompt.
+      prompt: withAvoid(motionPrompt({ ...input.prompt, references }), negativePrompt(input.prompt.lipSync ?? false, { energy: input.prompt.energy, visual: input.prompt.visual, scene: input.prompt.scene, subject: input.prompt.featuresSubject, look: input.prompt.look })),
       reference_image_urls: urls,
       aspect_ratio: aspectRatio,
-      ...(input.duration ? { duration: Number.parseFloat(input.duration) } : {}),
+      ...(input.duration ? { duration: Math.max(1, Math.round(Number.parseFloat(input.duration))) } : {}),
     };
   }
   // Kling O1: @Image1 = start frame, @ElementN = character N (frontal + 1-3 references).

@@ -25,6 +25,7 @@ import { json, sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
 import type { Transition } from '../studio/cinema.js';
 import { songContext } from './songmap.js';
+import { moodOf, type MomentKind, type Mood } from './songFeel.js';
 import { syncPlan, type ShotSync, type SyncPlan } from './sync.js';
 
 const RATE = 11025;
@@ -59,6 +60,10 @@ interface SongAnalysis {
   sectionStarts: number[];
   /** RMS energy per 0.5 s window, normalised 0-1. */
   energy: number[];
+  /** The song's feel on the video timeline (songFeel.ts): its big moments and its emotion per 0.5 s. */
+  moments?: { time: number; kind: MomentKind }[];
+  arousal?: number[];
+  valence?: number[];
 }
 
 /**
@@ -80,6 +85,13 @@ async function songOnTimeline(projectId: string, songKey: string, dir: string): 
       downbeats: onVideo(analysis.downbeats ?? []),
       sectionStarts: onVideo(analysis.sections.slice(1).map((section) => section.start)),
       energy: analysis.energy.slice(skip),
+      ...(analysis.feel
+        ? {
+            moments: analysis.feel.moments.map((moment) => ({ time: +(moment.time - shift).toFixed(3), kind: moment.kind })).filter((moment) => moment.time >= 0),
+            arousal: analysis.feel.arousal.slice(skip),
+            valence: analysis.feel.valence.slice(skip),
+          }
+        : {}),
     };
   }
   const fallback = await analyseSong(songKey, dir);
@@ -162,11 +174,26 @@ export async function checkTake(videoKey: string, expected: number, dir: string,
  * and only where the music itself blends. No zooms, whips or flashes from the
  * AI: those read as "AI cinematic" (the artist can still pick one by hand).
  */
-function chooseTransition(before: number, after: number, bpm: number | null, intoSection: boolean): { transition: Transition; reason: string } {
+function chooseTransition(
+  before: number,
+  after: number,
+  bpm: number | null,
+  intoSection: boolean,
+  feel: { moment?: MomentKind | undefined; moodBefore?: Mood | undefined; moodAfter?: Mood | undefined } = {},
+): { transition: Transition; reason: string } {
+  // The song's own moments decide first: they are what an editor cuts to.
+  if (feel.moment === 'drop') return { transition: 'cut', reason: 'the beat drops here: hard cut right on the drop' };
+  if (feel.moment === 'breakdown') return { transition: 'dip-black', reason: 'the song strips back here: short dip to black, timed in beats' };
+  if (feel.moment === 'build') return { transition: 'cut', reason: 'the song starts building: hard cut on the downbeat, holding the release for the drop' };
   const delta = after - before;
   if (delta > 0.25) return { transition: 'cut', reason: `the song lifts ${Math.round(delta * 100)}%${intoSection ? ' into a new section' : ''}: hard cut on the downbeat` };
   if (delta < -0.3) return { transition: 'dip-black', reason: `the song drops ${Math.round(-delta * 100)}%: short dip to black, timed in beats` };
   if (bpm && bpm < 90 && Math.abs(delta) < 0.12) return { transition: 'crossfade', reason: `slow, smooth passage (${Math.round(bpm)} BPM): one-beat crossfade` };
+  // Tender, reflective or melancholic either side of a quiet cut: the feeling carries over, so the pictures blend.
+  const soft = (mood: Mood | undefined): boolean => mood === 'tender' || mood === 'reflective' || mood === 'melancholic';
+  if (soft(feel.moodBefore) && soft(feel.moodAfter) && Math.abs(delta) < 0.15 && !intoSection) {
+    return { transition: 'crossfade', reason: `${feel.moodAfter} passage: the feeling carries across, one-beat crossfade` };
+  }
   return { transition: 'cut', reason: intoSection ? 'section change: hard cut on the downbeat' : 'hard cut on the beat' };
 }
 
@@ -195,12 +222,15 @@ export async function polishProject(projectId: string, songKey: string): Promise
       if (scenes[index + 1]!.position !== scenes[index]!.position + 1) continue;
       const cut = cuts[index]!;
       const closest = (times: number[]): number | null => (times.length ? times.reduce((bestBeat, beat) => (Math.abs(beat - cut) < Math.abs(bestBeat - cut) ? beat : bestBeat), times[0]!) : null);
-      // A bar line (beat 1) within ±0.35 s wins; otherwise the nearest beat within ±0.25 s.
+      // A drop or breakdown within ±0.6 s wins (the cut lands on the song's big moment); then a bar
+      // line (beat 1) within ±0.35 s; otherwise the nearest beat within ±0.25 s.
+      const moment = closest((song.moments ?? []).filter((item) => item.kind === 'drop' || item.kind === 'breakdown').map((item) => item.time));
       const bar = closest(song.downbeats);
       const beat = closest(song.beats);
-      const nearest = bar !== null && Math.abs(bar - cut) <= 0.35 ? bar : beat;
-      if (nearest === null || Math.abs(nearest - cut) > 0.35 || Math.abs(nearest - cut) < 1 / 48) continue;
-      if (nearest !== bar && Math.abs(nearest - cut) > 0.25) continue;
+      const onMoment = moment !== null && Math.abs(moment - cut) <= 0.6;
+      const nearest = onMoment ? moment : bar !== null && Math.abs(bar - cut) <= 0.35 ? bar : beat;
+      if (nearest === null || Math.abs(nearest - cut) < 1 / 48) continue;
+      if (!onMoment && (Math.abs(nearest - cut) > 0.35 || (nearest !== bar && Math.abs(nearest - cut) > 0.25))) continue;
       const shift = nearest - cut;
       if (durations[index]! + shift < 2 || durations[index + 1]! - shift < 2) continue;
       durations[index] = +(durations[index]! + shift).toFixed(3);
@@ -220,7 +250,16 @@ export async function polishProject(projectId: string, songKey: string): Promise
       const before = song.energy[Math.max(0, window - 2)] ?? 0.5;
       const after = song.energy[Math.min(song.energy.length - 1, window + 2)] ?? 0.5;
       const intoSection = song.sectionStarts.some((start) => Math.abs(start - cuts[index]!) <= 1.5);
-      const pick = chooseTransition(before, after, song.bpm, intoSection);
+      // The song's moment at this cut (a build starting, a drop, a breakdown) and its mood either side.
+      const moment = song.moments?.find((item) => item.kind !== 'peak' && Math.abs(item.time - cuts[index]!) <= 0.75)?.kind;
+      const moodAround = (from: number, to: number): Mood | undefined => {
+        const arousal = song.arousal?.slice(Math.max(0, from), Math.max(0, to)) ?? [];
+        const valence = song.valence?.slice(Math.max(0, from), Math.max(0, to)) ?? [];
+        if (!arousal.length || !valence.length) return undefined;
+        const avg = (values: number[]): number => values.reduce((sum, value) => sum + value, 0) / values.length;
+        return moodOf(avg(arousal), avg(valence));
+      };
+      const pick = chooseTransition(before, after, song.bpm, intoSection, { moment, moodBefore: moodAround(window - 4, window), moodAfter: moodAround(window, window + 4) });
       await sql`UPDATE studio_scenes SET transition = ${pick.transition} WHERE id = ${scene.id}`;
       report.transitions.push({ sceneId: scene.id, position: scene.position, ...pick });
     }

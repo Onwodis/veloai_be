@@ -12,9 +12,10 @@ export const ENGINE_NAME = env.ENGINE_NAME;
 const PATTERNS: RegExp[] = [
   // Endpoint paths first ("fal-ai/kling-video/v2.1/…"), then bare names.
   /\bfal-ai\/[\w./@:-]+/gi,
+  /\bxai\/[\w./@:-]+/gi,
   /\b[\w-]+\/[\w-]+\/(?:image-to-video|text-to-video|reference-to-video|video-to-video|upscale|lipsync|lip-sync)[\w./-]*/gi,
   /\bfal(?:\.ai|\.run|\.media)?\b/gi,
-  /\b(?:kling|veo\s?\d*|seedance|minimax|hailuo|hunyuan|latentsync|sync\.so|lipsync-[\w.]+|mmaudio|topaz|flux[\w.-]*|seedream|nano-banana|ideogram|recraft|wan-?\d[\w.]*|claude[\w.-]*|anthropic|openai|gpt-[\w.]+|whisper-[\w.-]+|demucs|elevenlabs)\b/gi,
+  /\b(?:kling|veo\s?\d*|seedance|minimax|hailuo|hunyuan|latentsync|sync\.so|lipsync-[\w.]+|mmaudio|topaz|flux[\w.-]*|seedream|nano-banana|ideogram|recraft|wan-?\d[\w.]*|grok(?:[\s-]+imagine)?[\w.-]*|xai|claude[\w.-]*|anthropic|openai|gpt-[\w.]+|whisper-[\w.-]+|demucs|elevenlabs)\b/gi,
 ];
 
 /** The text with every provider / model name replaced by the engine name (repeats collapsed). */
