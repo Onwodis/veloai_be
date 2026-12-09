@@ -43,6 +43,7 @@ import { queueLightCopy, removeLightCopy } from '../musicvideo/lightSong.js';
 import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity, type ProjectRow, type SceneRow, type TakeRow, type TakeSpec } from './types.js';
 import { checkContent, contentAdvice, isContentFlag } from './contentCheck.js';
 import { exportTitle } from '../utils/exportTitle.js';
+import { parseLook } from '../musicvideo/lyricStyles.js';
 
 /* ------------------------------------------------------------------ music rhythm for prompts */
 
@@ -258,6 +259,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         transitionMode: scene.transitionMode ?? 'AI',
         subtitles: scene.subtitles ?? true,
         lyricStyle: scene.lyricStyle ?? null,
+        lyricLook: parseLook(scene.lyricLook),
         // One scene = one shot: the free advice and the director's split, while they fit the script.
         split: { advice: splitAdvice(scene), proposal: currentProposal(scene) },
         edits: parseEdits(scene.edits),

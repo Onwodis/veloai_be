@@ -50,7 +50,7 @@
  * Uploads (song, photos, videos, effect audio), take picking, cancel and
  * delete use the studio routes: /workspaces/:workspaceId/studio/:projectId/…
  */
-import { LYRIC_STYLES } from './lyricStyles.js';
+import { LYRIC_STYLES, lyricLookSchema } from './lyricStyles.js';
 import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -298,12 +298,22 @@ musicVideoRouter.post('/:projectId/lyrics/smart-save', validate({ params: projec
   return director.smartSaveLyrics(requireAuth(req), workspaceId, projectId, body.lines, body.pairs, body.ai);
 }));
 const subtitlesSchema = z
-  .strictObject({ on: z.boolean().optional(), style: z.enum(LYRIC_STYLES).nullable().optional() })
-  .refine((body) => body.on !== undefined || body.style !== undefined, { error: 'Send on and/or style' });
+  .strictObject({ on: z.boolean().optional(), style: z.enum(LYRIC_STYLES).nullable().optional(), look: lyricLookSchema.nullable().optional() })
+  .refine((body) => body.on !== undefined || body.style !== undefined || body.look !== undefined, { error: 'Send on, style and/or look' });
 musicVideoRouter.put('/:projectId/scenes/:sceneId/subtitles', validate({ params: sceneParams, body: subtitlesSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   const body = validBody(req, subtitlesSchema);
-  return { project: await director.setSceneSubtitles(requireAuth(req), workspaceId, projectId, sceneId, body.on, body.style) };
+  return { project: await director.setSceneSubtitles(requireAuth(req), workspaceId, projectId, sceneId, body.on, body.style, body.look) };
+}));
+const lyricLookBody = z.strictObject({ look: lyricLookSchema.nullable(), everyScene: z.boolean().default(false) });
+musicVideoRouter.put('/:projectId/lyrics/look', validate({ params: projectParams, body: lyricLookBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const body = validBody(req, lyricLookBody);
+  return { project: await director.setLyricLook(requireAuth(req), workspaceId, projectId, body.look, body.everyScene) };
+}));
+musicVideoRouter.get('/:projectId/lyrics/on-video', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return director.lyricsOnVideo(requireAuth(req), workspaceId, projectId);
 }));
 musicVideoRouter.put('/:projectId/lyrics', validate({ params: projectParams, body: lyricsSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);

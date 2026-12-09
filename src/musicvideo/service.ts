@@ -43,7 +43,7 @@ import { dismissReview, reviewTake } from './review.js';
 import type { ProjectCategory } from '../config/categories.js';
 import { aiMaster } from './mastering.js';
 import { ANALYSIS_VERSION, analyseAudio, type AudioAnalysis } from './analysis.js';
-import type { LyricStyle } from './lyricStyles.js';
+import { directorLook, parseLook, type LyricLook, type LyricStyle } from './lyricStyles.js';
 import { scriptBasis } from './shotSplit.js';
 import { directionSchema, lockToSong, parseDirection, placeText, songContext, songMapText, type Direction } from './songmap.js';
 import { parseTitles, titlesSchema, type Titles } from './titles.js';
@@ -51,7 +51,7 @@ import { TEXT_TEMPLATES } from '../media/textfx.js';
 import { checkContent, isContentFlag } from '../studio/contentCheck.js';
 import { sharedFromView } from './characterShare.js';
 import { lessonsForDirector } from '../studio/lessons.js';
-import { lyricsEdited, lyricVideoStatus } from './lyricVideo.js';
+import { lyricsEdited, lyricVideoLook, lyricVideoStatus, videoLyrics } from './lyricVideo.js';
 import { queueLightCopy } from './lightSong.js';
 import { fitSceneSync } from './fitSync.js';
 
@@ -98,6 +98,8 @@ interface MvRow {
   subtitles: boolean;
   /** How the lyrics are drawn on the video (lyricStyles.ts, migration 064). */
   lyricStyle: string;
+  /** The whole video's lyric look, tweaked in full (lyricStyles.ts LyricLook, migration 074); null = the preset / the director's. */
+  lyricLook?: unknown;
   foley: boolean;
   autoApprove: boolean;
   autoBy: { userId: string; role: AuthContext['role'] } | null;
@@ -213,16 +215,17 @@ async function characterView(character: CharacterRow, assets: Map<string, AssetR
 const MV_VIEW_COLUMNS = [
   'project_id', 'workspace_id', 'genre', 'vision', 'mood', 'lead_act', 'stage', 'approvals', 'original_song_id', 'audio_edits', 'mix_rendered_at',
   'loudness_lufs', 'lyrics', 'auto_mode', 'auto_by', 'created_at', 'updated_at', 'artist_name', 'lyrics_job', 'story_job', 'polish', 'sequence', 'creative_mode', 'camera_energy', 'visual_style',
-  'subtitles', 'lyric_style', 'foley', 'auto_approve', 'titles', 'direction',
+  'subtitles', 'lyric_style', 'lyric_look', 'foley', 'auto_approve', 'titles', 'direction',
 ];
 
 export async function view(auth: AuthContext, workspaceId: string, projectId: string) {
   // Two round trips in all: everything that needs only the ids, then everything that needs the project.
-  const [, [project], [mvRow], assets] = await Promise.all([
+  const [, [project], [mvRow], assets, videoLook] = await Promise.all([
     access(auth, workspaceId, false),
     sql<ProjectRow[]>`SELECT * FROM studio_projects WHERE id = ${projectId} AND workspace_id = ${workspaceId} AND kind = 'MUSIC_VIDEO' AND deleted_at IS NULL`,
     sql<MvRow[]>`SELECT ${sql(MV_VIEW_COLUMNS)} FROM mv_projects WHERE project_id = ${projectId}`,
     sql<AssetRow[]>`SELECT * FROM studio_assets WHERE project_id = ${projectId}`,
+    lyricVideoLook(projectId).catch(() => null),
   ]);
   if (!project) throw AppError.notFound('Music video');
   // Music videos made in the old studio flow join the director here (rare: one-off).
@@ -265,7 +268,7 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
       // Scenes that are copies of an earlier one (left by an old bug): the page offers a free rewrite.
       copiedScenes: copiedSceneCount(base.scenes),
       autoMode: mv.autoMode,
-      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, lyricStyle: mv.lyricStyle ?? 'auto', foley: mv.foley, autoApprove: mv.autoApprove },
+      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, lyricStyle: mv.lyricStyle ?? 'auto', lyricLook: parseLook(mv.lyricLook), directorLook: directorLook({ genre: mv.genre, mood: mv.mood, vision: mv.vision }, videoLook), foley: mv.foley, autoApprove: mv.autoApprove },
       polish: mv.polish,
       sequence: mv.sequence,
       effects: await Promise.all(
@@ -388,7 +391,7 @@ export async function setOptions(
   await load(workspaceId, projectId);
   await sql`
     UPDATE mv_projects SET creative_mode = COALESCE(${input.creativeMode ?? null}::boolean, creative_mode), camera_energy = COALESCE(${input.cameraEnergy ?? null}::varchar, camera_energy), visual_style = COALESCE(${input.visualStyle ?? null}::varchar, visual_style), subtitles = COALESCE(${input.subtitles ?? null}::boolean, subtitles),
-      lyric_style = COALESCE(${input.lyricStyle ?? null}::varchar, lyric_style), foley = COALESCE(${input.foley ?? null}::boolean, foley), auto_approve = COALESCE(${input.autoApprove ?? null}::boolean, auto_approve), updated_at = now()
+      lyric_style = COALESCE(${input.lyricStyle ?? null}::varchar, lyric_style), lyric_look = CASE WHEN ${input.lyricStyle !== undefined} THEN NULL ELSE lyric_look END, foley = COALESCE(${input.foley ?? null}::boolean, foley), auto_approve = COALESCE(${input.autoApprove ?? null}::boolean, auto_approve), updated_at = now()
     WHERE project_id = ${projectId}`;
   if (input.autoApprove) await autoApprove(projectId);
   return view(auth, workspaceId, projectId);
@@ -806,15 +809,47 @@ export async function smartSaveLyrics(auth: AuthContext, workspaceId: string, pr
  * Per-scene lyrics on the video (any stage: it only affects the burned-in words): shown or not, and
  * the style (null = the project's; lyricStyles.ts). Either may be left out to keep it.
  */
-export async function setSceneSubtitles(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, on: boolean | undefined, style?: LyricStyle | null) {
+export async function setSceneSubtitles(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, on: boolean | undefined, style?: LyricStyle | null, look?: LyricLook | null) {
   await access(auth, workspaceId, true);
   await load(workspaceId, projectId);
+  // A preset (or "same as the video") replaces the scene's own tweaked look; a look sent wins.
   const rows = await sql`
     UPDATE studio_scenes SET subtitles = COALESCE(${on ?? null}::boolean, subtitles),
-      lyric_style = CASE WHEN ${style !== undefined} THEN ${style ?? null}::varchar ELSE lyric_style END, updated_at = now()
+      lyric_style = CASE WHEN ${style !== undefined} THEN ${style ?? null}::varchar WHEN ${look !== undefined} THEN NULL ELSE lyric_style END,
+      lyric_look = CASE WHEN ${look !== undefined} THEN ${look ? json(look) : null}::jsonb WHEN ${style !== undefined} THEN NULL ELSE lyric_look END,
+      updated_at = now()
     WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
   if (rows.length === 0) throw AppError.notFound('Scene');
   return view(auth, workspaceId, projectId);
+}
+
+/**
+ * The whole video's lyric look (null = the director's pick). `everyScene` makes every scene follow
+ * it: their own looks and presets are cleared. Free: nothing is filmed again.
+ */
+export async function setLyricLook(auth: AuthContext, workspaceId: string, projectId: string, look: LyricLook | null, everyScene: boolean) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  await sql`UPDATE mv_projects SET lyric_look = ${look ? json(look) : null}::jsonb, lyric_style = ${look ? look.preset : 'auto'}, updated_at = now() WHERE project_id = ${projectId}`;
+  if (everyScene) await sql`UPDATE studio_scenes SET lyric_look = NULL, lyric_style = NULL, updated_at = now() WHERE project_id = ${projectId}`;
+  return view(auth, workspaceId, projectId);
+}
+
+/**
+ * The lyrics as the video shows them (the storyboard draws them the way the master burns them):
+ * video time (seconds after the song start), each word on the singer's timing when known.
+ */
+export async function lyricsOnVideo(auth: AuthContext, workspaceId: string, projectId: string) {
+  await access(auth, workspaceId, false);
+  await load(workspaceId, projectId);
+  const { lines, songStart, fromLyricVideo } = await videoLyrics(projectId);
+  const shift = (value: number): number => +(value - songStart).toFixed(3);
+  return {
+    fromLyricVideo,
+    lines: lines
+      .map((line) => ({ start: shift(line.start), end: shift(line.end), text: line.text, words: line.words ? line.words.map(([s, e]) => [shift(s), shift(e)] as [number, number]) : null }))
+      .filter((line) => line.end > 0),
+  };
 }
 
 /**

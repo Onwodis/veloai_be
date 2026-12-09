@@ -20,12 +20,12 @@
  * Billing: the assembly hold is charged per output minute plus the upscale
  * seconds actually delivered.
  */
-import { lyricsAss, resolveStyle, type LyricCue } from '../musicvideo/lyricStyles.js';
+import { directorLook, lyricsAss, projectLook, sceneLook, type LyricCue } from '../musicvideo/lyricStyles.js';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canBurnSubtitles, ffmpeg, probe, subtitlesFilter } from '../media/ffmpeg.js';
-import { mixPieces, mixPositions, type AudioEdits } from '../musicvideo/audio.js';
+import type { AudioEdits } from '../musicvideo/audio.js';
 import { deleteObject, downloadToFile, headObject, keys, readUrl, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
@@ -188,8 +188,8 @@ export async function runAssembly(projectId: string): Promise<void> {
     if (project.kind === 'MUSIC_VIDEO' && !music) throw new Error('Upload the song before assembling the music video.');
     const [mv] =
       project.kind === 'MUSIC_VIDEO'
-        ? await sql<{ subtitles: boolean; lyricStyle: string | null; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
-            SELECT subtitles, lyric_style, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
+        ? await sql<{ subtitles: boolean; lyricStyle: string | null; lyricLook: unknown; genre: string | null; mood: string | null; vision: string | null; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
+            SELECT subtitles, lyric_style, lyric_look, genre, mood, vision, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
         : [];
     // Music video sync: each shot gets its own piece of the song (lip-synced shots the exact words
     // they were synced to); left-out scenes make the song jump with the picture (see musicvideo/sync.ts).
@@ -494,31 +494,29 @@ export async function runAssembly(projectId: string): Promise<void> {
     let subtitleFilter = '';
     if (mv?.subtitles && mv.lyrics?.lines.length) {
       const assFile = join(workDir, 'lyrics.ass');
-      const [original] = mv.originalSongId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${mv.originalSongId}` : [];
-      // Every place a lyric is heard in the mix (events copied on the storyboard repeat their lines).
-      const pieces = original?.meta.durationSec ? mixPieces(original.meta.durationSec, mv.audioEdits) : [{ from: 0, to: Number.MAX_SAFE_INTEGER, at: 0 }];
-      // Each scene's place in the film: lyrics off there stay off; its style draws the words (lyricStyles.ts).
+      // The lyrics as the storyboard shows them: the lyrics video's cards when it was arranged, else
+      // the project's lines; on the mix timeline, each word on the singer's timing (lyricVideo.ts).
+      const { videoLyrics, lyricVideoLook } = await import('../musicvideo/lyricVideo.js');
+      const [{ lines }, videoLook] = await Promise.all([videoLyrics(projectId), lyricVideoLook(projectId).catch(() => null)]);
+      // Each scene's place in the film: lyrics off there stay off; its look draws the words (lyricStyles.ts).
       const spans: { from: number; to: number; scene: (typeof scenes)[number] }[] = [];
       scenes.reduce((at, scene) => {
         spans.push({ from: at, to: at + scene.durationSec, scene });
         return at + scene.durationSec;
       }, 0);
-      const heard = mv.lyrics.words ?? [];
-      const cues: LyricCue[] = mv.lyrics.lines
+      const director = directorLook({ genre: mv.genre, mood: mv.mood, vision: mv.vision }, videoLook);
+      const video = projectLook(mv, director);
+      const cues: LyricCue[] = lines
         .flatMap((line) => {
-          if (!line.text.trim()) return [];
-          return mixPositions(pieces, line.start).flatMap((start) => {
-            // Where the line is heard in the film (null: its part of the song is left out).
-            const begin = toVideo(start - songStart);
-            if (begin === null || begin < 0 || begin >= total) return [];
-            const end = Math.min(begin + Math.max(0.6, line.end - line.start), total);
-            const place = spans.find((item) => begin >= item.from && begin < item.to);
-            if (!place || place.scene.subtitles === false) return [];
-            // The words as the singer sang them, moved with the line onto the film.
-            const words = heard.filter((word) => word.s >= line.start - 0.25 && word.s < line.end + 0.05).map((word) => ({ s: begin + word.s - line.start, e: begin + word.e - line.start }));
-            const style = resolveStyle(place.scene.lyricStyle, mv.lyricStyle, { kind: place.scene.kind, mode: place.scene.mode, lipSync: place.scene.lipSync });
-            return [{ begin, end, text: line.text.trim(), style, words: words.length ? words : null }];
-          });
+          // Where the line is heard in the film (null: its part of the song is left out).
+          const begin = toVideo(line.start - songStart);
+          if (begin === null || begin < 0 || begin >= total) return [];
+          const end = Math.min(begin + Math.max(0.6, line.end - line.start), total);
+          const place = spans.find((item) => begin >= item.from && begin < item.to);
+          if (!place || place.scene.subtitles === false) return [];
+          // The words as the singer sang them, moved with the line onto the film.
+          const words = line.words ? line.words.map(([s, e]) => ({ s: begin + s - line.start, e: begin + e - line.start })) : null;
+          return [{ begin, end, text: line.text, look: sceneLook(place.scene, video, director), words }];
         })
         .sort((a, b) => a.begin - b.begin);
       if (cues.length) await writeFile(assFile, lyricsAss(cues, { width, height }), 'utf8');

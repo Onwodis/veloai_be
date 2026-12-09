@@ -38,6 +38,7 @@ import { readSong, type SongReading } from './songReading.js';
 import { linesIn, songContext } from './songmap.js';
 import { exportTitle } from '../utils/exportTitle.js';
 import { cardsFollow, lyricsFromCards, songMapping, type SyncCard } from './lyricSync.js';
+import type { LyricVideoLook } from './lyricStyles.js';
 
 const id = z.string().trim().min(1).max(40);
 export const lyricVideoPlanSchema = z.strictObject({
@@ -278,6 +279,64 @@ export async function arrangedLyricRows(projectId: string): Promise<{ text: stri
     }
   }
   return rows.length ? rows.sort((a, b) => a.start - b.start) : null;
+}
+
+/** A lyric on the music video, on the mix timeline: one line, or a lyrics-video card's rows (\n). */
+export interface VideoLyric {
+  start: number;
+  end: number;
+  text: string;
+  /** Each word's [start, end] on the mix in reading order (null: not timed to the singer). */
+  words: [number, number][] | null;
+}
+
+/**
+ * The lyrics the music video shows (storyboard preview and master alike), on the mix timeline.
+ * When the lyrics video was arranged, its cards ARE the lyrics: the same words, the same line
+ * breaks (at most two rows a card), the same timing; otherwise the project's lyrics line by line,
+ * each word on the singer's own timing when the words were timed to the singer.
+ */
+export async function videoLyrics(projectId: string): Promise<{ lines: VideoLyric[]; songStart: number; fromLyricVideo: boolean }> {
+  const [context, state, [row]] = await Promise.all([
+    songContext(projectId, { analyse: false }),
+    stored(projectId).catch(() => null),
+    sql<{ lyrics: Lyrics | null }[]>`SELECT lyrics FROM mv_projects WHERE project_id = ${projectId}`,
+  ]);
+  const cards = (state?.plan?.cards ?? []).filter((card) => !card.hidden && card.rows.some((item) => item.text.trim()));
+  if (cards.length) {
+    const lines = cards.map((card) => {
+      const rows = card.rows.filter((item) => item.text.trim());
+      const words: [number, number][] = [];
+      let timed = true;
+      for (const item of rows) {
+        const tokens = item.text.trim().split(/\s+/);
+        if (!item.words.length) {
+          timed = false;
+          continue;
+        }
+        tokens.forEach((_, index) => {
+          const at = tokens.length === item.words.length ? index : Math.min(item.words.length - 1, Math.round((index * (item.words.length - 1)) / Math.max(1, tokens.length - 1)));
+          words.push([item.words[at]![0], item.words[at]![1]]);
+        });
+      }
+      return { start: card.start, end: Math.max(card.start + 0.3, card.end), text: rows.map((item) => item.text.trim()).join('\n'), words: timed && words.length ? words : null };
+    });
+    return { lines: lines.sort((a, b) => a.start - b.start), songStart: context.songStart, fromLyricVideo: true };
+  }
+  const lines = videoLinesOf(context, row?.lyrics)
+    .filter((line) => line.text.trim())
+    .map((line) => ({ start: line.start, end: line.end, text: line.text.trim(), words: line.words && line.words.length === line.text.trim().split(/\s+/).length ? line.words : null }));
+  return { lines, songStart: context.songStart, fromLyricVideo: false };
+}
+
+/** The lyrics video's look (font, capitals, glow, palette, style), read without its cards. */
+export async function lyricVideoLook(projectId: string): Promise<LyricVideoLook | null> {
+  const [row] = await sql<{ font: string | null; uppercase: boolean | null; glow: number | null; position: string | null; textSize: number | null; palette: string | null; style: string | null }[]>`
+    SELECT lyric_video->'plan'->>'font' AS font, (lyric_video->'plan'->>'uppercase')::boolean AS uppercase, (lyric_video->'plan'->>'glow')::float8 AS glow,
+      lyric_video->'plan'->>'position' AS position, (lyric_video->'plan'->>'textSize')::float8 AS text_size,
+      lyric_video->'plan'->'scenes'->0->>'palette' AS palette, lyric_video->'plan'->'scenes'->0->>'style' AS style
+    FROM mv_projects WHERE project_id = ${projectId} AND lyric_video->'plan' IS NOT NULL AND jsonb_typeof(lyric_video->'plan') = 'object'`;
+  return row ?? null;
 }
 
 /** The video's lyric lines on the mix, each with its project line (source) and its heard words. */
