@@ -1,6 +1,7 @@
 /** Row shapes for the studio tables (camelCased by sql.ts). */
 import type { Aspect, Look, PerformanceEmotion, Shot, Transition } from './cinema.js';
 import type { SceneMove } from '../moves/types.js';
+import type { ShotFeel } from '../musicvideo/songFeel.js';
 
 export type StudioKind = 'AI_VIDEO' | 'MUSIC_VIDEO' | 'COMMERCIAL';
 export type StudioStatus = 'DRAFT' | 'ASSEMBLING' | 'READY' | 'FAILED';
@@ -293,7 +294,7 @@ export interface TakeSpec {
       }
     | undefined;
   /** Music videos: the song under this shot (tempo, section, energy). */
-  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[]; bars?: number[] } | undefined;
+  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[]; bars?: number[]; feel?: ShotFeel } | undefined;
   /** Dancing, vibing or playing on screen (not lip-synced): the music under the shot, for engines that take audio. */
   groove?: { key: string; start: number; kind: 'dance' | 'instrument' } | undefined;
   /** Beat alignment of the finished clip (studio/beatAlign.ts): where the scene starts inside it. */

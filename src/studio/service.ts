@@ -44,6 +44,7 @@ import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity,
 import { checkContent, contentAdvice, isContentFlag } from './contentCheck.js';
 import { exportTitle } from '../utils/exportTitle.js';
 import { parseLook } from '../musicvideo/lyricStyles.js';
+import { feelAt, type SongFeel } from '../musicvideo/songFeel.js';
 
 /* ------------------------------------------------------------------ music rhythm for prompts */
 
@@ -54,6 +55,8 @@ interface StoredAnalysis {
   /** Tracked beats and bar starts, seconds into the song (analysis v2). */
   beats?: number[];
   downbeats?: number[];
+  /** The song's feel (analysis v5, songFeel.ts). */
+  feel?: SongFeel | null;
 }
 
 async function songAnalysis(projectId: string, assetId: string): Promise<StoredAnalysis | null> {
@@ -80,7 +83,9 @@ function rhythmAt(analysis: StoredAnalysis | null, start: number, duration: numb
     (times ?? []).filter((time) => time >= start - 0.02 && time < start + duration).map((time) => +Math.max(0, time - start).toFixed(2)).slice(0, 32);
   const hits = within(analysis.beats);
   const bars = within(analysis.downbeats);
-  return { bpm: analysis.bpm, section, energy: +energy.toFixed(2), ...(hits.length ? { hits } : {}), ...(bars.length ? { bars } : {}) };
+  // The emotion, danceability and any build / drop / breakdown / peak under the shot (songFeel.ts).
+  const feel = feelAt(analysis.feel, start, duration);
+  return { bpm: analysis.bpm, section, energy: +energy.toFixed(2), ...(hits.length ? { hits } : {}), ...(bars.length ? { bars } : {}), ...(feel ? { feel } : {}) };
 }
 
 /* ------------------------------------------------------------------ access */

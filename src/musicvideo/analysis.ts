@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { ffmpeg, ffmpegLog } from '../media/ffmpeg.js';
 import { downloadToFile } from '../services/storage.service.js';
 import { logger } from '../utils/logger.js';
+import { FEEL_RATE, songFeel, type SongFeel } from './songFeel.js';
 
 const RATE = 11025;
 /** Waveform resolution: enough detail to stay sharp at 4× zoom on a 5-minute song. */
@@ -30,7 +31,8 @@ const PEAKS = 8000;
  *    made every energy value NaN (stored as null) and every song one "Intro" section; all earlier
  *    analyses are recomputed on their next use.
  */
-export const ANALYSIS_VERSION = 4;
+export const ANALYSIS_VERSION = 5;
+// 5: the song's feel (songFeel.ts: emotion, danceability, builds / drops / breakdowns / peaks).
 
 export interface AudioAnalysis {
   version?: number;
@@ -52,6 +54,8 @@ export interface AudioAnalysis {
   /** RMS per 0.5 s, 0-1 (for the energy curve). */
   energy: number[];
   sections: { start: number; end: number; label: string; energy: number }[];
+  /** How the song feels moment by moment (songFeel.ts); null when it could not be measured. */
+  feel?: SongFeel | null;
 }
 
 const NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -398,15 +402,30 @@ export async function analyseAudio(key: string): Promise<AudioAnalysis> {
     }
 
     const rhythm = tempo(data);
+    const keyInfo = detectKey(data);
+    const sections = segment(normalised, duration);
+    // The feel: emotion, danceability and the moments (a fuller-band decode; optional).
+    let feel: SongFeel | null = null;
+    try {
+      const wide = join(dir, 'song22.f32');
+      await ffmpeg(['-i', source, '-vn', '-ac', '1', '-ar', String(FEEL_RATE), '-f', 'f32le', wide]);
+      const raw = await readFile(wide);
+      const samples = new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4));
+      for (let i = 0; i < samples.length; i += 1) if (!Number.isFinite(samples[i]!)) samples[i] = 0;
+      feel = songFeel(samples, { bpm: rhythm.bpm, downbeats: rhythm.downbeats, key: keyInfo, sections });
+    } catch (error) {
+      logger.warn({ err: error, key }, 'song feel not measured (the rest of the analysis stands)');
+    }
     return {
       version: ANALYSIS_VERSION,
       duration: +duration.toFixed(3),
       peaks,
       ...rhythm,
-      key: detectKey(data),
+      key: keyInfo,
       loudness: { integrated, truePeak, lra, samplePeakDb: db(samplePeak), rmsDb: db(Math.sqrt(squares / Math.max(1, data.length))) },
       energy: normalised,
-      sections: segment(normalised, duration),
+      sections,
+      feel,
     };
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);

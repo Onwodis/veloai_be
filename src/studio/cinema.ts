@@ -10,6 +10,7 @@
  *      proper encode at assembly (see assemble.ts).
  */
 import { FX_TRANSITIONS } from '../media/fxLibrary.js';
+import type { Mood, ShotFeel } from '../musicvideo/songFeel.js';
 
 export const SHOTS = {
   'aerial-establishing': 'Aerial drone establishing shot, slow steady forward glide over the real location',
@@ -269,7 +270,7 @@ export interface PromptInput {
   featuresSubject: boolean;
   aspect: Aspect;
   /** Music videos: the song under this shot, so movement and camera ride the beat. */
-  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[] | undefined; bars?: number[] | undefined } | undefined;
+  rhythm?: { bpm: number | null; section: string; energy: number; hits?: number[] | undefined; bars?: number[] | undefined; feel?: ShotFeel | undefined } | undefined;
   /** Music videos: cast background + shoot location ("Lagos, Nigeria; a natural mix of Black and white people"). */
   place?: string | undefined;
   /** Creative mode: sharp, bold camera work. */
@@ -356,6 +357,7 @@ export function performancePrompt(input: PromptInput): string {
         ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.`
         : 'Real live-action footage of a real person, indistinguishable from a camera recording: real skin with pores and small imperfections, moist eyes with real catchlights, natural blinks and micro-expressions, teeth and tongue stable, no beautifying, no smoothing, no morphing, natural hands.',
       input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
+      feelLine({ ...input, lipSync: true }),
       // Last: the one part cut short when the prompt is long.
       singingLine(input.singing),
     ]
@@ -488,7 +490,10 @@ export function softDelivery(input: { lyric?: string | undefined; rhythm?: Promp
   const lyric = input.lyric?.replace(/\s*\/\s*/g, ' ').trim() ?? '';
   if (lyric && HUM.test(lyric)) return true;
   if ((input.performance?.intensity ?? 2) <= 1) return true;
-  if (input.rhythm && input.rhythm.energy < 0.35 && (input.performance?.intensity ?? 2) < 3) return true;
+  // How charged the music feels (songFeel arousal: loudness, pulse, brightness, tempo) beats raw loudness:
+  // a quiet but tense verse is not sung under the breath.
+  const calm = input.rhythm ? (input.rhythm.feel ? input.rhythm.feel.arousal < 0.3 : input.rhythm.energy < 0.35) : false;
+  if (calm && (input.performance?.intensity ?? 2) < 3) return true;
   return false;
 }
 
@@ -571,6 +576,70 @@ function rhythmLine(rhythm: PromptInput['rhythm'], scene = ''): string {
     parts.push(
       `The aerial camera moves with the music: it glides steadily between hits, and each move (a rise, a push, a turn) starts on a kick drum or burst in the beat${beat}${rhythm.energy >= 0.7 ? ', with a stronger, faster push on the biggest hit' : ''}; smooth and real, like a drone pilot cutting to the track.`,
     );
+  }
+  return parts.join(' ');
+}
+
+/**
+ * The song's emotion under the shot (songFeel.ts), as what real people do: faces and bodies for
+ * the mood, and the camera for how it moves. Grounded performance, never theatrical.
+ */
+const MOOD_PEOPLE: Record<Mood, string> = {
+  euphoric: 'open, joyful release: real wide smiles, arms lifting, bodies loose and free',
+  driving: 'forward momentum: focused, confident faces, purposeful strides and moves',
+  intense: 'raw intensity: set jaws, hard eye contact, sharper and heavier gestures',
+  uplifting: 'hopeful lift: eyes up, chests open, faces brightening',
+  steady: 'an easy, settled groove: relaxed faces, unforced movement',
+  brooding: 'simmering tension: stillness, held stares, slow deliberate moves',
+  tender: 'warmth and intimacy: soft eyes, small gentle gestures, closeness',
+  reflective: 'inward and thoughtful: gazes drifting away, unhurried breaths, little movement',
+  melancholic: 'a quiet ache: heavy eyes, slow breaths, shoulders low, minimal movement',
+};
+const MOOD_CAMERA: Record<Mood, string> = {
+  euphoric: 'the camera moves freely and lifts with them',
+  driving: 'the camera tracks forward with steady momentum',
+  intense: 'the camera presses in close and firm',
+  uplifting: 'the camera rises slowly',
+  steady: 'the camera watches steadily, observational',
+  brooding: 'the camera creeps in slowly',
+  tender: 'the camera stays close, slow and almost still',
+  reflective: 'the camera drifts slowly, keeping its distance',
+  melancholic: 'the camera holds still or eases slowly back',
+};
+
+/** The music's feel and its big moments (build, drop, breakdown, peak) at their exact second in the shot. */
+export function feelLine(input: Pick<PromptInput, 'rhythm' | 'lipSync' | 'performance' | 'scene'>): string {
+  const feel = input.rhythm?.feel;
+  if (!feel) return '';
+  // The director's emotion for a sung shot is the face's: the music then only sets the camera.
+  const people = input.lipSync && input.performance?.emotion ? '' : `${MOOD_PEOPLE[feel.mood]}, `;
+  // A singing face stays sharp: its camera only pushes or drifts.
+  const camera = input.lipSync ? (feel.arousal >= 0.6 ? 'the camera pushes in with confidence, face sharp' : 'the camera drifts gently, face sharp') : MOOD_CAMERA[feel.mood];
+  const parts = [`The music feels ${feel.mood}: ${people}${camera}; believable people, nothing theatrical.`];
+  const moment = feel.moment;
+  const at = moment ? `${moment.at.toFixed(1)} s` : '';
+  const groove = grooveKind(input.scene ?? '');
+  if (moment?.kind === 'drop') {
+    parts.push(
+      input.lipSync
+        ? `The beat drops at ${at} into the shot: the singer's energy and the camera's push step up at that instant, face steady.`
+        : `The beat drops at ${at} into the shot: before it the moment holds and coils, and at ${at} everything hits at once${groove === 'dance' ? ' (the dance breaks out)' : ''}, movement and camera together, the way a real crowd reacts to a drop.`,
+    );
+  } else if (moment?.kind === 'build') {
+    parts.push(`The song is building${moment.at > 0.2 ? ` from ${at}` : ''}: anticipation grows through the shot, movement getting bigger and the camera slowly closing in, holding back the release.`);
+  } else if (moment?.kind === 'breakdown') {
+    parts.push(`At ${at} the song strips back: movement settles and the camera eases, a breath of stillness.`);
+  } else if (moment?.kind === 'peak') {
+    parts.push(`${moment.at > 0.2 ? `From ${at} the` : 'The'} song is at its peak: the most energy of the video, still grounded and real.`);
+  } else if (feel.trend === 'rising') {
+    parts.push('The energy rises through the shot: it ends bigger than it starts.');
+  } else if (feel.trend === 'falling') {
+    parts.push('The energy eases through the shot: it ends calmer than it starts.');
+  }
+  // How strongly the track pulls the body (pulse clarity, kick regularity, tempo).
+  if (groove === 'dance' || groove === 'vibe') {
+    if (feel.danceability >= 0.7) parts.push('The groove is strongly danceable: bodies lock onto the pulse.');
+    else if (feel.danceability < 0.35) parts.push('The rhythm is loose: they sway and flow rather than hit steps.');
   }
   return parts.join(' ');
 }
@@ -853,6 +922,8 @@ export function motionPrompt(input: PromptInput): string {
       keep: animated(input.visual) ? 0 : 10,
     },
     { text: rhythmLine(input.rhythm, input.scene), keep: grooveKind(input.scene) ? 9 : 6 },
+    // The song's emotion and its big moments: what makes the cut feel scored, not just timed.
+    { text: feelLine(input), keep: input.rhythm?.feel?.moment ? 8 : 6 },
     // The cut flows: the motion carries over from the shot before and into the shot after (not on
     // lip-synced shots: their camera stays face-safe).
     { text: !input.lipSync ? flowLine(input.flow) : '', keep: 6 },
