@@ -10,6 +10,7 @@
  *      proper encode at assembly (see assemble.ts).
  */
 import { CINEMATIC_MAX_SECONDS, FX_TRANSITIONS, isCinematic } from '../media/fxLibrary.js';
+import { instrumentLine, instrumentNegative } from './instruments.js';
 import type { Mood, ShotFeel } from '../musicvideo/songFeel.js';
 
 export const SHOTS = {
@@ -222,7 +223,8 @@ export function negativePrompt(
   const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + drawn + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
   // Lip-synced shots already ban every turned-away view; other shots with people get it unless the scene asks.
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
-  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + base;
+  // A guitar with three strings is what every viewer who plays sees first: the usual instrument failures out.
+  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + instrumentNegative(options.scene) + base;
 }
 
 /**
@@ -358,6 +360,7 @@ export function performancePrompt(input: PromptInput): string {
         ? `Keep the image's animated style (${VISUAL_STYLES[input.visual!].label}) in every frame.`
         : 'Real live-action footage of a real person, indistinguishable from a camera recording: real skin with pores and small imperfections, moist eyes with real catchlights, natural blinks and micro-expressions, teeth and tongue stable, no beautifying, no smoothing, no morphing, natural hands.',
       input.rhythm?.bpm ? `The song is at ${Math.round(input.rhythm.bpm)} BPM: the body moves in time with it.` : '',
+      instrumentLine(input.scene, true),
       feelLine({ ...input, lipSync: true }),
       // Last: the one part cut short when the prompt is long.
       singingLine(input.singing),
@@ -674,6 +677,8 @@ export function keyframePrompt(input: PromptInput): string {
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 3 },
     { text: `Shot: ${SHOTS[input.shot]}.`, keep: 0 },
     { text: `Scene: ${input.scene}`, keep: 0, scene: true },
+    // The video keeps what the first frame draws: an instrument has to be built right here.
+    { text: instrumentLine(input.scene), keep: 0 },
     // Costume and venue are set by this first frame (the video continues it): never trimmed.
     { text: wardrobeLine(input.wardrobe), keep: 0 },
     { text: venueLine(input.venue), keep: 6 },
@@ -867,6 +872,7 @@ export function motionPrompt(input: PromptInput): string {
     // A kinetic shot IS its camera move: its precise lens and move language outlasts the boilerplate.
     { text: CAMERA_LANGUAGE[input.shot] ?? '', keep: KINETIC_SHOTS.has(input.shot) || input.energy === 'wild' ? 10 : 5 },
     { text: clampText(scene, 900), keep: 0, scene: true },
+    { text: instrumentLine(input.scene, true), keep: 0 },
     { text: input.style ? `Mood and look: ${clampText(input.style, 200)}.` : '', keep: 0 },
     {
       text: input.featuresSubject

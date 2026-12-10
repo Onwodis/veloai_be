@@ -15,6 +15,7 @@
  * Reviews are on the platform (no user tokens).
  */
 import { mkdtemp, rm } from 'node:fs/promises';
+import { hasInstrument, INSTRUMENT_CHECK } from '../studio/instruments.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -138,6 +139,8 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
           ? 'Performance shot, SOFT line: it should be sung gently, lips barely parting; a wide or forced mouth here is a LIP_SYNC problem.'
           : 'Performance shot: the singer must face the camera with the mouth clearly visible, singing naturally.'
         : 'Not a performance shot: nobody should be singing or mouthing words.',
+      // A guitar with three strings: what every viewer who plays notices first.
+      hasInstrument(`${scene.prompt ?? ''} ${scene.description}`) ? INSTRUMENT_CHECK : '',
       characters.length ? `Cast in this shot (reference photos follow the frames, in this order): ${characters.map((character) => character.name).join(', ')}.` : '',
       issues.length ? `Already found by the technical check: ${issues.map((issue) => issue.detail).join(' ')}` : '',
       // What went wrong before in this video (or across many): check these first.
