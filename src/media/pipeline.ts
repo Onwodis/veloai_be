@@ -45,6 +45,7 @@ import { DEFAULT_STYLE, renderReel, type EditStyle, type Framing } from './rende
 import { editsForReel, type ReelScript } from './script.js';
 import { extractAudio, transcribe, type Word } from './transcribe.js';
 import { getWatermarkSettings } from '../billing/watermarkRemoval.js';
+import { superAdminWorkspace } from './watermark.js';
 
 export interface ProjectOptions {
   framing: Framing;
@@ -412,8 +413,9 @@ export async function runProject(projectId: string): Promise<void> {
       try {
         const edits = editsForReel(options.plan, reel.startSec, reel.endSec);
         const titleSeconds = options.plan?.titleSeconds;
-        // Every reel carries the platform watermark unless the super admin switched it off.
-        const watermarked = (await getWatermarkSettings()).enabled;
+        // Every reel carries the platform watermark unless the super admin switched it off; a super
+        // admin's own reels never do.
+        const watermarked = (await getWatermarkSettings()).enabled && !(await superAdminWorkspace(project.workspaceId));
         const output = await timed(
           `ffmpeg edit (${options.framing ?? 'original'}, look ${style.look}${style.jumpCuts ? ', jump cuts' : ''}${style.autoEffects ? ', auto effects' : ''}${style.denoise ? ', denoise' : ''}${style.muted ? ', muted' : ''}${edits.length ? `, ${edits.length} script edit(s)` : ''})`,
           () =>

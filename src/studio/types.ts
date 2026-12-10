@@ -289,7 +289,10 @@ export interface TakeSpec {
         sourceTakeId: string;
         sourceVideoKey: string;
         seconds: number;
-        kind: 'remove-text' | 'likeness' | 'fix-artifacts' | 'custom';
+        /** 'camera' = a re-shoot camera move (studio/reshoot.ts): the same moment filmed with a real move. */
+        kind: 'remove-text' | 'likeness' | 'fix-artifacts' | 'custom' | 'camera';
+        /** The re-shoot move (kind 'camera'). */
+        camera?: string | undefined;
         instruction: string;
         /** Reference photos for "look more like" (R2 keys, best first). */
         referenceKeys: string[];

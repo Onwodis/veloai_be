@@ -22,6 +22,7 @@
  *
  * /api/v1/admin/studio                    super admin: models, costs, limits, status
  */
+import { RESHOOT_IDS } from './reshoot.js';
 import { binSettingsSchema, getBinDays, saveBinDays } from '../projects/binSettings.js';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -193,13 +194,15 @@ studioRouter.put('/:projectId/scenes/:sceneId/edits', validate({ params: sceneEd
 });
 
 const postProcessSchema = z.strictObject({
-  kind: z.enum(['remove-text', 'likeness', 'fix-artifacts', 'custom']),
+  kind: z.enum(['remove-text', 'likeness', 'fix-artifacts', 'custom', 'camera']),
+  /** Kind 'camera': the re-shoot move (studio/reshoot.ts). */
+  camera: z.enum(RESHOOT_IDS).optional(),
   note: z.string().trim().max(1200).optional(),
   characterId: z.uuid().optional(),
   relipSync: z.boolean().optional(),
   dryRun: z.boolean().default(false),
 });
-/** Post-processing: a finished take → a new edited take (remove text, match a look, fix glitches, custom). */
+/** Post-processing: a finished take → a new edited take (remove text, match a look, fix glitches, custom, re-shoot camera move). */
 studioRouter.post('/:projectId/takes/:takeId/post-process', validate({ params: takeParams, body: postProcessSchema }), async (req: Request, res: Response) => {
   const { workspaceId, projectId, takeId } = validParams(res, takeParams);
   res.json(await studio.postProcessTake(requireAuth(req), workspaceId, projectId, takeId, validBody(req, postProcessSchema)));

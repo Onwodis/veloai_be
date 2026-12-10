@@ -9,6 +9,7 @@
  *   5. generate N takes per scene (token-gated), review, pick one per scene
  *   6. assemble: enhance, join with transitions, grade, master (token-gated)
  */
+import { reshootInstruction, type ReshootMove } from './reshoot.js';
 import { getBinDays } from '../projects/binSettings.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { completeMultipart, copyObject, deleteObject, deletePrefix, headObject, keys, PART_SIZE, presignPut, readUrl, startMultipart } from '../services/storage.service.js';
@@ -1151,7 +1152,7 @@ export async function setClipEdits(auth: AuthContext, workspaceId: string, proje
 
 /* ------------------------------------------------------------------ post-processing */
 
-export type EditKind = 'remove-text' | 'likeness' | 'fix-artifacts' | 'custom';
+export type EditKind = 'remove-text' | 'likeness' | 'fix-artifacts' | 'custom' | 'camera';
 
 /** What every edit keeps, so a targeted fix never turns into a different shot. */
 const KEEP = 'Keep everything else exactly as it is: the same people, faces, bodies, wardrobe, motion, timing, camera move, framing, light and background. Real-life look, no added glow or retouching.';
@@ -1184,7 +1185,7 @@ export async function postProcessTake(
   workspaceId: string,
   projectId: string,
   takeId: string,
-  input: { kind: EditKind; note?: string | undefined; characterId?: string | undefined; relipSync?: boolean | undefined; dryRun?: boolean | undefined },
+  input: { kind: EditKind; camera?: ReshootMove | undefined; note?: string | undefined; characterId?: string | undefined; relipSync?: boolean | undefined; dryRun?: boolean | undefined },
 ) {
   await access(auth, workspaceId, true);
   const project = await loadProject(workspaceId, projectId);
@@ -1195,6 +1196,7 @@ export async function postProcessTake(
   const seconds = source.durationSec ?? source.spec.durationSec;
   if (seconds < 3 || seconds > 10.5) throw AppError.badRequest('Post-processing works on clips of 3 to 10 seconds.');
   if (input.kind === 'custom' && (input.note?.trim().length ?? 0) < 5) throw AppError.badRequest('Describe the change you want (at least a few words).');
+  if (input.kind === 'camera' && !input.camera) throw AppError.badRequest('Pick the camera move to re-shoot with.');
 
   // "Look more like": the character's own reference photos (music video) or the creator's.
   let referenceKeys: string[] = [];
@@ -1222,7 +1224,9 @@ export async function postProcessTake(
       sourceVideoKey: source.videoKey,
       seconds,
       kind: input.kind,
-      instruction: clampText(editInstruction(input.kind, input.note, Math.min(4, referenceKeys.length), who), 2400),
+      ...(input.kind === 'camera' ? { camera: input.camera } : {}),
+      // A re-shoot changes only the camera (studio/reshoot.ts); every other edit keeps the camera as it was.
+      instruction: clampText(input.kind === 'camera' && input.camera ? reshootInstruction(input.camera, input.note) : editInstruction(input.kind, input.note, Math.min(4, referenceKeys.length), who), 2400),
       referenceKeys: referenceKeys.slice(0, 4),
     },
   };

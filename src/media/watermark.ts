@@ -23,11 +23,33 @@ export async function watermarkAvailable(): Promise<boolean> {
   return available;
 }
 
-/** True unless the super admin switched watermarking off, or the project's watermark was paid off. */
+/** Whether a workspace is owned by a super admin (their videos are never watermarked by default). */
+export async function superAdminWorkspace(workspaceId: string): Promise<boolean> {
+  const [row] = await sql<{ owned: boolean }[]>`
+    SELECT EXISTS (
+      SELECT 1 FROM workspace_members m JOIN users u ON u.id = m.user_id
+      WHERE m.workspace_id = ${workspaceId} AND m.role = 'OWNER' AND u.role = 'SUPER_ADMIN'
+    ) AS owned`;
+  return Boolean(row?.owned);
+}
+
+/**
+ * Whether this project's renders carry the watermark:
+ *   a super admin's project (workspace owned by a SUPER_ADMIN): never, unless the super admin
+ *     explicitly added it (studio_projects.watermark_added_at, "Add watermark");
+ *   anyone else's: yes, unless the platform switch is off or the watermark was paid off.
+ */
 export async function projectWatermarked(projectId: string): Promise<boolean> {
+  const [row] = await sql<{ watermarkRemovedAt: Date | null; watermarkAddedAt: Date | null; superOwned: boolean }[]>`
+    SELECT p.watermark_removed_at, p.watermark_added_at,
+      EXISTS (
+        SELECT 1 FROM workspace_members m JOIN users u ON u.id = m.user_id
+        WHERE m.workspace_id = p.workspace_id AND m.role = 'OWNER' AND u.role = 'SUPER_ADMIN'
+      ) AS super_owned
+    FROM studio_projects p WHERE p.id = ${projectId}`;
+  if (row?.superOwned) return Boolean(row.watermarkAddedAt);
   const { getWatermarkSettings } = await import('../billing/watermarkRemoval.js');
   if (!(await getWatermarkSettings()).enabled) return false;
-  const [row] = await sql<{ watermarkRemovedAt: Date | null }[]>`SELECT watermark_removed_at FROM studio_projects WHERE id = ${projectId}`;
   return !row?.watermarkRemovedAt;
 }
 

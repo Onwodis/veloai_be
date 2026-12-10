@@ -4,6 +4,7 @@
  *
  *   GET  /api/v1/workspaces/:ws/watermark/:projectId        removal price for the project (and whether it is watermarked)
  *   POST /api/v1/workspaces/:ws/watermark/:projectId        { fee } pay and remove (fee = the price shown)
+ *   PUT  /api/v1/workspaces/:ws/watermark/:projectId/added  { on } super admin: add / take off the watermark on their own video
  *
  *   GET  /api/v1/admin/offers                               trial + watermark settings              SUPER_ADMIN
  *   PUT  /api/v1/admin/offers/trial                         { enabled, tokens, days }
@@ -59,6 +60,12 @@ const removeBody = z.strictObject({ fee: z.number().int().min(0) });
 watermarkRouter.post('/:projectId', validate({ params: projectParams, body: removeBody }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
   return watermark.removeWatermark(requireAuth(req), workspaceId, projectId, validBody(req, removeBody).fee);
+}));
+/* Super admin only: their own videos are clean unless they add the watermark on purpose. */
+const addedBody = z.strictObject({ on: z.boolean() });
+watermarkRouter.put('/:projectId/added', validate({ params: projectParams, body: addedBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = validParams(res, projectParams);
+  return watermark.setWatermarkAdded(requireAuth(req), workspaceId, projectId, validBody(req, addedBody).on);
 }));
 
 export const adminOffersRouter: Router = Router();

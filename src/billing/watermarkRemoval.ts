@@ -17,6 +17,7 @@ import { requireMembership } from '../services/workspace.service.js';
 import { json, sql } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
+import { superAdminWorkspace } from '../media/watermark.js';
 
 export const watermarkSettingsSchema = z.strictObject({
   /** Off = no render is watermarked (platform-wide). */
@@ -54,13 +55,14 @@ interface ProjectInfo {
   kind: string;
   tokensCharged: number;
   watermarkRemovedAt: Date | null;
+  watermarkAddedAt: Date | null;
   outputKey: string | null;
 }
 
 async function loadProject(auth: AuthContext, workspaceId: string, projectId: string, write: boolean): Promise<ProjectInfo> {
   if (auth.role !== 'SUPER_ADMIN') await requireMembership(auth.userId, workspaceId, write ? ['OWNER'] : undefined);
   const [project] = await sql<ProjectInfo[]>`
-    SELECT id, title, kind, tokens_charged, watermark_removed_at, output_key FROM studio_projects
+    SELECT id, title, kind, tokens_charged, watermark_removed_at, watermark_added_at, output_key FROM studio_projects
     WHERE id = ${projectId} AND workspace_id = ${workspaceId} AND deleted_at IS NULL`;
   if (!project) throw AppError.notFound('Project');
   return project;
@@ -79,8 +81,12 @@ export async function watermarkQuote(auth: AuthContext, workspaceId: string, pro
   const spent = await videoTokens(project);
   const fee = Math.max(settings.minimumTokens, Math.ceil((spent * settings.removalPercent) / 100));
   const wallet = await getWallet(workspaceId);
+  // A super admin's project: clean unless the super admin added the watermark on purpose.
+  const superAdmin = await superAdminWorkspace(workspaceId);
   return {
-    watermarked: settings.enabled && !project.watermarkRemovedAt,
+    watermarked: superAdmin ? Boolean(project.watermarkAddedAt) : settings.enabled && !project.watermarkRemovedAt,
+    superAdmin,
+    addedAt: project.watermarkAddedAt?.toISOString() ?? null,
     removedAt: project.watermarkRemovedAt?.toISOString() ?? null,
     platformEnabled: settings.enabled,
     videoTokens: spent,
@@ -89,6 +95,21 @@ export async function watermarkQuote(auth: AuthContext, workspaceId: string, pro
     shortfall: Math.max(0, fee - wallet.available),
     hasMaster: Boolean(project.outputKey),
   };
+}
+
+/**
+ * The super admin's own switch on one of their projects: "Add watermark" stamps its next renders,
+ * "Remove" takes it off again (free: their videos are clean by default). Super admin only, and only on
+ * a project in a workspace a super admin owns.
+ */
+export async function setWatermarkAdded(auth: AuthContext, workspaceId: string, projectId: string, on: boolean) {
+  if (auth.role !== 'SUPER_ADMIN') throw AppError.forbidden('Only the super admin can add the watermark by choice.');
+  await loadProject(auth, workspaceId, projectId, false);
+  if (!(await superAdminWorkspace(workspaceId))) throw AppError.badRequest('This project is not in a super admin workspace: its watermark follows the normal rules.');
+  if (on) await sql`UPDATE studio_projects SET watermark_added_at = now(), watermark_added_by_id = ${auth.userId} WHERE id = ${projectId}`;
+  else await sql`UPDATE studio_projects SET watermark_added_at = NULL, watermark_added_by_id = NULL WHERE id = ${projectId}`;
+  logger.info({ userId: auth.userId, workspaceId, projectId, on }, 'super admin watermark choice');
+  return { quote: await watermarkQuote(auth, workspaceId, projectId) };
 }
 
 /** Pays the fee from the balance and clears the watermark for this project's future renders. */
