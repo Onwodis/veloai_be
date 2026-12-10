@@ -8,7 +8,9 @@
  *   POST   /:projectId/notes                   { text } add a short note
  *   DELETE /:projectId/notes/:noteId           remove a note
  *   GET    /:projectId/deletion                what deleting it means (the delete page); deleting itself is DELETE /studio/:projectId
- *   GET    /:projectId/exports                 the exported files (film, lyric video, clips)
+ *   GET    /:projectId/exports                 the exported files (film, lyric video, clips); ?page&pageSize: one page
+ *   POST   /:projectId/exports/delete          { refs } delete one or a selection
+ *   PUT    /:projectId/exports/:ref/name       { name } its download name (no rewrite)
  *   POST   /:projectId/exports/seen            { keys } seen (announcement dismissed / opened)
  *   POST   /:projectId/exports/:ref/download   a download link named from the tags (marks it downloaded)
  *   PUT    /:projectId/exports/:ref/details    new tags written into the file
@@ -67,9 +69,17 @@ projectToolsRouter.get('/:projectId/deletion', validate({ params: projectParams 
   const { workspaceId, projectId } = validParams(res, projectParams);
   return overview.deletionImpact(requireAuth(req), workspaceId, projectId);
 }));
-projectToolsRouter.get('/:projectId/exports', validate({ params: projectParams }), send(async (req, res) => {
+projectToolsRouter.get('/:projectId/exports', validate({ params: projectParams, query: exportsService.pageQuery }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);
-  return exportsService.listExports(requireAuth(req), workspaceId, projectId);
+  return exportsService.listExports(requireAuth(req), workspaceId, projectId, validQuery(res, exportsService.pageQuery));
+}));
+projectToolsRouter.post('/:projectId/exports/delete', validate({ params: projectParams, body: exportsService.deleteSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = validParams(res, projectParams);
+  return exportsService.deleteExports(requireAuth(req), workspaceId, projectId, validBody(req, exportsService.deleteSchema).refs);
+}));
+projectToolsRouter.put('/:projectId/exports/:ref/name', validate({ params: exportParams, body: exportsService.renameSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, ref } = validParams(res, exportParams);
+  return exportsService.renameExport(requireAuth(req), workspaceId, projectId, ref, validBody(req, exportsService.renameSchema).name);
 }));
 projectToolsRouter.post('/:projectId/exports/seen', validate({ params: projectParams, body: exportsService.seenSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = validParams(res, projectParams);

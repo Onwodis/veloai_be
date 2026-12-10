@@ -15,6 +15,8 @@ export class FfmpegError extends Error {
   constructor(
     message: string,
     readonly stderrTail: string,
+    /** Set when the process was killed from outside (SIGKILL: almost always the out-of-memory killer). */
+    readonly killedBy: NodeJS.Signals | null = null,
   ) {
     super(message);
     this.name = 'FfmpegError';
@@ -57,9 +59,14 @@ function run(binary: string, args: string[], options: RunOptions = {}): Promise<
       stderr = (stderr + chunk.toString()).slice(-8000);
     });
     child.on('error', reject);
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (code === 0) resolve(stdout);
-      else reject(new FfmpegError(`${binary.split(/[\\/]/).pop()} exited with code ${code}`, stderr.slice(-1500)));
+      else {
+        const name = binary.split(/[\\/]/).pop();
+        // No exit code = killed by a signal: say which (SIGKILL from the system is the out-of-memory killer).
+        const message = signal ? `${name} was killed by ${signal}${signal === 'SIGKILL' ? ' (most likely out of memory)' : ''}` : `${name} exited with code ${code}`;
+        reject(new FfmpegError(message, stderr.slice(-1500), signal));
+      }
     });
   });
 }

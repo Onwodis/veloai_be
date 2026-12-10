@@ -35,7 +35,7 @@ import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { canBurnSubtitles, ffmpeg, ffmpegLog, filterPath, FONTS_DIR, probe, subtitlesFilter } from '../media/ffmpeg.js';
+import { canBurnSubtitles, ffmpeg, FfmpegError, ffmpegLog, filterPath, FONTS_DIR, probe, subtitlesFilter } from '../media/ffmpeg.js';
 import { projectWatermarked, WATERMARK_FILE, watermarkAvailable, watermarkFilters } from '../media/watermark.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { downloadToFile, keys, uploadFile } from '../services/storage.service.js';
@@ -786,8 +786,11 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     ];
     // A dry run keeps the graph and the exact command beside the takes (to replay it on another ffmpeg build).
     if (dry) await Promise.all([writeFile(join(workDir, 'graph.txt'), lastGraph, 'utf8'), writeFile(join(workDir, 'args.json'), JSON.stringify(args), 'utf8')]);
-    await ffmpeg(
-      args,
+    // Killed from outside (the server ran short of memory: a build or another render at the same time):
+    // one more go with few threads, which needs a fraction of the memory, before the export fails.
+    const lean = ['-filter_complex_threads', '1', ...args.map((arg, index) => (arg === '0' && args[index - 1] === '-threads' ? '2' : arg))];
+    const encode = (list: string[]): Promise<string> => ffmpeg(
+      list,
       {
         signal: abort.signal,
         onStats: (stats) => {
@@ -807,6 +810,16 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
         },
       },
     );
+    try {
+      await encode(args);
+    } catch (error) {
+      if (dry || abort.signal.aborted || !(error instanceof FfmpegError) || !error.killedBy) throw error;
+      logger.warn({ clipId, signal: error.killedBy }, 'export render killed by the system: retrying with fewer threads');
+      warnings.push('The server ran short of memory during the render: it was rendered again with fewer threads (slower, same picture).');
+      setDetail('render', `${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()} · again, with less memory`);
+      await write({ progress: 24, detail: 'Rendering again with less memory' }, true);
+      await encode(lean);
+    }
 
     if (dry) {
       logger.info({ output, ms: Date.now() - renderStarted, graph: graph.length }, 'dry-run export rendered');

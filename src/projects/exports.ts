@@ -6,6 +6,10 @@
  * Re-tagging rewrites only the container (ffmpeg -c copy: no re-encode, a few seconds) into a NEW
  * storage key, so devices and caches never keep a stale copy under the old name; the old file goes.
  *
+ * The Exported files page lists them a page at a time; any of them can be renamed (its download name:
+ * no rewrite) or deleted, one or a selection at once (the file, its thumbnail and smaller copies go;
+ * deleting the master sends the project back to draft so it can be mastered again).
+ *
  * "New export": a file this person has neither seen (in Exported files, or the announcement) nor
  * downloaded is announced the next time they open the project (project_export_seen, per file key:
  * every export has its own key).
@@ -43,6 +47,10 @@ export const detailsSchema = z.strictObject({
   fileName: text(120),
 });
 export const seenSchema = z.strictObject({ keys: z.array(z.string().min(1).max(600)).min(1).max(50) });
+export const pageQuery = z.object({ page: z.coerce.number().int().min(1).max(1000).optional(), pageSize: z.coerce.number().int().min(1).max(50).optional() });
+export const renameSchema = z.strictObject({ name: z.string().trim().min(1).max(120) });
+const REF = /^(film|lyric-video|clip:[0-9a-f-]{36})$/;
+export const deleteSchema = z.strictObject({ refs: z.array(z.string().regex(REF)).min(1).max(100) });
 
 export type ExportKind = 'FILM' | 'LYRIC_VIDEO' | 'CLIP';
 
@@ -128,7 +136,7 @@ async function records(row: ProjectRow): Promise<ExportRecord[]> {
     }
     const clips = await sql<{ id: string; name: string; outputKey: string; thumbKey: string | null; durationSec: string | null; sizeBytes: string | null; finishedAt: Date | null; details: ExportDetails | null }[]>`
       SELECT id, name, output_key, thumb_key, duration_sec, size_bytes, finished_at, details FROM mv_clips
-      WHERE project_id = ${row.id} AND status = 'READY' AND output_key IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 50`;
+      WHERE project_id = ${row.id} AND status = 'READY' AND output_key IS NOT NULL ORDER BY finished_at DESC NULLS LAST LIMIT 1000`;
     for (const clip of clips) {
       out.push({
         ref: `clip:${clip.id}`,
@@ -198,11 +206,65 @@ export async function exportSmaller(auth: AuthContext, workspaceId: string, proj
 }
 export type ExportView = Awaited<ReturnType<typeof present>>;
 
-export async function listExports(auth: AuthContext, workspaceId: string, projectId: string) {
+/** The exported files, newest first: all of them, or one page (`page` from 1, `pageSize` up to 50). */
+export async function listExports(auth: AuthContext, workspaceId: string, projectId: string, paging: { page?: number | undefined; pageSize?: number | undefined } = {}) {
   const row = await project(auth, workspaceId, projectId, false);
   const seen = await seenBy(projectId, auth.userId);
-  const files = await Promise.all((await records(row)).map((record) => present(record, seen)));
-  return { projectTitle: row.title, files, unseen: files.filter((file) => file.isNew).length };
+  const all = await records(row);
+  const pageSize = paging.pageSize ?? Math.max(1, all.length);
+  const pages = Math.max(1, Math.ceil(all.length / pageSize));
+  const page = Math.min(paging.page ?? 1, pages);
+  const slice = paging.pageSize ? all.slice((page - 1) * pageSize, page * pageSize) : all;
+  const files = await Promise.all(slice.map((record) => present(record, seen)));
+  const bytes = all.reduce((sum, record) => sum + (record.sizeBytes ?? 0), 0);
+  return { projectTitle: row.title, files, unseen: all.filter((record) => isNew(record, seen.seen)).length, total: all.length, page, pageSize, pages, bytes };
+}
+
+/** A new download name for an exported file (only the name: the file is not rewritten). Clips are renamed too. */
+export async function renameExport(auth: AuthContext, workspaceId: string, projectId: string, ref: string, name: string) {
+  const row = await project(auth, workspaceId, projectId, true);
+  const record = await find(row, ref);
+  const fileName = name.replace(/\.mp4$/i, '').trim().slice(0, 120);
+  if (!fileName) throw AppError.badRequest('Give the file a name.');
+  const details = { ...record.details, fileName };
+  if (record.kind === 'FILM') await sql`UPDATE studio_projects SET output_details = ${json(details)}, updated_at = now() WHERE id = ${projectId}`;
+  else if (record.kind === 'LYRIC_VIDEO') await sql`UPDATE mv_projects SET lyric_video = jsonb_set(lyric_video, '{output,details}', ${json(details)}::jsonb), updated_at = now() WHERE project_id = ${projectId}`;
+  else await sql`UPDATE mv_clips SET name = ${fileName.slice(0, 80)}, details = ${json(details)} WHERE id = ${ref.slice('clip:'.length)} AND project_id = ${projectId}`;
+  logger.info({ projectId, ref, by: auth.userId }, 'export renamed');
+  return { ref, fileName: safeName(fileName) };
+}
+
+/**
+ * Deletes exported files (one, or a selection): the file, its thumbnail and any smaller copies. A clip
+ * goes for good; the lyric video's settings stay (render it again any time); the master is cleared and
+ * the project goes back to draft, so it can be mastered again.
+ */
+export async function deleteExports(auth: AuthContext, workspaceId: string, projectId: string, refs: string[]) {
+  const row = await project(auth, workspaceId, projectId, true);
+  const all = await records(row);
+  const chosen = all.filter((record) => refs.includes(record.ref));
+  if (!chosen.length) throw AppError.notFound('Exported file');
+  for (const record of chosen) {
+    if (record.kind === 'LYRIC_VIDEO') {
+      const { deleteLyricVideo } = await import('../musicvideo/lyricVideo.js');
+      await deleteLyricVideo(auth, workspaceId, projectId);
+    } else {
+      if (record.kind === 'FILM') {
+        await sql`
+          UPDATE studio_projects SET output_key = NULL, output_size = NULL, output_duration = NULL, output_details = NULL,
+            status = CASE WHEN status = 'READY' THEN 'DRAFT' ELSE status END, updated_at = now()
+          WHERE id = ${projectId}`;
+      } else {
+        const [clip] = await sql<{ thumbKey: string | null }[]>`DELETE FROM mv_clips WHERE id = ${record.ref.slice('clip:'.length)} AND project_id = ${projectId} RETURNING thumb_key`;
+        if (clip?.thumbKey) await deleteObject(clip.thumbKey).catch(() => undefined);
+      }
+      await deleteObject(record.key).catch(() => undefined);
+    }
+    await forgetSmallerCopies(workspaceId, projectId, record.key).catch(() => undefined);
+    await sql`DELETE FROM project_export_seen WHERE project_id = ${projectId} AND file_key = ${record.key}`;
+  }
+  logger.info({ projectId, refs: chosen.map((record) => record.ref), by: auth.userId }, 'exports deleted');
+  return { deleted: chosen.map((record) => record.ref) };
 }
 
 /** Per project, how many exports this person has not seen (the list's "New export" badge). */
