@@ -57,7 +57,7 @@ import { directorLook, lyricsAss, parsePlace, projectLook, sceneLook, type Lyric
 import { access, load } from './service.js';
 import { songContext } from './songmap.js';
 import { cutToRange, syncPlan } from './sync.js';
-import { introSeconds, parseTitles, writeOverlayAss } from './titles.js';
+import { introSeconds, parseTitles, writeOpeningAss, writeOverlayAss } from './titles.js';
 
 /* ------------------------------------------------------------------ settings */
 
@@ -643,7 +643,8 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
       }
     }
 
-    // Titles: the intro when it plays inside the range (never pulled in from outside it).
+    // Titles: the intro wherever it overlaps the range, exactly where it sits (cut at the markers: one already
+    // playing at In shows from the first frame, one still playing at Out is cut there).
     let titleFilter = '';
     const titles = settings.titles && mv?.titles ? parseTitles(mv.titles, mv.artistName, project.title) : null;
     if (titles?.enabled && titles.intro && titles.intro.at !== 'start') {
@@ -664,14 +665,14 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
         if (scene) introAt = scene.start + (intro.offset ?? 0);
       }
       const length = introSeconds(titles);
-      if (introAt >= range.from - 0.05 && introAt + Math.min(length, 2) <= range.to) {
+      if (length > 0 && introAt < range.to - 0.3 && introAt + length > range.from + 0.3) {
         const overlay = join(workDir, 'titles.ass');
         const local = introAt - range.from;
         // Only the intro (no end credit / rights on an excerpt), placed where it plays in the export.
         const only = { ...titles, intro: { ...intro, at: 'in-scene' as const, sceneId: 'export', offset: local }, director: '', rights: '', writeUps: [] };
-        if ((await writeOverlayAss(only, overlay, { width, height, total, scenes: [{ id: 'export', start: 0 }] })) && (await canBurnSubtitles(overlay).catch(() => false))) {
+        if ((await writeOverlayAss(only, overlay, { width, height, total, scenes: [{ id: 'export', start: 0 }], exact: true })) && (await canBurnSubtitles(overlay).catch(() => false))) {
           titleFilter = subtitlesFilter(overlay);
-          steps.push('The intro plays where it sits in the video.');
+          steps.push(local < 0 ? 'The intro, already playing at the start marker, carries on from the first frame.' : 'The intro plays where it sits in the video.');
         }
       }
     }
@@ -691,6 +692,21 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     ];
     graph.push(`${joined.out}${finishing.join(',')}[graded]`);
     let videoOut = '[graded]';
+
+    // Marked from the very top: the opening on black plays first, as in the video (story cards, the
+    // intro when it plays before the film, or the credit cards on black), with silence under it.
+    let opening = 0;
+    if (titles?.enabled && range.from <= 0.05) {
+      const openingAss = join(workDir, 'opening.ass');
+      const seconds = await writeOpeningAss(titles, openingAss, { width, height });
+      if (seconds > 0 && (await canBurnSubtitles(openingAss).catch(() => false))) {
+        graph.push(`color=c=black:s=${width}x${height}:r=${FPS}:d=${seconds.toFixed(3)},${subtitlesFilter(openingAss)},format=yuv420p,setsar=1,settb=1/${FPS}[opening]`);
+        graph.push(`${videoOut}settb=1/${FPS}[film];[opening][film]concat=n=2:v=1:a=0[withopening]`);
+        videoOut = '[withopening]';
+        opening = seconds;
+        steps.push(`The opening on black (${seconds.toFixed(1)} s) plays first, then the song, as in the video.`);
+      }
+    }
 
     // Sound: each shot's piece of the song (contiguous pieces play as one run, no seams), the desk, loudness.
     const audioIndex = inputIndex;
@@ -721,8 +737,11 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     graph.push(
       `${runs.map((_, index) => `[run${index}]`).join('')}concat=n=${runs.length}:v=0:a=1,atrim=0:${total.toFixed(3)},asetpts=PTS-STARTPTS,` +
         `${desk.length ? `${desk.join(',')},` : ''}loudnorm=I=${settings.loudness}:TP=-1:LRA=11,aresample=48000` +
-        `${fadeIn ? `,afade=t=in:d=${Math.min(0.25, fadeIn).toFixed(3)}` : ''}${fadeOut ? `,afade=t=out:st=${(total - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}` : ''}[aout]`,
+        `${fadeIn ? `,afade=t=in:d=${Math.min(0.25, fadeIn).toFixed(3)}` : ''}${fadeOut ? `,afade=t=out:st=${(total - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)}` : ''}${opening ? '[afilm]' : '[aout]'}`,
     );
+    if (opening) graph.push(`anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${opening.toFixed(3)}[asilence];[asilence][afilm]concat=n=2:v=0:a=1[aout]`);
+    // The file's length: the opening (if any), then the marked stretch.
+    const length = total + opening;
     if (runs.length > 1) steps.push(`${runs.length} song pieces joined without seams (lip-synced shots keep their words).`);
     steps.push(`Mastered to ${settings.loudness} LUFS, −1 dBTP${desk.length ? ', through the project desk' : ''}.`);
 
@@ -731,39 +750,41 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     // A cap that keeps the file postable (grain and motion otherwise push the bitrate far past what feeds re-encode to).
     const cap = Math.round((pixels / (1920 * 1080)) * (settings.quality === 'high' ? 20 : settings.quality === 'balanced' ? 14 : 8));
     const output = join(workDir, 'export.mp4');
-    const frames = plan.startFrames[shots.length]!;
-    telemetry.render = { seconds: 0, total: +total.toFixed(3), frame: 0, frames, fps: null, speed: null, etaSec: null };
+    const frames = plan.startFrames[shots.length]! + Math.round(opening * FPS);
+    telemetry.render = { seconds: 0, total: +length.toFixed(3), frame: 0, frames, fps: null, speed: null, etaSec: null };
     setDetail('render', `${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()}`);
-    await write({ progress: 24, detail: `Rendering ${Math.round(total)} s at ${width}×${height}` }, true);
+    await write({ progress: 24, detail: `Rendering ${Math.round(length)} s at ${width}×${height}` }, true);
     const renderStarted = Date.now();
     lastGraph = graph.join(';\n');
-    if (dry) await writeFile(join(workDir, 'graph.txt'), lastGraph, 'utf8');
-    await ffmpeg(
-      [
+    const args = [
         ...inputs,
         '-filter_complex', graph.join(';'),
         '-map', videoOut, '-map', '[aout]',
-        '-t', total.toFixed(3), '-r', String(FPS),
+        '-t', length.toFixed(3), '-r', String(FPS),
         '-c:v', 'libx264', '-preset', quality.preset, '-crf', String(quality.crf), '-maxrate', `${Math.max(2, cap)}M`, '-bufsize', `${Math.max(4, cap * 2)}M`,
         '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-threads', '0',
         '-c:a', 'aac', '-b:a', quality.audio, '-movflags', '+faststart', output,
-      ],
+    ];
+    // A dry run keeps the graph and the exact command beside the takes (to replay it on another ffmpeg build).
+    if (dry) await Promise.all([writeFile(join(workDir, 'graph.txt'), lastGraph, 'utf8'), writeFile(join(workDir, 'args.json'), JSON.stringify(args), 'utf8')]);
+    await ffmpeg(
+      args,
       {
         signal: abort.signal,
         onStats: (stats) => {
-          const done = Math.min(total, stats.seconds);
+          const done = Math.min(length, stats.seconds);
           const elapsed = (Date.now() - renderStarted) / 1000;
           const speed = stats.speed ?? (elapsed > 0 ? done / elapsed : null);
           telemetry.render = {
             seconds: +done.toFixed(2),
-            total: +total.toFixed(3),
+            total: +length.toFixed(3),
             frame: stats.frame ?? Math.round(done * FPS),
             frames,
             fps: stats.fps,
             speed: speed === null ? null : +speed.toFixed(2),
-            etaSec: speed && speed > 0 ? Math.max(0, Math.round((total - done) / speed)) : null,
+            etaSec: speed && speed > 0 ? Math.max(0, Math.round((length - done) / speed)) : null,
           };
-          void write({ progress: Math.min(95, 24 + Math.round((done / total) * 71)), detail: `${Math.round(done)} of ${Math.round(total)} s rendered` });
+          void write({ progress: Math.min(95, 24 + Math.round((done / length) * 71)), detail: `${Math.round(done)} of ${Math.round(length)} s rendered` });
         },
       },
     );
@@ -776,7 +797,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     /* FINISH ------------------------------------------------------------ */
     await step('finish', 96, 'Saving your video');
     const thumb = join(workDir, 'export.jpg');
-    await thumbnail(output, thumb, Math.min(1.5, total / 3));
+    await thumbnail(output, thumb, opening + Math.min(1.5, total / 3));
     const outputKey = `${keys.studio(project.workspaceId, project.id)}/clips/${clipId}.mp4`;
     const thumbKey = `${keys.studio(project.workspaceId, project.id)}/clips/${clipId}.jpg`;
     await Promise.all([uploadFile(outputKey, output, 'video/mp4'), uploadFile(thumbKey, thumb, 'image/jpeg')]);
@@ -800,10 +821,10 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
         status: 'READY',
         stage: 'DONE',
         progress: 100,
-        detail: `${Math.round(total)} s · ${width}×${height} ready`,
+        detail: `${Math.round(length)} s · ${width}×${height} ready`,
         outputKey,
         thumbKey,
-        durationSec: +total.toFixed(3),
+        durationSec: +length.toFixed(3),
         sizeBytes: size,
         tokensCharged: charged,
         report: json({ steps, warnings, renderSeconds: Math.round((Date.now() - renderStarted) / 1000) }),

@@ -512,11 +512,13 @@ export async function runQuickClip(clipId: string): Promise<void> {
       const frames = blends[index]!;
       const length = Math.round(lengths[index]! * FPS) + (blends[index + 1] ?? 0);
       if (frames === 0) {
-        graph.push(`${video}[${index}:v]concat=n=2:v=1:a=0${out}`);
+        // ffmpeg 7 (the Linux build) leaves the rate unset after concat: stated again for the next blend.
+        graph.push(`${video}[${index}:v]concat=n=2:v=1:a=0,fps=${FPS},settb=1/${FPS}${out}`);
         chainEnd += length;
       } else {
         const offset = chainEnd - frames;
-        graph.push(`${video}[${index}:v]xfade=transition=fade:duration=${(frames / FPS).toFixed(4)}:offset=${(offset / FPS).toFixed(4)}${out}`);
+        graph.push(`${video}fps=${FPS},settb=1/${FPS}[ja${index}];[${index}:v]fps=${FPS},settb=1/${FPS}[jc${index}]`);
+        graph.push(`[ja${index}][jc${index}]xfade=transition=fade:duration=${(frames / FPS).toFixed(4)}:offset=${(offset / FPS).toFixed(4)}${out}`);
         chainEnd = offset + length;
       }
       video = out;

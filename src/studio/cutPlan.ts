@@ -118,6 +118,9 @@ export function cinematicSides(plan: CutPlan, transitions: readonly Transition[]
 export function joinGraph(plan: CutPlan, transitions: readonly Transition[], labels: readonly string[], frame: { width: number; height: number; fps: number }, prefix = 'x'): { graph: string[]; out: string } {
   const { fps } = frame;
   const graph: string[] = [];
+  // Every link into a blend states its frame rate and clock again: ffmpeg 7 (the Linux build) leaves a
+  // stream's rate unset after setpts / concat, and xfade refuses a link without a constant rate.
+  const steady = `fps=${fps},settb=1/${fps}`;
   let last = labels[0]!;
   let chainEnd = segmentFrames(plan, 0);
   for (let index = 1; index < labels.length; index += 1) {
@@ -126,14 +129,15 @@ export function joinGraph(plan: CutPlan, transitions: readonly Transition[], lab
     const length = segmentFrames(plan, index);
     if (frames === 0) {
       // concat hands out a 1/1000000 timebase; back to the frame clock, or a blend after it refuses the link.
-      graph.push(`${last}${labels[index]}concat=n=2:v=1:a=0,settb=1/${fps}${out}`);
+      graph.push(`${last}${labels[index]}concat=n=2:v=1:a=0,${steady}${out}`);
       chainEnd += length;
     } else {
       const offset = chainEnd - frames;
       const id = transitions[index - 1]!;
       const plate = isCinematic(id) ? cinematicPlate(id, frames / fps, frame) : null;
       const blended = plate ? `[${prefix}b${index}]` : out;
-      graph.push(`${last}${labels[index]}xfade=transition=${TRANSITIONS[id].xfade}:duration=${(frames / fps).toFixed(4)}:offset=${(offset / fps).toFixed(4)}${blended}`);
+      graph.push(`${last}${steady}[${prefix}a${index}]`, `${labels[index]}${steady}[${prefix}c${index}]`);
+      graph.push(`[${prefix}a${index}][${prefix}c${index}]xfade=transition=${TRANSITIONS[id].xfade}:duration=${(frames / fps).toFixed(4)}:offset=${(offset / fps).toFixed(4)}${blended}`);
       if (plate) {
         graph.push(`${plate},setpts=PTS+${(offset / fps).toFixed(4)}/TB[${prefix}p${index}]`);
         graph.push(`${blended}[${prefix}p${index}]overlay=eof_action=pass:format=auto,format=yuv420p${out}`);
