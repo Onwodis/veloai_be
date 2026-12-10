@@ -29,6 +29,7 @@ import type { AudioEdits } from '../musicvideo/audio.js';
 import { deleteObject, downloadToFile, headObject, keys, readUrl, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
+import { reportError } from '../services/errorReport.js';
 import { ASPECTS, LOOKS, type Transition } from './cinema.js';
 import { cinematicSides, joinGraph, planCuts } from './cutPlan.js';
 import { clipFilters, parseEdits, writeTextOverlays } from './clipEdits.js';
@@ -769,7 +770,10 @@ export async function runAssembly(projectId: string): Promise<void> {
   } catch (error) {
     const canceled = error instanceof Canceled || abort.signal.aborted;
     const message = error instanceof Error ? error.message : String(error);
-    if (!canceled) logger.error({ err: error, projectId, stage }, 'studio assembly failed');
+    if (!canceled) {
+      logger.error({ err: error, projectId, stage }, 'studio assembly failed');
+      void reportError({ area: 'Master render', title: `“${project.title}” failed at ${stage}`, error, context: { projectId, workspaceId: project.workspaceId, stage, prepared: prepared.filter(Boolean).length } });
+    }
     // Upscales already delivered are paid for; the assembly itself isn't.
     const charged = await settle(project, upscaledSeconds * settings.costs.upscalePerSecond, `${upscaledSeconds} s enhanced (assembly ${canceled ? 'canceled' : 'failed'})`).catch(() => 0);
 

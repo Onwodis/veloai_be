@@ -46,6 +46,8 @@ import { json, sql, withSqlRetry } from '../studio/sql.js';
 import { DEFAULT_FINISH, masterAudioFilters, type Finish, type ProjectRow, type TakeReview, type TakeSpec } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
+import { reportError } from '../services/errorReport.js';
+import { env } from '../config/env.js';
 import { access, load } from './service.js';
 import { songContext } from './songmap.js';
 import { exportTitle } from '../utils/exportTitle.js';
@@ -230,7 +232,8 @@ const clipView = (row: ClipRow) => ({
   durationSec: row.durationSec === null ? null : Number(row.durationSec),
   sizeBytes: row.sizeBytes === null ? null : Number(row.sizeBytes),
   watermarked: row.watermarked,
-  report: row.report,
+  // The failure detail (trace, renderer output, graph) is for the super admins' report, never the browser.
+  report: (({ failure: _failure, ...rest }) => rest)((row.report ?? {}) as ClipReport & { failure?: unknown }),
   tokensCharged: row.tokensCharged,
   error: row.error,
   createdAt: row.createdAt.toISOString(),
@@ -344,7 +347,10 @@ export async function runQuickClip(clipId: string): Promise<void> {
   const [clip] = await withSqlRetry(() => sql<ClipRow[]>`SELECT * FROM mv_clips WHERE id = ${clipId}`);
   if (!clip || clip.status !== 'QUEUED') return;
   // A marked stretch of the timeline with its own export settings: the export room renders it.
-  if (clip.rangeFrom !== null) return (await import('./rangeExport.js')).runRangeExport(clipId);
+  if (clip.rangeFrom !== null) {
+    await (await import('./rangeExport.js')).runRangeExport(clipId);
+    return;
+  }
   const workDir = await mkdtemp(join(tmpdir(), `clip-${clipId.slice(0, 8)}-`));
   const steps: string[] = [];
   const update = async (patch: Record<string, unknown>): Promise<void> => {
@@ -619,6 +625,7 @@ export async function runQuickClip(clipId: string): Promise<void> {
     logger.info({ clipId, projectId: project.id, seconds: total, bytes: size, tokens: charged }, 'quick clip mastered');
   } catch (error) {
     logger.error({ err: error, clipId }, 'quick clip failed');
+    void reportError({ area: 'Quick mix', title: `“${clip.name}” failed`, error, context: { clipId, projectId: clip.projectId, workspaceId: clip.workspaceId, sceneIds: clip.sceneIds }, url: `${env.WEB_APP_URL}/dashboard/music-video/${clip.projectId}` });
     if (clip.reservationId) await releaseSystem(clip.reservationId, clip.workspaceId).catch(() => undefined);
     const message = error instanceof AppError ? error.message : 'The clip could not be mastered. Nothing was charged; try again.';
     await update({ status: 'FAILED', stage: 'FAILED', error: message.slice(0, 1000), detail: message.slice(0, 300), finishedAt: new Date() }).catch(() => undefined);

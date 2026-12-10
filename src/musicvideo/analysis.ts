@@ -31,7 +31,7 @@ const PEAKS = 8000;
  *    made every energy value NaN (stored as null) and every song one "Intro" section; all earlier
  *    analyses are recomputed on their next use.
  */
-export const ANALYSIS_VERSION = 6;
+export const ANALYSIS_VERSION = 7;
 // 6: drum rolls (songFeel.ts drumRolls: snare / tom runs landing on the bar, as 'roll' moments).
 // 5: the song's feel (songFeel.ts: emotion, danceability, builds / drops / breakdowns / peaks).
 

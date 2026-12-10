@@ -114,7 +114,9 @@ export function moodOf(arousal: number, valence: number): Mood {
 /** Drum rolls: snare / tom band, finer frames than the feel (≈ 12 ms), so 32nd-note rolls resolve. */
 const ROLL_SIZE = 512;
 const ROLL_HOP = 256;
-const ROLL_BAND: [number, number] = [150, 5000];
+const ROLL_BAND: [number, number] = [120, 2800];
+/** Beat subdivisions a roll is played on: 8th triplets are too slow; 16ths, 16th triplets, 32nds, 32nd triplets. */
+const ROLL_GRID = [1 / 4, 1 / 6, 1 / 8, 1 / 12];
 
 export interface DrumRoll {
   /** First hit and where it lands (the bar line it runs into), song seconds. */
@@ -125,10 +127,27 @@ export interface DrumRoll {
   strength: number;
 }
 
+/** Median of a small window (copied, sorted). */
+function medianOf(values: Float32Array, scratch: Float32Array, count: number): number {
+  const window = scratch.subarray(0, count);
+  window.set(values.subarray(0, count));
+  window.sort();
+  return window[count >> 1]!;
+}
+
 /**
- * Drum rolls and fills: a run of at least 6 snare / tom hits at 16th notes or faster, far denser than
- * the groove in the 6 s before it, usually rising in level and running into a bar line. These are
- * the moments an editor hits with a transition or a burst of effects.
+ * Drum rolls and fills, as a drummer or an editor hears them:
+ *
+ *   percussive   only the drum part of the sound counts: a light harmonic / percussive separation
+ *                (median filtering across time vs across frequency) strips vocals, synths, pads and
+ *                arpeggios before onsets are picked, in the snare / tom band
+ *   on the grid  at least 6 hits evenly spaced on a 16th, 16th triplet, 32nd or 32nd triplet of the
+ *                tempo (loose syllables and ad-libs are not)
+ *   lands        it runs into a bar line (the downbeat after its last hit)
+ *   a fill       it breaks the pattern: the same burst a bar or two before / after means it is part of
+ *                the groove (a talking drum, a tom pattern), not a roll
+ *
+ * These are the moments an editor hits with a transition or a burst of effects.
  */
 export function drumRolls(data: Float32Array, rhythm: { bpm: number | null; downbeats: number[]; beats?: number[] }): DrumRoll[] {
   Meyda.bufferSize = ROLL_SIZE;
@@ -138,28 +157,64 @@ export function drumRolls(data: Float32Array, rhythm: { bpm: number | null; down
   const binHz = FEEL_RATE / ROLL_SIZE;
   const low = Math.max(1, Math.round(ROLL_BAND[0] / binHz));
   const high = Math.min(ROLL_SIZE / 2 - 1, Math.round(ROLL_BAND[1] / binHz));
-  const flux = new Float64Array(frames);
-  const level = new Float64Array(frames);
+  const bins = high - low + 1;
+  if (frames < 8 || bins < 4) return [];
+
+  // The band's magnitude spectrogram.
+  const mags = new Float32Array(frames * bins);
   const frame = new Float32Array(ROLL_SIZE);
-  let previous: Float32Array | null = null;
   for (let index = 0; index < frames; index += 1) {
     frame.set(data.subarray(index * ROLL_HOP, index * ROLL_HOP + ROLL_SIZE));
     const spectrum = (Meyda.extract(['amplitudeSpectrum'], frame) as { amplitudeSpectrum?: Float32Array } | null)?.amplitudeSpectrum;
-    if (!spectrum) continue;
+    if (spectrum) mags.set(spectrum.subarray(low, high + 1), index * bins);
+  }
+
+  // Harmonic / percussive split: sustained (harmonic) energy is smooth across time, a hit is smooth
+  // across frequency. Soft mask P² / (P² + H²) keeps the drums.
+  const HALF_T = 4; // ±46 ms
+  const HALF_F = 6; // ±260 Hz
+  const scratch = new Float32Array(Math.max(2 * HALF_T + 1, 2 * HALF_F + 1));
+  const column = new Float32Array(frames);
+  const harmonic = new Float32Array(frames * bins);
+  for (let bin = 0; bin < bins; bin += 1) {
+    for (let index = 0; index < frames; index += 1) column[index] = mags[index * bins + bin]!;
+    for (let index = 0; index < frames; index += 1) {
+      const from = Math.max(0, index - HALF_T);
+      const to = Math.min(frames, index + HALF_T + 1);
+      harmonic[index * bins + bin] = medianOf(column.subarray(from, to), scratch, to - from);
+    }
+  }
+  const flux = new Float64Array(frames);
+  const share = new Float64Array(frames);
+  const level = new Float64Array(frames);
+  let previous: Float32Array | null = null;
+  const percussive = new Float32Array(bins);
+  for (let index = 0; index < frames; index += 1) {
+    const row = mags.subarray(index * bins, (index + 1) * bins);
+    let total = 0;
+    let drums = 0;
+    for (let bin = 0; bin < bins; bin += 1) {
+      const from = Math.max(0, bin - HALF_F);
+      const to = Math.min(bins, bin + HALF_F + 1);
+      const p = medianOf(row.subarray(from, to), scratch, to - from);
+      const h = harmonic[index * bins + bin]!;
+      const mask = (p * p) / (p * p + h * h + 1e-12);
+      percussive[bin] = row[bin]! * mask;
+      total += row[bin]!;
+      drums += percussive[bin]!;
+    }
     let rise = 0;
-    let sum = 0;
-    for (let bin = low; bin <= high; bin += 1) {
-      sum += spectrum[bin]!;
-      if (previous) {
-        const step = Math.log1p(spectrum[bin]!) - Math.log1p(previous[bin]!);
-        if (step > 0) rise += step;
-      }
+    if (previous) for (let bin = 0; bin < bins; bin += 1) {
+      const step = Math.log1p(percussive[bin]!) - Math.log1p(previous[bin]!);
+      if (step > 0) rise += step;
     }
     flux[index] = rise;
-    level[index] = sum;
-    previous = Float32Array.from(spectrum);
+    share[index] = total > 0 ? drums / total : 0;
+    level[index] = drums;
+    previous = Float32Array.from(percussive);
   }
-  // Hits: flux peaks over a local adaptive threshold (a steady hat or pad raises its own median).
+
+  // Hits: percussive-flux peaks over a local adaptive threshold, where the drums carry the frame.
   const fluxMean = mean(Array.from(flux));
   const reach = Math.max(3, Math.round(fps * 0.25));
   const hits: number[] = [];
@@ -169,40 +224,71 @@ export function drumRolls(data: Float32Array, rhythm: { bpm: number | null; down
     if (value <= flux[index - 1]! || value < flux[index + 1]!) continue;
     const local = Array.from(flux.subarray(Math.max(0, index - reach), Math.min(frames, index + reach + 1))).sort((a, b) => a - b);
     const threshold = local[Math.floor(local.length / 2)]! * 1.5 + fluxMean * 0.3;
-    if (value > threshold && (!hits.length || index / fps - hits.at(-1)! > 0.045)) {
+    const drumsCarry = Math.max(share[index]!, share[Math.min(frames - 1, index + 1)]!) >= 0.4;
+    if (value > threshold && drumsCarry && (!hits.length || index / fps - hits.at(-1)! > 0.04)) {
       hits.push(index / fps);
       hitLevel.push(level[index]!);
     }
   }
-  // A 16th note (with some swing) or faster.
-  const maxGap = rhythm.bpm ? clamp(((60 / rhythm.bpm) / 4) * 1.3, 0.07, 0.2) : 0.15;
+
+  const beat = rhythm.bpm && rhythm.bpm >= 40 && rhythm.bpm <= 240 ? 60 / rhythm.bpm : null;
+  const barGaps = rhythm.downbeats.slice(1).map((time, index) => time - rhythm.downbeats[index]!).filter((gap) => gap > 0.8 && gap < 6);
+  const bar = barGaps.length ? percentile(barGaps, 0.5) : beat ? beat * 4 : 2.4;
+  // A 16th note (with some swing) or faster, at any tempo.
+  const maxGap = beat ? clamp((beat / 4) * 1.35, 0.06, 0.3) : 0.16;
+  /** Hits in [from, to] shifted by `shift`, and how many line up with the roll's own. */
+  const echo = (own: readonly number[], shift: number): boolean => {
+    const from = own[0]! + shift - 0.05;
+    const to = own.at(-1)! + shift + 0.05;
+    const there = hits.filter((time) => time >= from && time <= to);
+    if (there.length < own.length * 0.7) return false;
+    const matched = own.filter((time) => there.some((other) => Math.abs(other - (time + shift)) <= 0.045)).length;
+    return matched >= own.length * 0.6;
+  };
+
   const rolls: DrumRoll[] = [];
   let start = 0;
   for (let index = 1; index <= hits.length; index += 1) {
     if (index < hits.length && hits[index]! - hits[index - 1]! <= maxGap) continue;
-    const count = index - start;
-    const from = hits[start]!;
-    const to = hits[index - 1]!;
+    const own = hits.slice(start, index);
+    const count = own.length;
+    const from = own[0]!;
+    const to = own.at(-1)!;
     const span = to - from;
-    if (count >= 6 && span >= 0.35 && span <= 4.5) {
-      const rate = (count - 1) / span;
-      // The groove before it: hits a second over the 6 s before (a roll stands out from it).
-      const before = hits.filter((time) => time >= from - 6 && time < from - 0.2).length / Math.max(1, Math.min(5.8, from - 0.2));
-      const third = Math.max(1, Math.floor(count / 3));
-      const rising = mean(hitLevel.slice(index - third, index)) / Math.max(1e-9, mean(hitLevel.slice(start, start + third)));
-      // Where it lands: the bar line it runs into (just after its last hit, or on it); else the beat
-      // it runs into (the bar tracker can sit a beat off).
-      const near = (times: readonly number[] | undefined): number | undefined => times?.find((time) => time >= to - 0.12 && time <= to + Math.max(0.45, maxGap * 3));
-      const bar = near(rhythm.downbeats);
-      const landing = bar ?? near(rhythm.beats);
-      const dense = rate >= Math.max(5, before * 1.6);
-      if (dense && (landing !== undefined || (rate >= Math.max(7, before * 2) && count >= 8))) {
-        const strength = r2(0.45 * clamp((rate / Math.max(1, before) - 1) / 2) + 0.3 * clamp((rising - 1) / 1.5) + (bar !== undefined ? 0.25 : landing !== undefined ? 0.15 : 0));
-        const until = landing !== undefined ? Math.max(landing, to) : to + maxGap;
-        if (!rolls.length || from - rolls.at(-1)!.until > 1) rolls.push({ time: +from.toFixed(2), until: +until.toFixed(2), rate: +rate.toFixed(1), strength });
-      }
-    }
     start = index;
+    if (count < 6 || span < 0.3 || span > Math.min(4.5, bar * 2 + 0.1)) continue;
+    const rate = (count - 1) / span;
+    if (rate < 4) continue;
+
+    // Evenly spaced on a subdivision of the beat (or, without a tempo, simply even).
+    const gaps = own.slice(1).map((time, i) => time - own[i]!);
+    let grid: number;
+    if (beat) {
+      const onGrid = gaps.filter((gap) => ROLL_GRID.some((part) => Math.abs(gap - beat * part) <= beat * part * 0.24)).length;
+      grid = onGrid / gaps.length;
+      if (grid < 0.7) continue;
+    } else {
+      const m = mean(gaps);
+      const cv = Math.sqrt(mean(gaps.map((gap) => (gap - m) ** 2))) / Math.max(1e-6, m);
+      if (cv > 0.3) continue;
+      grid = 1 - cv;
+    }
+
+    // Lands on the bar line it runs into.
+    const landing = rhythm.downbeats.find((time) => time >= to - 0.12 && time <= to + Math.max(0.45, maxGap * 3));
+    if (landing === undefined && (rhythm.downbeats.length > 4 || count < 8)) continue;
+
+    // A fill breaks the pattern; the same burst a bar or two away is the groove itself.
+    const repeats = [-2, -1, 1, 2].filter((k) => echo(own, k * bar)).length;
+    if (repeats >= 2) continue;
+
+    const before = hits.filter((time) => time >= from - 6 && time < from - 0.2).length / Math.max(1, Math.min(5.8, from - 0.2));
+    const third = Math.max(1, Math.floor(count / 3));
+    const levels = hitLevel.slice(index - count, index);
+    const rising = mean(levels.slice(-third)) / Math.max(1e-9, mean(levels.slice(0, third)));
+    const strength = r2(0.3 * grid + 0.2 * clamp((rate / Math.max(1, before) - 1) / 1.5) + 0.2 * clamp((rising - 0.8) / 1.2) + 0.15 * (repeats === 0 ? 1 : 0.4) + (landing !== undefined ? 0.15 : 0));
+    const until = landing !== undefined ? Math.max(landing, to) : to + maxGap;
+    if (!rolls.length || from - rolls.at(-1)!.until > 1) rolls.push({ time: +from.toFixed(2), until: +until.toFixed(2), rate: +rate.toFixed(1), strength });
   }
   return rolls;
 }

@@ -51,6 +51,8 @@ import { DEFAULT_FINISH, masterAudioFilters, type Finish, type ProjectRow, type 
 import { AppError } from '../utils/AppError.js';
 import { exportTitle } from '../utils/exportTitle.js';
 import { logger } from '../utils/logger.js';
+import { env } from '../config/env.js';
+import { describeError, reportError } from '../services/errorReport.js';
 import { directorLook, lyricsAss, parsePlace, projectLook, sceneLook, type LyricCue } from './lyricStyles.js';
 import { access, load } from './service.js';
 import { songContext } from './songmap.js';
@@ -417,13 +419,19 @@ function reframe(fit: ExportSettings['fit'], focus: ExportSettings['focus'], fra
   return [`${input}scale=${W}:${H}:force_original_aspect_ratio=increase:flags=lanczos,crop=${W}:${H}:x='(iw-ow)*${focus.x.toFixed(3)}':y='(ih-oh)*${focus.y.toFixed(3)}',setsar=1${output}`];
 }
 
-export async function runRangeExport(clipId: string): Promise<void> {
+/**
+ * `dryRun` (diagnostics, scripts only): renders an existing export again on this machine, reading the
+ * project as it is but writing nothing (no status, no tokens, no upload); the file stays in `workDir`,
+ * which is returned, and a failure is thrown with ffmpeg's own words.
+ */
+export async function runRangeExport(clipId: string, options: { dryRun?: boolean } = {}): Promise<string | void> {
+  const dry = options.dryRun === true;
   const [clip] = await withSqlRetry(() =>
     sql<{ id: string; projectId: string; workspaceId: string; name: string; status: string; reservationId: string | null; rangeFrom: string | number; rangeTo: string | number; settings: unknown; sourceStage: string | null; telemetry: Telemetry; watermarked: boolean; cancelRequested: boolean }[]>`
       SELECT id, project_id, workspace_id, name, status, reservation_id, range_from, range_to, settings, source_stage, telemetry, watermarked, cancel_requested FROM mv_clips WHERE id = ${clipId}`,
   );
-  if (!clip || clip.status !== 'QUEUED') return;
-  if (clip.cancelRequested) {
+  if (!clip || (!dry && clip.status !== 'QUEUED')) return;
+  if (!dry && clip.cancelRequested) {
     await sql`UPDATE mv_clips SET status = 'CANCELED', stage = 'CANCELED', detail = 'Stopped before it started', finished_at = now() WHERE id = ${clipId}`;
     if (clip.reservationId) await releaseSystem(clip.reservationId, clip.workspaceId).catch(() => undefined);
     return;
@@ -438,8 +446,11 @@ export async function runRangeExport(clipId: string): Promise<void> {
   const warnings: string[] = [];
   const abort = new AbortController();
   let lastWrite = 0;
+  /** The render's filter graph, kept for the failure report. */
+  let lastGraph = '';
 
   const write = async (patch: Record<string, unknown> = {}, force = false): Promise<void> => {
+    if (dry) return;
     const now = Date.now();
     if (!force && now - lastWrite < 600 && !Object.keys(patch).length) return;
     lastWrite = now;
@@ -460,7 +471,8 @@ export async function runRangeExport(clipId: string): Promise<void> {
       }
     }
     await write({ stage: key.toUpperCase(), progress, detail, status: 'RENDERING' }, true);
-    if (clip.reservationId) await touchReservation(clip.reservationId).catch(() => undefined);
+    if (!dry && clip.reservationId) await touchReservation(clip.reservationId).catch(() => undefined);
+    if (dry) logger.info({ step: key, detail }, 'dry-run export');
   };
   const setDetail = (key: StepKey, detail: string): void => {
     const item = telemetry.steps.find((entry) => entry.key === key);
@@ -468,6 +480,7 @@ export async function runRangeExport(clipId: string): Promise<void> {
   };
   // Stop button: checked every 1.5 s; aborts whatever runs (downloads finish, ffmpeg is killed).
   const watcher = setInterval(() => {
+    if (dry) return;
     void sql<{ cancelRequested: boolean }[]>`SELECT cancel_requested FROM mv_clips WHERE id = ${clipId}`
       .then(([row]) => {
         if (row?.cancelRequested) abort.abort();
@@ -723,6 +736,8 @@ export async function runRangeExport(clipId: string): Promise<void> {
     setDetail('render', `${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()}`);
     await write({ progress: 24, detail: `Rendering ${Math.round(total)} s at ${width}×${height}` }, true);
     const renderStarted = Date.now();
+    lastGraph = graph.join(';\n');
+    if (dry) await writeFile(join(workDir, 'graph.txt'), lastGraph, 'utf8');
     await ffmpeg(
       [
         ...inputs,
@@ -752,6 +767,11 @@ export async function runRangeExport(clipId: string): Promise<void> {
         },
       },
     );
+
+    if (dry) {
+      logger.info({ output, ms: Date.now() - renderStarted, graph: graph.length }, 'dry-run export rendered');
+      return workDir;
+    }
 
     /* FINISH ------------------------------------------------------------ */
     await step('finish', 96, 'Saving your video');
@@ -794,14 +814,38 @@ export async function runRangeExport(clipId: string): Promise<void> {
     );
     logger.info({ clipId, projectId: project.id, seconds: total, bytes: size, width, height, ms: Date.now() - renderStarted }, 'range export rendered');
   } catch (error) {
+    if (dry) throw error;
     const stopped = error instanceof Stopped || abort.signal.aborted;
-    if (!stopped) logger.error({ err: error, clipId }, 'range export failed');
+    if (!stopped) {
+      logger.error({ err: error, clipId }, 'range export failed');
+      // The super admins get the whole story: error chain + trace, ffmpeg's own words, the job.
+      const at = telemetry.steps.find((item) => item.status === 'active');
+      void reportError({
+        area: 'Music video export',
+        title: `“${clip.name}” failed${at ? ` while ${at.label.toLowerCase()}` : ''}`,
+        error,
+        context: { clipId, projectId: clip.projectId, workspaceId: clip.workspaceId, stage: clip.sourceStage, range, settings: clip.settings, step: at?.key ?? null, steps: telemetry.steps.map((item) => `${item.key}: ${item.status}${item.detail ? ` (${item.detail})` : ''}`), fetch: telemetry.fetch, render: telemetry.render, notes: steps, graph: lastGraph.slice(0, 12000) },
+        url: `${env.WEB_APP_URL}/dashboard/music-video/${clip.projectId}`,
+      });
+    }
     if (clip.reservationId) await releaseSystem(clip.reservationId, clip.workspaceId).catch(() => undefined);
     const message = stopped ? 'Export stopped. Nothing was charged.' : error instanceof AppError ? error.message : 'The export could not be rendered. Nothing was charged; try again.';
-    await write({ status: stopped ? 'CANCELED' : 'FAILED', stage: stopped ? 'CANCELED' : 'FAILED', error: message.slice(0, 1000), detail: message.slice(0, 300), finishedAt: new Date() }, true);
+    // What went wrong, kept on the row for the super admins (the person sees the plain message).
+    const failure = stopped ? null : describeError(error);
+    await write(
+      {
+        status: stopped ? 'CANCELED' : 'FAILED',
+        stage: stopped ? 'CANCELED' : 'FAILED',
+        error: message.slice(0, 1000),
+        detail: message.slice(0, 300),
+        finishedAt: new Date(),
+        ...(failure ? { report: json({ steps, warnings, failure: { at: telemetry.steps.find((item) => item.status === 'active')?.key ?? null, error: failure.first, trace: failure.trace.slice(0, 6000), ffmpeg: failure.ffmpeg.slice(-6000), graph: lastGraph.slice(0, 20000) } }) } : {}),
+      },
+      true,
+    );
   } finally {
     clearInterval(watcher);
-    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+    if (!dry) await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

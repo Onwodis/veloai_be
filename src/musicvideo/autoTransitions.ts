@@ -210,6 +210,35 @@ export async function undoAutoTransitions(auth: AuthContext, workspaceId: string
 }
 
 /**
+ * Takes transitions off, back to clean cuts: every cut of the stage, or just the ones named. Removing them
+ * all snapshots the scenes first (Undo puts them back); removing one cut marks it in the last report.
+ */
+export async function removeTransitions(auth: AuthContext, workspaceId: string, projectId: string, options: { stage: AutoStage; sceneIds?: string[] }): Promise<{ removed: number; report: AutoReport | null; canUndo: boolean }> {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const scenes = await scenesFor(projectId, options.stage);
+  const wanted = options.sceneIds?.length ? new Set(options.sceneIds) : null;
+  const targets = scenes.filter((scene) => (!wanted || wanted.has(scene.id)) && scene.transition !== 'cut');
+  const [row] = await sql<{ autoTransitions: { report?: AutoReport; before?: Snapshot[] } | null }[]>`SELECT auto_transitions FROM mv_projects WHERE project_id = ${projectId}`;
+  const state = row?.autoTransitions ?? {};
+  const report = state.report ? { ...state.report, cuts: state.report.cuts.map((cut) => (targets.some((scene) => scene.id === cut.sceneId) ? { ...cut, transition: 'cut', reason: 'Transition removed: a clean cut.', kept: true } : cut)) } : undefined;
+  if (report) {
+    const moved = report.cuts.filter((cut) => !cut.kept);
+    report.summary = { ...report.summary, hardCuts: moved.filter((cut) => cut.transition === 'cut').length, transitions: moved.filter((cut) => cut.transition !== 'cut').length, kept: report.cuts.length - moved.length };
+  }
+  // Removing them all is one step Undo can take back; one cut at a time keeps the earlier undo point.
+  const before = wanted ? state.before : scenes.map((scene) => ({ id: scene.id, transition: scene.transition, transitionMode: scene.transitionMode, durationSec: scene.durationSec, edits: scene.edits }));
+  if (targets.length) {
+    await sql.begin(async (tx) => {
+      for (const scene of targets) await tx`UPDATE studio_scenes SET transition = 'cut', transition_mode = 'MANUAL', updated_at = now() WHERE id = ${scene.id} AND project_id = ${projectId}`;
+      await tx`UPDATE mv_projects SET auto_transitions = ${json({ report: report ?? null, before: before ?? [] })}, updated_at = now() WHERE project_id = ${projectId}`;
+      await tx`UPDATE studio_projects SET updated_at = now() WHERE id = ${projectId}`;
+    });
+  }
+  return { removed: targets.length, report: report ?? null, canUndo: Boolean((targets.length ? before : state.before)?.length) };
+}
+
+/**
  * Before a scene's edits are saved: its camera moves synced to the song (kick / beat / bar) get their
  * hits from where the scene sits on the timeline. Never throws (unsynced moves simply keep theirs).
  */

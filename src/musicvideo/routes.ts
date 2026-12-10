@@ -944,6 +944,7 @@ musicVideoRouter.post('/:projectId/clips/:clipId/cancel', validate({ params: cli
  *   POST /:projectId/auto-transitions        { stage, everyCut, snap, effects, camera } run (free)
  *   GET  /:projectId/auto-transitions        the last run's report
  *   POST /:projectId/auto-transitions/undo   put every scene back
+ *   POST /:projectId/transitions/remove      { stage, sceneIds? } back to clean cuts (all, or the cuts named)
  */
 const autoTransitionsSchema = z.strictObject({
   stage: z.enum(['STORYBOARD', 'SHOOT', 'MASTER']),
@@ -964,6 +965,15 @@ musicVideoRouter.get('/:projectId/auto-transitions', validate({ params: projectP
 musicVideoRouter.post('/:projectId/auto-transitions/undo', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
   const result = await autoCut.undoAutoTransitions(requireAuth(req), workspaceId, projectId);
+  return { ...result, project: await director.view(requireAuth(req), workspaceId, projectId) };
+}));
+const removeTransitionsSchema = z.strictObject({
+  stage: z.enum(['STORYBOARD', 'SHOOT', 'MASTER']),
+  sceneIds: z.array(uuid).max(500).optional(),
+});
+musicVideoRouter.post('/:projectId/transitions/remove', validate({ params: projectParams, body: removeTransitionsSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const result = await autoCut.removeTransitions(requireAuth(req), workspaceId, projectId, validBody(req, removeTransitionsSchema));
   return { ...result, project: await director.view(requireAuth(req), workspaceId, projectId) };
 }));
 

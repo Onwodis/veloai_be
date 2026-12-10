@@ -15,6 +15,7 @@ import { isTransientDbError } from '../studio/sql.js';
 import { AppError } from '../utils/AppError.js';
 import { hideEngine } from '../utils/engineName.js';
 import { logger } from '../utils/logger.js';
+import { reportError } from '../services/errorReport.js';
 
 /** Prisma codes meaning "cannot reach / lost the database", not a bad query. */
 const DB_DOWN_CODES = new Set(['P1001', 'P1002', 'P1008', 'P1017']);
@@ -92,6 +93,8 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
   if (known) {
     if (known.statusCode >= 500) {
       logger.error({ ...logPayload(error), requestId }, known.message);
+      // 503 "try again" is expected under load: only real server faults are mailed.
+      if (known.statusCode !== 503) void reportError({ area: 'API', title: `${req.method} ${req.path} → ${known.statusCode}`, error, context: { requestId, method: req.method, path: req.path, code: known.code, userId: (req as { auth?: { userId?: string } }).auth?.userId ?? null } });
     }
     const body: ErrorBody = {
       // Users never see provider / model names (utils/engineName.ts).
@@ -106,6 +109,7 @@ export function errorHandler(error: unknown, req: Request, res: Response, _next:
   }
 
   logger.error({ ...logPayload(error), requestId, method: req.method, path: req.path }, 'unhandled error');
+  void reportError({ area: 'API', title: `${req.method} ${req.path} → 500`, error, context: { requestId, method: req.method, path: req.path, query: req.query, userId: (req as { auth?: { userId?: string } }).auth?.userId ?? null } });
 
   const body: ErrorBody = {
     error: { code: 'INTERNAL_ERROR', message: 'Something went wrong on our side', requestId },

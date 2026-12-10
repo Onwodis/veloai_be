@@ -405,3 +405,23 @@ export function projectHandoverDoneMail(params: { project: string; kind: 'COPY' 
     text: `${intro}\n\n${params.url}`,
   };
 }
+
+/**
+ * A failure report for the super admins: what failed, for whom, and the full detail (error chain,
+ * stack trace, ffmpeg's own last lines, the job's context), in monospace blocks.
+ */
+export function errorReportMail(params: { area: string; title: string; summary: string; when: string; repeats: number; blocks: { label: string; body: string }[]; url?: string }): RenderedMail {
+  const heading = `${params.area}: ${params.title}`;
+  const intro = `${params.summary} (${params.when}${params.repeats > 1 ? `; ${params.repeats} times in the last few minutes` : ''}).`;
+  const pre = (label: string, body: string): string =>
+    `<tr><td style="padding:0 0 6px;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#9ca3af">${escapeHtml(label)}</td></tr>` +
+    `<tr><td style="padding:0 0 18px"><pre style="margin:0;white-space:pre-wrap;word-break:break-word;max-height:none;padding:12px;border-radius:10px;background:#0b1020;border:1px solid #374151;font-family:Menlo,Consolas,monospace;font-size:11px;line-height:16px;color:#e5e7eb">${escapeHtml(body)}</pre></td></tr>`;
+  const blocks = params.blocks.filter((block) => block.body.trim()).map((block) => pre(block.label, block.body)).join('');
+  const html = layout({ heading, intro, ...(params.url ? { cta: { label: 'Open it', url: params.url } } : {}) }).replace('</table></td></tr>', `${blocks}</table></td></tr>`);
+  return {
+    template: 'error_report',
+    subject: `${env.APP_NAME} error · ${params.area}: ${params.title}`.slice(0, 180),
+    html,
+    text: `${heading}\n${intro}\n\n${params.blocks.map((block) => `== ${block.label} ==\n${block.body}`).join('\n\n')}${params.url ? `\n\n${params.url}` : ''}`,
+  };
+}

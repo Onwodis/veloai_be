@@ -94,7 +94,8 @@ const base: LyricLook = {
   position: 'bottom',
   align: 'center',
   tilt: 0,
-  sync: 'line',
+  // Words follow the vocal live (karaoke fill) by default; 'line' / 'reveal' in the designer.
+  sync: 'karaoke',
   in: 'fade',
   out: 'fade',
   inSec: 0.15,
