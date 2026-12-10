@@ -23,7 +23,7 @@
  */
 import { writeFile } from 'node:fs/promises';
 import { z } from 'zod';
-import { assHeader, stamp, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextFrame, type TextStyle, type TextTemplateId } from '../media/textfx.js';
+import { assHeader, stamp, TEXT_IN, TEXT_OUT, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextFrame, type TextStyle, type TextTemplateId } from '../media/textfx.js';
 import { INTRO_PLACES, INTRO_TEMPLATE_IDS, introAss, resolveIntro } from './introTemplates.js';
 
 export const TITLE_STYLES = ['classic', 'minimal', 'typewriter', 'bold'] as const;
@@ -85,6 +85,13 @@ export const titlesSchema = z.strictObject({
       offset: z.number().min(0).max(60).optional(),
       /** The rules' and the glow's colour. */
       accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+      /** Its length on the timeline (the template stretched / squeezed to it, introTemplates.ts fitIntro). */
+      seconds: z.number().min(1).max(90).optional(),
+      /** How it comes in and leaves (the first beat's lines / the last beat's), and over how long. */
+      enter: z.enum(TEXT_IN).optional(),
+      enterSec: z.number().min(0.1).max(4).optional(),
+      exit: z.enum(TEXT_OUT).optional(),
+      exitSec: z.number().min(0.1).max(4).optional(),
     })
     .nullable()
     .optional(),
@@ -103,7 +110,7 @@ export function parseTitles(value: unknown, artist: string, song: string): Title
 /* ------------------------------------------------------------------ timing */
 
 /** The intro template's length (0 without one). */
-export const introSeconds = (titles: Titles): number => (titles.intro ? resolveIntro(titles.intro.template, titles, titles.intro.accent).seconds : 0);
+export const introSeconds = (titles: Titles): number => (titles.intro ? resolveIntro(titles.intro.template, titles, titles.intro.accent, titles.intro).seconds : 0);
 
 /** Seconds of credit cards on black (0 when they sit over the intro). */
 function blackCreditSeconds(titles: Titles): number {
@@ -215,7 +222,7 @@ export async function writeOpeningAss(titles: Titles, file: string, frame: Frame
     at += card.seconds;
   }
   if (titles.intro?.at === 'start') {
-    const intro = introAss(titles.intro.template, titles, frame, at, titles.intro.accent);
+    const intro = introAss(titles.intro.template, titles, frame, at, titles.intro.accent, 'Intro', titles.intro);
     extra.push(...intro.styles);
     events.push(...intro.events);
   } else if (!titles.intro && titles.placement === 'on-black') events.push(...creditEvents(titles, looks, frame, at));
@@ -250,7 +257,7 @@ export async function writeOverlayAss(titles: Titles, file: string, frame: Frame
     // Always whole on screen: a short cut pulls it earlier.
     start = Math.max(0, Math.min(start, frame.total - length - 0.4));
     if (length > 0 && length < frame.total) {
-      const intro = introAss(titles.intro.template, titles, frame, start, titles.intro.accent);
+      const intro = introAss(titles.intro.template, titles, frame, start, titles.intro.accent, 'Intro', titles.intro);
       extra.push(...intro.styles);
       events.push(...intro.events);
     }

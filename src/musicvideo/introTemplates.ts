@@ -26,7 +26,7 @@
  * KEEP IN SYNC with fe/src/utils/introTemplates.ts (the same data: the preview plays what the
  * master draws).
  */
-import { assColor, stamp, textEvent, type TextFrame, type TextStyle } from '../media/textfx.js';
+import { assColor, stamp, textEvent, type TextFrame, type TextIn, type TextOut, type TextStyle } from '../media/textfx.js';
 
 /* ------------------------------------------------------------------ looks */
 
@@ -358,7 +358,7 @@ export interface ResolvedBeat {
 }
 
 /** The template with the details in: the beats that have something to show, timed from 0. */
-export function resolveIntro(id: IntroTemplateId, details: IntroDetails, accent?: string): { beats: ResolvedBeat[]; seconds: number } {
+export function resolveIntro(id: IntroTemplateId, details: IntroDetails, accent?: string, fit?: IntroFit | null): { beats: ResolvedBeat[]; seconds: number } {
   const template = INTRO_TEMPLATES[id];
   const { values, credits } = introValues(details);
   const beats: ResolvedBeat[] = [];
@@ -386,7 +386,54 @@ export function resolveIntro(id: IntroTemplateId, details: IntroDetails, accent?
     if (beat.each === 'credit') for (const credit of credits) add(beat, { ...values, ...credit });
     else add(beat, values);
   }
-  return { beats, seconds: at };
+  return fitIntro({ beats, seconds: at }, fit);
+}
+
+/**
+ * The artist's timing of the intro on the timeline (dragged there like an event): its length (the whole
+ * template stretched or squeezed to it, its animations with it) and how it enters and leaves (the first
+ * beat's lines come in with `enter` over `enterSec`, the last beat's leave with `exit` over `exitSec`).
+ */
+export interface IntroFit {
+  seconds?: number | undefined;
+  enter?: TextIn | undefined;
+  enterSec?: number | undefined;
+  exit?: TextOut | undefined;
+  exitSec?: number | undefined;
+}
+/** How far a template stretches (× its own length) before it would look wrong. */
+export const INTRO_STRETCH = { min: 0.4, max: 3 } as const;
+
+/** The intro's length for a wanted length (inside INTRO_STRETCH of the template's own). */
+export function fittedSeconds(natural: number, wanted: number | undefined): number {
+  if (!natural || !wanted) return natural;
+  return Math.min(natural * INTRO_STRETCH.max, Math.max(natural * INTRO_STRETCH.min, wanted));
+}
+
+/** The resolved intro timed to the artist's fit. */
+export function fitIntro(resolved: { beats: ResolvedBeat[]; seconds: number }, fit: IntroFit | null | undefined): { beats: ResolvedBeat[]; seconds: number } {
+  if (!fit || !resolved.beats.length) return resolved;
+  const seconds = fittedSeconds(resolved.seconds, fit.seconds);
+  const k = resolved.seconds ? seconds / resolved.seconds : 1;
+  const last = resolved.beats.length - 1;
+  // The lines that leave last (with the last beat's end or a little before it) take the exit.
+  const lastOut = Math.max(0, ...(resolved.beats[last]?.layers ?? []).filter((layer) => layer.kind === 'text').map((layer) => layer.to));
+  const r = (value: number): number => +value.toFixed(3);
+  const fade = (value: number): number => r(Math.min(4, Math.max(0.1, value)));
+  const beats = resolved.beats.map((beat, index): ResolvedBeat => ({
+    start: r(beat.start * k),
+    seconds: r(beat.seconds * k),
+    layers: beat.layers.map((layer): ResolvedLayer => {
+      const from = r(layer.from * k);
+      const to = r(layer.to * k);
+      if (layer.kind === 'rule') return { ...layer, from, to };
+      let style: TextStyle = { ...layer.style, inSec: fade(layer.style.inSec * k), outSec: fade(layer.style.outSec * k) };
+      if (index === 0) style = { ...style, ...(fit.enter ? { in: fit.enter } : {}), ...(fit.enterSec !== undefined ? { inSec: fade(fit.enterSec) } : {}) };
+      if (index === last && layer.to >= lastOut - 0.05) style = { ...style, ...(fit.exit ? { out: fit.exit } : {}), ...(fit.exitSec !== undefined ? { outSec: fade(fit.exitSec) } : {}) };
+      return { ...layer, from, to, style };
+    }),
+  }));
+  return { beats, seconds: r(seconds) };
 }
 
 /* ------------------------------------------------------------------ ASS */
@@ -395,8 +442,8 @@ export function resolveIntro(id: IntroTemplateId, details: IntroDetails, accent?
  * The intro as ASS: its style rows (one per text layer) and its events, starting `start` seconds
  * into the file. `prefix` keeps the style names apart from the file's other styles.
  */
-export function introAss(id: IntroTemplateId, details: IntroDetails, frame: TextFrame, start: number, accent?: string, prefix = 'Intro'): { styles: { name: string; style: TextStyle }[]; events: string[]; seconds: number } {
-  const { beats, seconds } = resolveIntro(id, details, accent);
+export function introAss(id: IntroTemplateId, details: IntroDetails, frame: TextFrame, start: number, accent?: string, prefix = 'Intro', fit?: IntroFit | null): { styles: { name: string; style: TextStyle }[]; events: string[]; seconds: number } {
+  const { beats, seconds } = resolveIntro(id, details, accent, fit);
   const styles: { name: string; style: TextStyle }[] = [];
   const events: string[] = [];
   const scale = frame.height / 1080;
