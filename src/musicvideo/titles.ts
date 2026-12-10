@@ -235,7 +235,16 @@ export async function writeOpeningAss(titles: Titles, file: string, frame: Frame
  * write-ups at their times, the "Directed by" credit and the publishing rights over the last
  * seconds. Returns false when there is nothing to draw.
  */
-export async function writeOverlayAss(titles: Titles, file: string, frame: Frame & { total: number; scenes?: { id: string; start: number }[] }): Promise<boolean> {
+export async function writeOverlayAss(
+  titles: Titles,
+  file: string,
+  frame: Frame & {
+    total: number;
+    scenes?: { id: string; start: number }[];
+    /** An export between markers: the intro stays exactly where it sits (it may start before 0 or run past the end) and is cut to the file. */
+    exact?: boolean;
+  },
+): Promise<boolean> {
   if (!titles.enabled) return false;
   const looks = titleLooks(titles);
   const events: string[] = [];
@@ -254,10 +263,10 @@ export async function writeOverlayAss(titles: Titles, file: string, frame: Frame
       if (scene) start = scene.start + (titles.intro.offset ?? 0);
       else return writeOverlayAss({ ...titles, intro: { ...titles.intro, at: 'over-start' } }, file, frame);
     }
-    // Always whole on screen: a short cut pulls it earlier.
-    start = Math.max(0, Math.min(start, frame.total - length - 0.4));
-    if (length > 0 && length < frame.total) {
-      const intro = introAss(titles.intro.template, titles, frame, start, titles.intro.accent, 'Intro', titles.intro);
+    // Always whole on screen: a short cut pulls it earlier (an exact export cuts it at its edges instead).
+    if (!frame.exact) start = Math.max(0, Math.min(start, frame.total - length - 0.4));
+    if (length > 0 && (frame.exact ? start < frame.total - 0.05 && start + length > 0.05 : length < frame.total)) {
+      const intro = introAss(titles.intro.template, titles, frame, start, titles.intro.accent, 'Intro', titles.intro, frame.exact ? { from: 0, to: frame.total } : undefined);
       extra.push(...intro.styles);
       events.push(...intro.events);
     }

@@ -442,33 +442,61 @@ export function fitIntro(resolved: { beats: ResolvedBeat[]; seconds: number }, f
  * The intro as ASS: its style rows (one per text layer) and its events, starting `start` seconds
  * into the file. `prefix` keeps the style names apart from the file's other styles.
  */
-export function introAss(id: IntroTemplateId, details: IntroDetails, frame: TextFrame, start: number, accent?: string, prefix = 'Intro', fit?: IntroFit | null): { styles: { name: string; style: TextStyle }[]; events: string[]; seconds: number } {
+export function introAss(
+  id: IntroTemplateId,
+  details: IntroDetails,
+  frame: TextFrame,
+  start: number,
+  accent?: string,
+  prefix = 'Intro',
+  fit?: IntroFit | null,
+  /**
+   * Cut to this stretch of the file (an export between markers): what is already on screen at `from`
+   * shows from its first frame (no entrance again), what is still on at `to` is cut there.
+   */
+  window?: { from: number; to: number },
+): { styles: { name: string; style: TextStyle }[]; events: string[]; seconds: number } {
   const { beats, seconds } = resolveIntro(id, details, accent, fit);
   const styles: { name: string; style: TextStyle }[] = [];
   const events: string[] = [];
   const scale = frame.height / 1080;
   beats.forEach((beat, beatIndex) => {
     beat.layers.forEach((layer, layerIndex) => {
-      const begin = start + beat.start + layer.from;
-      const length = Math.max(0.5, layer.to - layer.from);
+      let begin = start + beat.start + layer.from;
+      let length = Math.max(0.5, layer.to - layer.from);
+      let entered = false;
+      let cutOff = false;
+      if (window) {
+        if (begin + length <= window.from + 0.05 || begin >= window.to - 0.05) return;
+        if (begin < window.from) {
+          length -= window.from - begin;
+          begin = window.from;
+          entered = true;
+        }
+        if (begin + length > window.to) {
+          length = window.to - begin;
+          cutOff = true;
+        }
+      }
       const x = Math.round(frame.width * layer.x);
       const y = Math.round(frame.height * layer.y);
       if (layer.kind === 'rule') {
         const width = Math.max(2, Math.round(frame.width * layer.width));
         const height = Math.max(1, Math.round(frame.height * 0.0016));
-        const grow = Math.min(900, Math.round(length * 1000 * 0.5));
-        const out = Math.min(800, Math.round(length * 1000 * 0.3));
+        const grow = entered ? 0 : Math.min(900, Math.round(length * 1000 * 0.5));
+        const out = cutOff ? 0 : Math.min(800, Math.round(length * 1000 * 0.3));
         const tags = `\\an${layer.align === 'left' ? 4 : 5}\\pos(${x},${y})\\bord0\\shad0\\blur0.6\\1c${assColor(layer.color)}\\fscx0\\t(0,${grow},0.5,\\fscx100)\\fad(250,${out})\\p1`;
         if (!styles.some((item) => item.name === `${prefix}Rule`)) styles.push({ name: `${prefix}Rule`, style: { ...LOOKS.small } });
         events.push(`Dialogue: 1,${stamp(begin)},${stamp(begin + length)},${prefix}Rule,,0,0,0,,{${tags}}m 0 0 l ${width} 0 l ${width} ${height} l 0 ${height}{\\p0}`);
         return;
       }
       const name = `${prefix}${beatIndex + 1}x${layerIndex + 1}`;
-      styles.push({ name, style: layer.style });
+      const style: TextStyle = { ...layer.style, ...(entered ? { in: 'none' as const } : {}), ...(cutOff ? { out: 'none' as const } : {}) };
+      styles.push({ name, style });
       // The film-title breath: the letters drift apart while the line is on screen.
       const spacing = +(layer.style.spacing * scale).toFixed(1);
       const extra = layer.track > 0 ? `\\fsp${spacing}\\t(0,${Math.round(length * 1000)},\\fsp${+(spacing + layer.track * scale).toFixed(1)})` : undefined;
-      events.push(textEvent({ styleName: name, style: layer.style, text: layer.text, start: begin, seconds: length, frame, layer: 2, at: { x, y }, ...(extra ? { extra } : {}) }));
+      events.push(textEvent({ styleName: name, style, text: layer.text, start: begin, seconds: length, frame, layer: 2, at: { x, y }, ...(extra ? { extra } : {}) }));
     });
   });
   return { styles, events, seconds };
