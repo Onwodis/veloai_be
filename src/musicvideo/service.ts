@@ -43,7 +43,7 @@ import { dismissReview, reviewTake } from './review.js';
 import type { ProjectCategory } from '../config/categories.js';
 import { aiMaster } from './mastering.js';
 import { ANALYSIS_VERSION, analyseAudio, type AudioAnalysis } from './analysis.js';
-import { directorLook, parseLook, type LyricLook, type LyricStyle } from './lyricStyles.js';
+import { directorLook, parseLook, parsePlace, type LyricLook, type LyricPlace, type LyricStyle } from './lyricStyles.js';
 import { scriptBasis } from './shotSplit.js';
 import { directionSchema, lockToSong, parseDirection, placeText, songContext, songMapText, type Direction } from './songmap.js';
 import { parseTitles, titlesSchema, type Titles } from './titles.js';
@@ -100,6 +100,8 @@ interface MvRow {
   lyricStyle: string;
   /** The whole video's lyric look, tweaked in full (lyricStyles.ts LyricLook, migration 074); null = the preset / the director's. */
   lyricLook?: unknown;
+  /** Where the artist dragged the lyrics on the picture (migration 075). */
+  lyricPlace?: unknown;
   foley: boolean;
   autoApprove: boolean;
   autoBy: { userId: string; role: AuthContext['role'] } | null;
@@ -215,7 +217,7 @@ async function characterView(character: CharacterRow, assets: Map<string, AssetR
 const MV_VIEW_COLUMNS = [
   'project_id', 'workspace_id', 'genre', 'vision', 'mood', 'lead_act', 'stage', 'approvals', 'original_song_id', 'audio_edits', 'mix_rendered_at',
   'loudness_lufs', 'lyrics', 'auto_mode', 'auto_by', 'created_at', 'updated_at', 'artist_name', 'lyrics_job', 'story_job', 'polish', 'sequence', 'creative_mode', 'camera_energy', 'visual_style',
-  'subtitles', 'lyric_style', 'lyric_look', 'foley', 'auto_approve', 'titles', 'direction',
+  'subtitles', 'lyric_style', 'lyric_look', 'lyric_place', 'foley', 'auto_approve', 'titles', 'direction',
 ];
 
 export async function view(auth: AuthContext, workspaceId: string, projectId: string) {
@@ -268,7 +270,7 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
       // Scenes that are copies of an earlier one (left by an old bug): the page offers a free rewrite.
       copiedScenes: copiedSceneCount(base.scenes),
       autoMode: mv.autoMode,
-      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, lyricStyle: mv.lyricStyle ?? 'auto', lyricLook: parseLook(mv.lyricLook), directorLook: directorLook({ genre: mv.genre, mood: mv.mood, vision: mv.vision }, videoLook), foley: mv.foley, autoApprove: mv.autoApprove },
+      options: { creativeMode: mv.creativeMode, cameraEnergy: mv.cameraEnergy ?? 'bold', visualStyle: mv.visualStyle ?? 'human', subtitles: mv.subtitles, lyricStyle: mv.lyricStyle ?? 'auto', lyricLook: parseLook(mv.lyricLook), lyricPlace: parsePlace(mv.lyricPlace), directorLook: directorLook({ genre: mv.genre, mood: mv.mood, vision: mv.vision }, videoLook), foley: mv.foley, autoApprove: mv.autoApprove },
       polish: mv.polish,
       sequence: mv.sequence,
       effects: await Promise.all(
@@ -827,6 +829,23 @@ export async function setSceneSubtitles(auth: AuthContext, workspaceId: string, 
  * The whole video's lyric look (null = the director's pick). `everyScene` makes every scene follow
  * it: their own looks and presets are cleared. Free: nothing is filmed again.
  */
+/**
+ * Where the lyrics sit on the picture (dragged on the monitor): the whole video's, or one scene's own
+ * (null puts it back to the look's position; a scene with null follows the video's).
+ */
+export async function setLyricPlace(auth: AuthContext, workspaceId: string, projectId: string, place: LyricPlace | null, sceneId: string | null) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  if (sceneId) {
+    const updated = await sql`UPDATE studio_scenes SET lyric_place = ${place ? json(place) : null}::jsonb, updated_at = now() WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
+    if (!updated.length) throw AppError.notFound('Scene');
+  } else {
+    await sql`UPDATE mv_projects SET lyric_place = ${place ? json(place) : null}::jsonb, updated_at = now() WHERE project_id = ${projectId}`;
+  }
+  await sql`UPDATE studio_projects SET updated_at = now() WHERE id = ${projectId}`;
+  return view(auth, workspaceId, projectId);
+}
+
 export async function setLyricLook(auth: AuthContext, workspaceId: string, projectId: string, look: LyricLook | null, everyScene: boolean) {
   await access(auth, workspaceId, true);
   await load(workspaceId, projectId);

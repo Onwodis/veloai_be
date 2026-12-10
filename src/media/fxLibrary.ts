@@ -71,6 +71,7 @@ export const FX_EFFECTS = [
   'rgb-split',
   'strobe',
   'beat-pulse',
+  'bounce',
   'vhs',
   'grain',
   'vignette',
@@ -105,8 +106,8 @@ export function cinematicFilters(id: CinematicTransition, side: 'out' | 'in', wi
     `crop=w=${W}:h=${H}:x='${x ?? '(iw-ow)/2'}':y='${y ?? '(ih-oh)/2'}'`,
   ];
   // Motion blur that builds toward the cut (stepped: blur strength can't follow an expression).
-  const blur = (sigma: number, vertical = true): string[] =>
-    [0.35, 0.65, 0.85].map((at, step) => {
+  const blur = (sigma: number, vertical = true, steps: readonly number[] = [0.35, 0.65, 0.85]): string[] =>
+    steps.map((at, step) => {
       const window = side === 'out' ? `between(t,${f(from + d * at)},${f(to)})` : `between(t,0,${f(d * (1 - at))})`;
       return `gblur=sigma=${f((sigma * (step + 1)) / 3)}${vertical ? '' : ':sigmaV=0.01'}:enable='${window}'`;
     });
@@ -126,7 +127,7 @@ export function cinematicFilters(id: CinematicTransition, side: 'out' | 'in', wi
       // A fast pan: the shots slide across (the xfade) under heavy horizontal motion blur, the camera
       // already moving before the cut and still settling after it.
       const travel = side === 'out' ? `(iw-ow)/2*(1+pow(${k},2)*${inside})` : `(iw-ow)/2*(1-pow(${k},2)*${inside})`;
-      return [...zoom('1.12', travel), ...blur(26, false)];
+      return [...zoom('1.12', travel), ...blur(40, false, [0.05, 0.25, 0.5])];
     }
     case 'light-leak':
       return [`eq=brightness='0.07*sin(PI*${u})*${inside}':saturation='1+0.15*sin(PI*${u})*${inside}':eval=frame`];
@@ -136,7 +137,7 @@ export function cinematicFilters(id: CinematicTransition, side: 'out' | 'in', wi
       return [];
     case 'exposure-punch':
       // Blown out right at the cut (the peak is a frame or two), the next shot comes down from bright.
-      return [`eq=brightness='0.55*pow(${k},4)*${inside}':contrast='1-0.25*pow(${k},3)*${inside}':eval=frame`, ...blur(6)];
+      return [`eq=brightness='0.5*pow(${k},3)*${inside}':contrast='1-0.25*pow(${k},3)*${inside}':eval=frame`, ...blur(6)];
     case 'shutter': {
       // A film gate: the frame flickers and slips a few lines on each gate pulse.
       const pulse = `abs(sin(t*PI*${side === 'out' ? 18 : 18}))`;
@@ -202,6 +203,10 @@ export const effectSchema = z.strictObject({
   amount: z.number().min(0.1).max(1).default(0.6),
   /** Hits per second for beat effects (strobe, pulse, glitch bursts): the song's beat when known. */
   rate: z.number().min(0.25).max(8).default(2),
+  /** Placed by the director from the music (polish.ts smart effects); editing it makes it the artist's. */
+  auto: z.boolean().optional(),
+  /** Why it is there ("drum roll 12.4-13.5 s"), shown with it. */
+  why: z.string().max(120).optional(),
 });
 export type ShotEffect = z.infer<typeof effectSchema>;
 
@@ -255,6 +260,14 @@ export function effectFilters(effects: readonly ShotEffect[], frame: { width: nu
         // The picture punches in on every beat and settles (a few % at most: still real footage).
         const depth = 0.02 + 0.05 * a;
         const z = `if(between(on/${frame.fps},${n(start)},${n(end)}),1+${n(depth)}*exp(-mod(on/${frame.fps}-${n(start)},${n(period)})*9),1)`;
+        out.push(`zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${frame.width}x${frame.height}:fps=${frame.fps}`);
+        break;
+      }
+      case 'bounce': {
+        // An elastic punch on each hit: the picture jumps in and settles with a damped bounce (a few %).
+        const depth = 0.025 + 0.06 * a;
+        const m = `mod(on/${frame.fps}-${n(start)},${n(period)})`;
+        const z = `if(between(on/${frame.fps},${n(start)},${n(end)}),1+${n(depth)}*exp(-${m}*6)*abs(cos(${m}*PI*2.5/${n(period)})),1)`;
         out.push(`zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${frame.width}x${frame.height}:fps=${frame.fps}`);
         break;
       }

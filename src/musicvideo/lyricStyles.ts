@@ -231,9 +231,19 @@ export function sceneLook(scene: { lyricLook?: unknown; lyricStyle?: string | nu
 
 /* ------------------------------------------------------------------ ASS */
 
+/** Where the artist dragged the lyrics on the picture: the line's centre, fractions of the frame (migration 075). */
+export const lyricPlaceSchema = z.strictObject({ x: z.number().min(0.03).max(0.97), y: z.number().min(0.03).max(0.97) });
+export type LyricPlace = z.infer<typeof lyricPlaceSchema>;
+export const parsePlace = (value: unknown): LyricPlace | null => {
+  const parsed = lyricPlaceSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+};
+
 export interface LyricCue {
   begin: number;
   end: number;
+  /** Dragged into place on the picture (wins over the look's position). */
+  place?: LyricPlace | null;
   /** One line, or a card's rows (\n between them). */
   text: string;
   look: LyricLook;
@@ -368,7 +378,7 @@ function styleRow(name: string, look: LyricLook, frame: { width: number; height:
 const ms = (seconds: number): number => Math.round(seconds * 1000);
 
 /** One cue as an ASS event in its look's style. */
-function event(cue: LyricCue, styleName: string): string {
+function event(cue: LyricCue, styleName: string, frame: { width: number; height: number }): string {
   const { look } = cue;
   const seconds = Math.max(0.3, cue.end - cue.begin);
   const inMs = look.in === 'none' ? 0 : Math.min(ms(look.inSec), ms(seconds * 0.5));
@@ -376,6 +386,13 @@ function event(cue: LyricCue, styleName: string): string {
   const end = ms(seconds);
   const glowBlur = look.glow > 0 && look.band < 0.05 ? `\\blur${+(1.5 + look.glow * 6).toFixed(1)}` : '';
   const tags: string[] = [];
+  // Dragged into place: anchored on the line's centre (its side for left / right aligned looks).
+  if (cue.place) {
+    const anchor = look.align === 'left' ? 4 : look.align === 'right' ? 6 : 5;
+    const side = Math.round(frame.width * 0.08);
+    const x = look.align === 'left' ? Math.max(side, cue.place.x * frame.width - frame.width * 0.3) : look.align === 'right' ? Math.min(frame.width - side, cue.place.x * frame.width + frame.width * 0.3) : cue.place.x * frame.width;
+    tags.push(`\\an${anchor}\\pos(${Math.round(x)},${Math.round(cue.place.y * frame.height)})`);
+  }
   if (look.tilt) tags.push(`\\frz${-look.tilt}`);
   switch (look.in) {
     case 'glow':
@@ -440,7 +457,7 @@ export function lyricsAss(cues: readonly LyricCue[], frame: { width: number; hei
     }
     return found.name;
   };
-  const events = settled.map((cue) => event(cue, nameOf(cue.look)));
+  const events = settled.map((cue) => event(cue, nameOf(cue.look), frame));
   return [
     '[Script Info]',
     'ScriptType: v4.00+',

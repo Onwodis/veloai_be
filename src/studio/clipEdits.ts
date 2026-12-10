@@ -11,6 +11,9 @@
  *   texts      titles / captions: text, timing within the clip, position, size
  *   effects    shake, glitch, RGB split, strobe, beat pulse, VHS, grain, vignette, bars, glow…
  *              for a window of the clip (the shared library: media/fxLibrary.ts)
+ *   camera     camera moves in post, timed to the song (media/camera.ts: push in, rush in / out,
+ *              wind-up rush, close punch-in, crash zoom, kick snaps, camera hits, drift, dutch roll,
+ *              pan, orbit, breathe, rack focus); the director places them from the music (smartCamera)
  *
  * The browser previews the same edits with CSS filters and playbackRate, so
  * the timeline looks like the export.
@@ -20,6 +23,7 @@ import { z } from 'zod';
 import { assHeader, TEXT_TEMPLATE_IDS, templateStyle, textEvent, textStyleSchema, type TextStyle } from '../media/textfx.js';
 import { LOOK_IDS, LOOKS, type Look } from './cinema.js';
 import { effectFilters, effectSchema } from '../media/fxLibrary.js';
+import { cameraMoveSchema, cameraRender, type CameraMove, type CameraRender } from '../media/camera.js';
 
 export const textOverlaySchema = z.strictObject({
   id: z.string().trim().min(1).max(40),
@@ -53,6 +57,12 @@ export const clipEditsSchema = z.strictObject({
   zoom: z.enum(['none', 'in', 'out']).default('none'),
   texts: z.array(textOverlaySchema).max(8).default([]),
   effects: z.array(effectSchema).max(12).default([]),
+  /** The director may place effects from the music on this shot (drum rolls, drops); off once the artist removes one. */
+  smartFx: z.boolean().default(true),
+  /** Camera moves on this shot (media/camera.ts), composed in order. */
+  camera: z.array(cameraMoveSchema).max(16).default([]),
+  /** The director may place camera moves from the music on this shot; off once the artist removes one of its moves. */
+  smartCamera: z.boolean().default(true),
 });
 export type ClipEdits = z.infer<typeof clipEditsSchema>;
 
@@ -66,20 +76,41 @@ export function parseEdits(value: unknown): ClipEdits {
 /** Seconds of the source the clip needs to fill `length` on screen. */
 export const sourceSecondsFor = (edits: ClipEdits, length: number): number => length * edits.speed;
 
+/** The legacy whole-clip zoom as a camera move (the camera engine renders it smoothly). */
+function legacyZoom(edits: ClipEdits, length: number): CameraMove[] {
+  if (edits.zoom === 'none') return [];
+  // 6 % over the clip, as before (push-in reach = 0.03 + 0.12 × amount).
+  return [{ id: 'legacy-zoom', move: edits.zoom === 'in' ? 'push-in' : 'pull-out', start: 0, end: Math.max(0.1, length), amount: 0.25, focus: { x: 0.5, y: 0.5 }, direction: 'right', sync: 'free', rate: 0.5 }];
+}
+
 /**
  * ffmpeg pieces for one clip. `input` goes before -i (trim-in seek);
  * `early` runs on the source frames (reverse, speed); `late` runs on the
- * conformed frame (zoom, grade, adjust).
+ * conformed frame (camera, grade, adjust, effects). With `camera` given, the
+ * clip's camera moves render through the camera engine: write `camera.commands`
+ * to `camera.file` before running ffmpeg (the returned `camera` says what to write).
  */
-export function clipFilters(edits: ClipEdits, frame: { width: number; height: number; fps: number; length: number }): { input: string[]; early: string[]; late: string[] } {
+export function clipFilters(
+  edits: ClipEdits,
+  frame: { width: number; height: number; fps: number; length: number },
+  camera?: { file: string; filterPath: string; tag: string; offset?: number },
+): { input: string[]; early: string[]; late: string[]; camera: (CameraRender & { file: string }) | null } {
   const input = edits.trimIn > 0 ? ['-ss', edits.trimIn.toFixed(3)] : [];
   const early: string[] = [];
   if (edits.reverse) early.push('reverse');
   if (edits.speed !== 1) early.push(`setpts=PTS/${edits.speed.toFixed(3)}`);
 
   const late: string[] = [];
-  if (edits.zoom !== 'none') {
-    // Gentle 6% over the clip; zoompan works per output frame (d=1) at the film's frame size.
+  let rendered: (CameraRender & { file: string }) | null = null;
+  const moves = [...legacyZoom(edits, frame.length), ...edits.camera];
+  if (camera && moves.length) {
+    const result = cameraRender(moves, { width: frame.width, height: frame.height, fps: frame.fps, frames: Math.max(1, Math.round(frame.length * frame.fps)), offset: camera.offset ?? 0 }, camera.filterPath, camera.tag);
+    if (result) {
+      late.push(...result.filters);
+      rendered = { ...result, file: camera.file };
+    }
+  } else if (edits.zoom !== 'none') {
+    // No camera file (a caller without the engine): the old gentle 6 % zoompan.
     const frames = Math.max(1, Math.round(frame.length * frame.fps));
     const z = edits.zoom === 'in' ? `1+0.06*on/${frames}` : `1.06-0.06*on/${frames}`;
     late.push(`zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${frame.width}x${frame.height}:fps=${frame.fps}`);
@@ -93,7 +124,7 @@ export function clipFilters(edits: ClipEdits, frame: { width: number; height: nu
     late.push(`colorbalance=rm=${amount}:rh=${amount}:bm=${cool}:bh=${cool}`);
   }
   late.push(...effectFilters(edits.effects, frame));
-  return { input, early, late };
+  return { input, early, late, camera: rendered };
 }
 
 /**

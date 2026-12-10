@@ -191,7 +191,7 @@ function momentsText(context: SongContext, total: number): string {
     .map((moment) => `${moment.kind.toUpperCase()} ${moment.time.toFixed(1)}s${moment.until !== undefined ? `-${Math.min(total, moment.until).toFixed(1)}s` : ''}`);
   return [
     `Song feel: ${feel.mood.toUpperCase()} overall, danceability ${feel.danceability.toFixed(2)}.`,
-    moments.length ? `Moments: ${moments.join(' · ')}. A scene boundary sits exactly on each DROP and BREAKDOWN; a BUILD rises inside one scene toward the cut; the PEAK carries the biggest scene.` : '',
+    moments.length ? `Moments: ${moments.join(' · ')}. A scene boundary sits exactly on each DROP and BREAKDOWN and where each drum ROLL lands (its end time); a BUILD rises inside one scene toward the cut; the PEAK carries the biggest scene.` : '',
   ]
     .filter(Boolean)
     .join('\n');

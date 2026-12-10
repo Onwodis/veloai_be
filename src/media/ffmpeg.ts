@@ -25,6 +25,8 @@ interface RunOptions {
   cwd?: string;
   /** Called with seconds of output processed, parsed from `-progress`. */
   onProgress?: (seconds: number) => void;
+  /** Encoder detail from -progress: frames done, frames a second, speed × real time. */
+  onStats?: (stats: { seconds: number; frame: number | null; fps: number | null; speed: number | null }) => void;
   signal?: AbortSignal;
 }
 
@@ -39,6 +41,16 @@ function run(binary: string, args: string[], options: RunOptions = {}): Promise<
       if (options.onProgress) {
         const match = /out_time_ms=(\d+)/g.exec(text);
         if (match?.[1]) options.onProgress(Number(match[1]) / 1_000_000);
+      }
+      if (options.onStats) {
+        const time = /out_time_ms=(\d+)/.exec(text);
+        if (time?.[1]) {
+          const read = (name: string): number | null => {
+            const found = new RegExp(`${name}=\\s*([\\d.]+)`).exec(text);
+            return found?.[1] ? Number(found[1]) : null;
+          };
+          options.onStats({ seconds: Number(time[1]) / 1_000_000, frame: read('frame'), fps: read('fps'), speed: read('speed') });
+        }
       }
     });
     child.stderr.on('data', (chunk: Buffer) => {
@@ -67,7 +79,7 @@ export function ffmpegLog(args: string[]): Promise<string> {
 }
 
 export function ffmpeg(args: string[], options?: RunOptions): Promise<string> {
-  return run(FFMPEG, ['-hide_banner', '-nostdin', '-y', ...(options?.onProgress ? ['-progress', 'pipe:1', '-nostats'] : []), ...args], options);
+  return run(FFMPEG, ['-hide_banner', '-nostdin', '-y', ...(options?.onProgress || options?.onStats ? ['-progress', 'pipe:1', '-nostats'] : []), ...args], options);
 }
 
 export interface ProbeResult {

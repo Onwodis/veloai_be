@@ -50,7 +50,7 @@
  * Uploads (song, photos, videos, effect audio), take picking, cancel and
  * delete use the studio routes: /workspaces/:workspaceId/studio/:projectId/…
  */
-import { LYRIC_STYLES, lyricLookSchema } from './lyricStyles.js';
+import { LYRIC_STYLES, lyricLookSchema, lyricPlaceSchema } from './lyricStyles.js';
 import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -64,6 +64,8 @@ import * as characterLook from './characterLook.js';
 import * as characterShare from './characterShare.js';
 import * as photos from './photos.js';
 import * as quickClip from './quickClip.js';
+import * as rangeExport from './rangeExport.js';
+import * as autoCut from './autoTransitions.js';
 import * as prologue from './prologue.js';
 import * as god from './godMode.js';
 import * as remix from './remix.js';
@@ -310,6 +312,13 @@ musicVideoRouter.put('/:projectId/lyrics/look', validate({ params: projectParams
   const { workspaceId, projectId } = p(res, projectParams);
   const body = validBody(req, lyricLookBody);
   return { project: await director.setLyricLook(requireAuth(req), workspaceId, projectId, body.look, body.everyScene) };
+}));
+/** Where the lyrics sit on the picture (dragged on the monitor): the whole video's, or one scene's. */
+const lyricPlaceBody = z.strictObject({ place: lyricPlaceSchema.nullable(), sceneId: uuid.nullable().default(null) });
+musicVideoRouter.put('/:projectId/lyrics/place', validate({ params: projectParams, body: lyricPlaceBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const body = validBody(req, lyricPlaceBody);
+  return { project: await director.setLyricPlace(requireAuth(req), workspaceId, projectId, body.place, body.sceneId) };
 }));
 musicVideoRouter.get('/:projectId/lyrics/on-video', validate({ params: projectParams }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
@@ -908,6 +917,54 @@ musicVideoRouter.get('/:projectId/clips/:clipId', validate({ params: clipParams 
 musicVideoRouter.get('/:projectId/clips/:clipId/download', validate({ params: clipParams }), send(async (req, res) => {
   const { workspaceId, projectId, clipId } = p(res, clipParams);
   return quickClip.clipDownload(requireAuth(req), workspaceId, projectId, clipId);
+}));
+
+/*
+ * Export room (rangeExport.ts): any stretch between the start / end markers, with export settings:
+ *   POST /:projectId/exports/preview         { from, to, stage } what's covered, price, name, warnings (free)
+ *   POST /:projectId/exports                 { from, to, stage, name, settings } start (token-gated)
+ *   POST /:projectId/clips/:clipId/cancel    stop it (nothing charged)
+ * Progress, the list and the download are the clips routes above.
+ */
+musicVideoRouter.post('/:projectId/exports/preview', validate({ params: projectParams, body: rangeExport.exportPreviewSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return rangeExport.previewExport(requireAuth(req), workspaceId, projectId, validBody(req, rangeExport.exportPreviewSchema));
+}));
+musicVideoRouter.post('/:projectId/exports', validate({ params: projectParams, body: rangeExport.exportCreateSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return rangeExport.createExport(requireAuth(req), workspaceId, projectId, validBody(req, rangeExport.exportCreateSchema));
+}));
+musicVideoRouter.post('/:projectId/clips/:clipId/cancel', validate({ params: clipParams }), send(async (req, res) => {
+  const { workspaceId, projectId, clipId } = p(res, clipParams);
+  return rangeExport.cancelExport(requireAuth(req), workspaceId, projectId, clipId);
+}));
+
+/*
+ * Auto transitions (autoTransitions.ts): cut the video to the music in one click, with an undo:
+ *   POST /:projectId/auto-transitions        { stage, everyCut, snap, effects, camera } run (free)
+ *   GET  /:projectId/auto-transitions        the last run's report
+ *   POST /:projectId/auto-transitions/undo   put every scene back
+ */
+const autoTransitionsSchema = z.strictObject({
+  stage: z.enum(['STORYBOARD', 'SHOOT', 'MASTER']),
+  everyCut: z.boolean().default(false),
+  snap: z.boolean().default(true),
+  effects: z.boolean().default(true),
+  camera: z.boolean().default(true),
+});
+musicVideoRouter.post('/:projectId/auto-transitions', validate({ params: projectParams, body: autoTransitionsSchema }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const result = await autoCut.runAutoTransitions(requireAuth(req), workspaceId, projectId, validBody(req, autoTransitionsSchema));
+  return { ...result, project: await director.view(requireAuth(req), workspaceId, projectId) };
+}));
+musicVideoRouter.get('/:projectId/auto-transitions', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return autoCut.lastAutoTransitions(requireAuth(req), workspaceId, projectId);
+}));
+musicVideoRouter.post('/:projectId/auto-transitions/undo', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  const result = await autoCut.undoAutoTransitions(requireAuth(req), workspaceId, projectId);
+  return { ...result, project: await director.view(requireAuth(req), workspaceId, projectId) };
 }));
 
 /*

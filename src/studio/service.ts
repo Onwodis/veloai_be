@@ -43,7 +43,7 @@ import { queueLightCopy, removeLightCopy } from '../musicvideo/lightSong.js';
 import { ACTIVE_TAKE, DEFAULT_FINISH, type AssetRow, type Finish, type Identity, type ProjectRow, type SceneRow, type TakeRow, type TakeSpec } from './types.js';
 import { checkContent, contentAdvice, isContentFlag } from './contentCheck.js';
 import { exportTitle } from '../utils/exportTitle.js';
-import { parseLook } from '../musicvideo/lyricStyles.js';
+import { parseLook, parsePlace } from '../musicvideo/lyricStyles.js';
 import { feelAt, type SongFeel } from '../musicvideo/songFeel.js';
 
 /* ------------------------------------------------------------------ music rhythm for prompts */
@@ -265,6 +265,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         subtitles: scene.subtitles ?? true,
         lyricStyle: scene.lyricStyle ?? null,
         lyricLook: parseLook(scene.lyricLook),
+        lyricPlace: parsePlace(scene.lyricPlace),
         // One scene = one shot: the free advice and the director's split, while they fit the script.
         split: { advice: splitAdvice(scene), proposal: currentProposal(scene) },
         edits: parseEdits(scene.edits),
@@ -1136,7 +1137,12 @@ export async function deleteTake(auth: AuthContext, workspaceId: string, project
 /** Saves one scene's clip edits (speed, trim-in, look, adjust, zoom, text). Free: rendered at assembly. */
 export async function setClipEdits(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, edits: ClipEdits) {
   await access(auth, workspaceId, true);
-  assertEditable(await loadProject(workspaceId, projectId));
+  const project = await loadProject(workspaceId, projectId);
+  assertEditable(project);
+  // Music videos: camera moves synced to the song (kick / beat / bar) get their hits from the timeline.
+  if (project.kind === 'MUSIC_VIDEO' && edits.camera.some((move) => move.sync !== 'free')) {
+    edits = await (await import('../musicvideo/autoTransitions.js')).syncCameraHits(projectId, sceneId, edits);
+  }
   const updated = await sql`UPDATE studio_scenes SET edits = ${json(edits)}, updated_at = now() WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
   if (updated.length === 0) throw AppError.notFound('Scene');
   await sql`UPDATE studio_projects SET updated_at = now() WHERE id = ${projectId}`;

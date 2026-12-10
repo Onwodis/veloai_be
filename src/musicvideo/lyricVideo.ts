@@ -408,6 +408,19 @@ async function rhythmFor(projectId: string, state: Stored, mix: AssetRow | undef
   }
 }
 
+/**
+ * The working mix's rhythm detail (kick / snare / hat hits, band curves) for any stage: the camera
+ * planner and the auto transitions use the kicks. Cached with the lyric video per mix; null when the
+ * song can't be measured (never throws).
+ */
+export async function projectRhythm(projectId: string): Promise<Rhythm | null> {
+  const [row] = await sql<{ lyricVideo: unknown; musicAssetId: string | null }[]>`
+    SELECT m.lyric_video, p.music_asset_id FROM mv_projects m JOIN studio_projects p ON p.id = m.project_id WHERE m.project_id = ${projectId}`;
+  if (!row?.musicAssetId) return null;
+  const [mix] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${row.musicAssetId} AND status = 'READY'`;
+  return rhythmFor(projectId, parseStored(row.lyricVideo), mix).catch(() => null);
+}
+
 /** The stage's status for the director's view (the rail chip). */
 export function lyricVideoStatus(value: unknown): { status: Stored['status']; renderedAt: string | null } {
   const state = parseStored(value);

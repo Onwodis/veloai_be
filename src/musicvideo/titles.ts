@@ -79,8 +79,10 @@ export const titlesSchema = z.strictObject({
     .strictObject({
       template: z.enum(INTRO_TEMPLATE_IDS),
       at: z.enum(INTRO_PLACES),
-      /** The scene it follows (after-scene). */
+      /** The scene it follows (after-scene) or plays inside (in-scene). */
       sceneId: z.string().trim().min(1).max(64).optional(),
+      /** in-scene: seconds into that scene where the intro starts (snapped to a beat by the timeline). */
+      offset: z.number().min(0).max(60).optional(),
       /** The rules' and the glow's colour. */
       accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
     })
@@ -239,6 +241,11 @@ export async function writeOverlayAss(titles: Titles, file: string, frame: Frame
       const index = frame.scenes.findIndex((scene) => scene.id === titles.intro?.sceneId);
       const next = index >= 0 ? frame.scenes[index + 1] : undefined;
       if (next) start = next.start + 0.25;
+    } else if (titles.intro.at === 'in-scene' && titles.intro.sceneId && frame.scenes) {
+      // Inside the chosen scene, from the second the artist dropped it on.
+      const scene = frame.scenes.find((item) => item.id === titles.intro?.sceneId);
+      if (scene) start = scene.start + (titles.intro.offset ?? 0);
+      else return writeOverlayAss({ ...titles, intro: { ...titles.intro, at: 'over-start' } }, file, frame);
     }
     // Always whole on screen: a short cut pulls it earlier.
     start = Math.max(0, Math.min(start, frame.total - length - 0.4));

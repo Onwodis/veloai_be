@@ -91,7 +91,8 @@ interface Beat {
   each?: 'credit';
 }
 
-export const INTRO_PLACES = ['start', 'over-start', 'after-scene'] as const;
+/** before the film (on black) · over the first shot · right after a scene · inside a scene, from a chosen second of it. */
+export const INTRO_PLACES = ['start', 'over-start', 'after-scene', 'in-scene'] as const;
 export type IntroPlace = (typeof INTRO_PLACES)[number];
 
 export const INTRO_TEMPLATES = {

@@ -20,17 +20,17 @@
  * Billing: the assembly hold is charged per output minute plus the upscale
  * seconds actually delivered.
  */
-import { directorLook, lyricsAss, projectLook, sceneLook, type LyricCue } from '../musicvideo/lyricStyles.js';
+import { directorLook, lyricsAss, parsePlace, projectLook, sceneLook, type LyricCue } from '../musicvideo/lyricStyles.js';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { canBurnSubtitles, ffmpeg, probe, subtitlesFilter } from '../media/ffmpeg.js';
+import { canBurnSubtitles, ffmpeg, filterPath, probe, subtitlesFilter } from '../media/ffmpeg.js';
 import type { AudioEdits } from '../musicvideo/audio.js';
 import { deleteObject, downloadToFile, headObject, keys, readUrl, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
-import { ASPECTS, LOOKS, TRANSITIONS, transitionSeconds } from './cinema.js';
-import { cinematicFilters, cinematicPlate, isCinematic } from '../media/fxLibrary.js';
+import { ASPECTS, LOOKS, type Transition } from './cinema.js';
+import { cinematicSides, joinGraph, planCuts } from './cutPlan.js';
 import { clipFilters, parseEdits, writeTextOverlays } from './clipEdits.js';
 import { parseTitles, writeOpeningAss, writeOverlayAss } from '../musicvideo/titles.js';
 import { cutToRange, songRuns, syncPlan, type SongRun, type SyncPlan } from '../musicvideo/sync.js';
@@ -86,7 +86,7 @@ async function pool<T>(count: number, limit: number, work: (index: number) => Pr
 
 export interface TimelineScene {
   durationSec: number;
-  transition: keyof typeof TRANSITIONS;
+  transition: Transition;
 }
 
 /**
@@ -189,8 +189,8 @@ export async function runAssembly(projectId: string): Promise<void> {
     if (project.kind === 'MUSIC_VIDEO' && !music) throw new Error('Upload the song before assembling the music video.');
     const [mv] =
       project.kind === 'MUSIC_VIDEO'
-        ? await sql<{ subtitles: boolean; lyricStyle: string | null; lyricLook: unknown; genre: string | null; mood: string | null; vision: string | null; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
-            SELECT subtitles, lyric_style, lyric_look, genre, mood, vision, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
+        ? await sql<{ subtitles: boolean; lyricStyle: string | null; lyricLook: unknown; lyricPlace: unknown; genre: string | null; mood: string | null; vision: string | null; foley: boolean; lyrics: { lines: { start: number; end: number; text: string }[]; words?: { w: string; s: number; e: number }[] | null } | null; audioEdits: AudioEdits; originalSongId: string | null; titles: unknown; artistName: string; audioAnalysis: Record<string, { bpm?: number | null }> | null }[]>`
+            SELECT subtitles, lyric_style, lyric_look, lyric_place, genre, mood, vision, foley, lyrics, audio_edits, original_song_id, titles, artist_name, audio_analysis FROM mv_projects WHERE project_id = ${projectId}`
         : [];
     // Music video sync: each shot gets its own piece of the song (lip-synced shots the exact words
     // they were synced to); left-out scenes make the song jump with the picture (see musicvideo/sync.ts).
@@ -362,59 +362,18 @@ export async function runAssembly(projectId: string): Promise<void> {
     sources.push(...preparedShots);
     foleyTracks.push(...foleyBy.filter((track): track is { file: string; at: number } => track !== null));
 
-    /* PLAN: frame-exact cuts + transition handles ------------------------
-     * Every scene starts on the frame nearest its place in the song
-     * (round(Σ durations × fps)), so rounding never accumulates and the
-     * picture can't drift from the song over many scenes.
-     * A blend needs extra footage ("handles"): normally the outgoing shot's
-     * tail plays under the incoming one, so the incoming shot starts exactly
-     * on its cut (lip sync intact). If the outgoing take has no footage left
-     * (it would freeze), the incoming shot starts early instead, unless it is
-     * lip-synced; if neither side has footage, the blend shortens to what
-     * exists, or becomes a hard cut. Never a frozen frame dissolving. */
-    const startFrames: number[] = [];
-    {
-      let at = 0;
-      for (const scene of timeline) {
-        startFrames.push(Math.round(at * FPS));
-        at += scene.durationSec;
-      }
-      startFrames.push(Math.round(at * FPS));
-    }
-    const sceneFrames = timeline.map((_, index) => Math.max(1, startFrames[index + 1]! - startFrames[index]!));
-    const head = new Array<number>(scenes.length).fill(0);
-    const tail = new Array<number>(scenes.length).fill(0);
-    const blend = new Array<number>(scenes.length).fill(0); // frames, between scene i-1 and i
-    for (let index = 1; index < scenes.length; index += 1) {
-      const wanted = Math.round(transitionSeconds(timeline[index - 1]!.transition, bpm) * FPS);
-      if (wanted < 2) continue;
-      // Never longer than half of either shot.
-      const cap = Math.min(wanted, Math.floor(sceneFrames[index - 1]! / 2), Math.floor(sceneFrames[index]! / 2));
-      const spareOut = Math.floor((sources[index - 1]!.available * FPS - sceneFrames[index - 1]! - head[index - 1]!) + 0.001);
-      const spareIn = scenes[index]!.lipSync ? 0 : Math.floor(sources[index]!.available * FPS - sceneFrames[index]! + 0.001);
-      if (spareOut >= cap) tail[index - 1] = blend[index] = cap;
-      else if (spareIn >= cap) head[index] = blend[index] = cap;
-      else {
-        const best = Math.max(spareOut, spareIn, 0);
-        if (best < 3) continue; // hard cut beats a 2-frame smear
-        blend[index] = best;
-        if (spareOut >= spareIn) tail[index - 1] = best;
-        else head[index] = best;
-      }
-      if (blend[index]! < wanted) log.push({ at: new Date().toISOString(), stage, engine: 'transition shortened', ms: 0, detail: `scene ${index} → ${index + 1}: ${blend[index] ? `${blend[index]} of ${wanted} frames` : 'hard cut'} (not enough footage for the full blend)` });
-    }
-
-    /** A shot's side of the cinematic transitions either side of it (none for plain blends and cuts). */
-    const cinematicSides = (index: number, frames: number): string[] => {
-      const into = index > 0 ? timeline[index - 1]!.transition : null;
-      const outOf = index < scenes.length - 1 ? timeline[index]!.transition : null;
-      const inFrames = blend[index] ?? 0;
-      const outFrames = blend[index + 1] ?? 0;
-      return [
-        ...(into && isCinematic(into) && inFrames >= 3 ? cinematicFilters(into, 'in', { from: 0, seconds: inFrames / FPS }, { width, height }) : []),
-        ...(outOf && isCinematic(outOf) && outFrames >= 3 ? cinematicFilters(outOf, 'out', { from: (frames - outFrames) / FPS, seconds: outFrames / FPS }, { width, height }) : []),
-      ];
-    };
+    /* PLAN: frame-exact cuts + transition handles, blends centred on the beat (studio/cutPlan.ts). */
+    const cut = planCuts({
+      lengths: timeline.map((scene) => scene.durationSec),
+      transitions: timeline.map((scene) => scene.transition as Transition),
+      available: sources.map((source) => source.available),
+      lipSync: scenes.map((scene) => scene.lipSync),
+      bpm,
+      fps: FPS,
+    });
+    const { startFrames, sceneFrames, head, tail } = cut;
+    for (const note of cut.notes) log.push({ at: new Date().toISOString(), stage, engine: 'transition shortened', ms: 0, detail: note });
+    const transitionsOut = timeline.map((scene) => scene.transition as Transition);
 
     await enter('CONFORM', 36, `Conforming ${scenes.length} shot${scenes.length === 1 ? '' : 's'}`);
     let conformedCount = 0;
@@ -427,7 +386,10 @@ export async function runAssembly(projectId: string): Promise<void> {
       const length = frames / FPS;
       // CapCut-style clip edits (trim-in, speed, reverse, look, adjust, zoom, text).
       const edits = parseEdits(scene.edits);
-      const pieces = clipFilters(edits, { width, height, fps: FPS, length });
+      // Camera moves run on the scene's own clock: its head handle (the blend lead-in) comes first.
+      const cameraFile = join(workDir, `camera-${index}.cmd`);
+      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}`, offset: head[index]! / FPS });
+      if (pieces.camera) await writeFile(cameraFile, pieces.camera.commands, 'utf8');
       const available = sources[index]!.available;
       const hold = Math.max(0, length - available + 0.05);
       const textFile = join(workDir, `texts-${index}.ass`);
@@ -444,7 +406,7 @@ export async function runAssembly(projectId: string): Promise<void> {
         ...pieces.late,
         // The cinematic library's moves on this shot: its head (the transition into it) and its tail
         // (the transition out of it), on its own clock; the xfade and any light plate join them below.
-        ...cinematicSides(index, frames),
+        ...cinematicSides(cut, transitionsOut, index, { width, height, fps: FPS }),
         // Bundled fonts (fontsdir), the same ones the browser previews.
         ...(texts ? [subtitlesFilter(textFile)] : []),
         'format=yuv420p',
@@ -486,33 +448,10 @@ export async function runAssembly(projectId: string): Promise<void> {
     }
     const inputs = segments.flatMap((segment) => ['-i', segment]);
     const graph: string[] = [];
-    let last = '[0:v]';
-    // Frames in the chain so far: hard cuts concatenate; blends overlap by `blend` frames, so each scene's
-    // first fully-visible frame (tail mode) or blend midpoint (head mode) sits on its planned frame.
-    let chainEnd = head[0]! + sceneFrames[0]! + tail[0]!;
-    for (let index = 1; index < segments.length; index += 1) {
-      const out = `[x${index}]`;
-      const frames = blend[index]!;
-      const length = head[index]! + sceneFrames[index]! + tail[index]!;
-      if (frames === 0) {
-        graph.push(`${last}[${index}:v]concat=n=2:v=1:a=0${out}`);
-        chainEnd += length;
-      } else {
-        const offset = chainEnd - frames;
-        const id = timeline[index - 1]!.transition;
-        const transition = TRANSITIONS[id];
-        // A light leak / film burn: its light plate laid over the blend, from the blend's first frame.
-        const plate = isCinematic(id) ? cinematicPlate(id, frames / FPS, { width, height, fps: FPS }) : null;
-        const blended = plate ? `[xb${index}]` : out;
-        graph.push(`${last}[${index}:v]xfade=transition=${transition.xfade}:duration=${(frames / FPS).toFixed(4)}:offset=${(offset / FPS).toFixed(4)}${blended}`);
-        if (plate) {
-          graph.push(`${plate},setpts=PTS+${(offset / FPS).toFixed(4)}/TB[pl${index}]`);
-          graph.push(`${blended}[pl${index}]overlay=eof_action=pass:format=auto,format=yuv420p${out}`);
-        }
-        chainEnd = offset + length;
-      }
-      last = out;
-    }
+    // Hard cuts concatenate; blends overlap, centred on their cut (studio/cutPlan.ts joinGraph).
+    const joined = joinGraph(cut, transitionsOut, segments.map((_, index) => `[${index}:v]`), { width, height, fps: FPS });
+    graph.push(...joined.graph);
+    const last = joined.out;
     const bar = Math.round((height - width / 2.39) / 2);
     // Lyric subtitles: the (edited) lyrics, moved onto the edited song's timeline, burned in.
     let subtitleFilter = '';
@@ -540,7 +479,7 @@ export async function runAssembly(projectId: string): Promise<void> {
           if (!place || place.scene.subtitles === false) return [];
           // The words as the singer sang them, moved with the line onto the film.
           const words = line.words ? line.words.map(([s, e]) => ({ s: begin + s - line.start, e: begin + e - line.start })) : null;
-          return [{ begin, end, text: line.text, look: sceneLook(place.scene, video, director), words }];
+          return [{ begin, end, text: line.text, look: sceneLook(place.scene, video, director), words, place: parsePlace(place.scene.lyricPlace) ?? parsePlace(mv.lyricPlace) }];
         })
         .sort((a, b) => a.begin - b.begin);
       if (cues.length) await writeFile(assFile, lyricsAss(cues, { width, height }), 'utf8');

@@ -204,6 +204,8 @@ export interface SceneRow {
   lyricStyle?: string | null;
   /** Music videos: this scene's own lyric look, tweaked in full (lyricStyles.ts LyricLook, migration 074). */
   lyricLook?: unknown;
+  /** Music videos: where this scene's lyrics were dragged on the picture (migration 075; null = the video's). */
+  lyricPlace?: unknown;
   /** Music videos: one scene = one shot: advice, the director's split, or "keep as one" (migration 065). */
   split?: import('../musicvideo/shotSplit.js').SplitState | null;
   /** The creator's reference video for this scene (migration 051): see sceneReference.ts. */

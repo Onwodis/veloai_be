@@ -630,6 +630,13 @@ export function feelLine(input: Pick<PromptInput, 'rhythm' | 'lipSync' | 'perfor
     parts.push(`The song is building${moment.at > 0.2 ? ` from ${at}` : ''}: anticipation grows through the shot, movement getting bigger and the camera slowly closing in, holding back the release.`);
   } else if (moment?.kind === 'breakdown') {
     parts.push(`At ${at} the song strips back: movement settles and the camera eases, a breath of stillness.`);
+  } else if (moment?.kind === 'roll') {
+    const lands = moment.until !== undefined ? `${moment.until.toFixed(1)} s` : 'the bar line';
+    parts.push(
+      input.lipSync
+        ? `A drum roll runs from ${at} into ${lands}: the singer's energy tightens with it, face steady, and the push lands at ${lands}.`
+        : `A drum roll runs from ${at} into ${lands}: the movement tightens and quickens with the drums, and at ${lands} it all lands at once (a hit, a turn, the camera landing), like real people riding a drum fill.`,
+    );
   } else if (moment?.kind === 'peak') {
     parts.push(`${moment.at > 0.2 ? `From ${at} the` : 'The'} song is at its peak: the most energy of the video, still grounded and real.`);
   } else if (feel.trend === 'rising') {

@@ -56,7 +56,7 @@ const FPS = 24;
 const BLEND_FRAMES = 6;
 const JOIN = 0.02;
 
-export type ClipStatus = 'QUEUED' | 'RENDERING' | 'READY' | 'FAILED';
+export type ClipStatus = 'QUEUED' | 'RENDERING' | 'READY' | 'FAILED' | 'CANCELED';
 
 interface ClipRow {
   id: string;
@@ -80,6 +80,13 @@ interface ClipRow {
   error: string | null;
   createdAt: Date;
   finishedAt: Date | null;
+  /** Range exports (rangeExport.ts, migration 075): the marked stretch, its settings, live telemetry. */
+  rangeFrom: string | number | null;
+  rangeTo: string | number | null;
+  settings: unknown;
+  telemetry: unknown;
+  sourceStage: string | null;
+  cancelRequested: boolean;
 }
 
 export interface ClipReport {
@@ -228,6 +235,11 @@ const clipView = (row: ClipRow) => ({
   error: row.error,
   createdAt: row.createdAt.toISOString(),
   finishedAt: row.finishedAt?.toISOString() ?? null,
+  range: row.rangeFrom === null || row.rangeTo === null ? null : { from: Number(row.rangeFrom), to: Number(row.rangeTo) },
+  settings: row.rangeFrom === null ? null : row.settings,
+  telemetry: row.rangeFrom === null ? null : row.telemetry,
+  sourceStage: row.sourceStage,
+  cancelRequested: row.cancelRequested,
 });
 export type ClipView = ReturnType<typeof clipView>;
 
@@ -291,7 +303,9 @@ export async function getClip(auth: AuthContext, workspaceId: string, projectId:
   await access(auth, workspaceId, false);
   const [row] = await sql<ClipRow[]>`SELECT * FROM mv_clips WHERE id = ${clipId} AND project_id = ${projectId} AND workspace_id = ${workspaceId}`;
   if (!row) throw AppError.notFound('Clip');
-  return { clip: clipView(row) };
+  // Ready: short-lived links to watch it on the page (the download saves it under its name).
+  const media = row.status === 'READY' && row.outputKey ? { videoUrl: await readUrl(row.outputKey), thumbUrl: row.thumbKey ? await readUrl(row.thumbKey) : null } : { videoUrl: null, thumbUrl: null };
+  return { clip: { ...clipView(row), ...media } };
 }
 
 /** A short-lived download link that saves the file under the clip's name. */
@@ -329,6 +343,8 @@ async function measure(file: string, from: number, length: number): Promise<{ y:
 export async function runQuickClip(clipId: string): Promise<void> {
   const [clip] = await withSqlRetry(() => sql<ClipRow[]>`SELECT * FROM mv_clips WHERE id = ${clipId}`);
   if (!clip || clip.status !== 'QUEUED') return;
+  // A marked stretch of the timeline with its own export settings: the export room renders it.
+  if (clip.rangeFrom !== null) return (await import('./rangeExport.js')).runRangeExport(clipId);
   const workDir = await mkdtemp(join(tmpdir(), `clip-${clipId.slice(0, 8)}-`));
   const steps: string[] = [];
   const update = async (patch: Record<string, unknown>): Promise<void> => {
@@ -412,7 +428,9 @@ export async function runQuickClip(clipId: string): Promise<void> {
       const tailFrames = blends[index + 1] ?? 0;
       const frames = Math.max(1, Math.round(lengths[index]! * FPS)) + tailFrames;
       const length = frames / FPS;
-      const pieces = clipFilters(edits, { width, height, fps: FPS, length });
+      const cameraFile = join(workDir, `camera-${index}.cmd`);
+      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}` });
+      if (pieces.camera) await writeFile(cameraFile, pieces.camera.commands, 'utf8');
       const hold = Math.max(0, length - sources[index]!.available + 0.05);
       const fix = lighting[index]!;
       const segment = join(workDir, `segment-${index}.mp4`);

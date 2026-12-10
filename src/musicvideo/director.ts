@@ -23,7 +23,7 @@ import { ROLE_LABEL, type CharacterRow } from './cast.js';
 import { groundBeats, type GroundLine } from './grounding.js';
 import { PRO_RULES } from './songmap.js';
 import { TITLE_STYLES, type Titles } from './titles.js';
-import { INTRO_PLACES, INTRO_TEMPLATE_IDS, INTRO_TEMPLATES } from './introTemplates.js';
+import { INTRO_TEMPLATE_IDS, INTRO_TEMPLATES } from './introTemplates.js';
 
 const RULES =
   'Never identify real people from their photos and never speculate about sensitive traits. ' +
@@ -317,7 +317,12 @@ const PlannedScene = z.object({
         'do not script the mouth shapes (lip sync draws the words). Describe the face only through light and expression, never its features (identity comes from the cast photos). 50-110 words. No quality buzzwords, no "cinematic", "epic" or "stunning".',
     ),
   shot: z.enum(SHOT_IDS),
-  transition: z.enum(TRANSITION_IDS).describe('Transition INTO the next scene'),
+  transition: z
+    .enum(TRANSITION_IDS)
+    .describe(
+      'Transition INTO the next scene. Mostly "cut" on the beat; motivated moves from the cinematic library where the music calls for them: zoom-punch / whip-pan / chroma-tear where a drum ROLL lands, ' +
+        'exposure-punch on a DROP, lens-dip or light-leak into a BREAKDOWN, light-leak / film-burn / luma-fade into a new section by its feel, dolly-push or luma-fade between tender shots, bounce-in on an energetic beat. Never the same move twice in a row.',
+    ),
   speed: z
     .enum(['normal', 'slow-motion', 'dramatic-slow', 'fast'])
     .describe(
@@ -547,7 +552,7 @@ const DiscussSchema = z.object({
             INTRO_TEMPLATE_IDS.map((id) => `${id} = ${INTRO_TEMPLATES[id].use}`).join('; ') +
             '. Pick the one that suits the song and the story, or none for the plain credit cards.',
         ),
-      introAt: z.enum(INTRO_PLACES).describe('start = on black before the film; over-start = over the first shot; after-scene = over the picture right after scene number afterScene (a cold open, then the title)'),
+      introAt: z.enum(['start', 'over-start', 'after-scene']).describe('start = on black before the film; over-start = over the first shot; after-scene = over the picture right after scene number afterScene (a cold open, then the title)'),
       afterScene: z.number().describe('For after-scene: the scene number (1 = the first) the intro follows; else 0'),
       year: z.string().describe('Year of release, e.g. "2026", when known, else empty'),
       album: z.string().describe('The album or EP the song is from, when the artist said, else empty'),
