@@ -293,8 +293,14 @@ export async function createExport(auth: AuthContext, workspaceId: string, proje
   if (name.length < 2) throw AppError.badRequest('Give the export a name.');
   const shots = await shotsInRange(project, input.stage, range);
   if (!shots.some((shot) => shot.take)) throw AppError.badRequest('None of the scenes between the markers has a video yet.');
-  const [busy] = await sql<{ id: string }[]>`SELECT id FROM mv_clips WHERE project_id = ${projectId} AND status IN ('QUEUED', 'RENDERING') LIMIT 1`;
-  if (busy) throw AppError.conflict('An export of this video is already running. Watch it, or stop it, before starting another.');
+  const [busy] = await sql<{ id: string; status: string; reservationId: string | null }[]>`
+    SELECT id, status, reservation_id FROM mv_clips WHERE project_id = ${projectId} AND status IN ('QUEUED', 'RENDERING') LIMIT 1`;
+  if (busy) {
+    // One left behind by a restart (no worker renders it any more) never blocks a new export: it is closed.
+    const { clipRenderLive } = await import('../studio/queue.js');
+    if (busy.status === 'QUEUED' || (await clipRenderLive(busy.id))) throw AppError.conflict('An export of this video is already running. Watch it, or stop it, before starting another.');
+    await closeOrphan(busy.id, busy.reservationId, workspaceId, 'Interrupted by a restart; replaced by a new export');
+  }
   const seconds = shots.reduce((sum, shot) => sum + shot.length, 0);
   const tokens = await tokensFor(seconds);
   const big = EXPORT_SIZES[input.settings.size] >= 1440;
@@ -317,6 +323,13 @@ export async function createExport(auth: AuthContext, workspaceId: string, proje
   }
 }
 
+/** Closes an export no worker is rendering any more (a restart killed it): canceled, its tokens released. */
+async function closeOrphan(clipId: string, reservationId: string | null, workspaceId: string, detail: string): Promise<void> {
+  const [closed] = await sql<{ id: string }[]>`
+    UPDATE mv_clips SET status = 'CANCELED', stage = 'CANCELED', detail = ${detail}, finished_at = now() WHERE id = ${clipId} AND status IN ('QUEUED', 'RENDERING') RETURNING id`;
+  if (closed && reservationId) await releaseSystem(reservationId, workspaceId).catch(() => undefined);
+}
+
 /** Stop a running export (nothing is charged). */
 export async function cancelExport(auth: AuthContext, workspaceId: string, projectId: string, clipId: string) {
   await access(auth, workspaceId, true);
@@ -327,6 +340,12 @@ export async function cancelExport(auth: AuthContext, workspaceId: string, proje
   if (row.status === 'QUEUED') {
     await sql`UPDATE mv_clips SET status = 'CANCELED', stage = 'CANCELED', detail = 'Stopped before it started', finished_at = now() WHERE id = ${clipId} AND status = 'QUEUED'`;
     if (row.reservationId) await releaseSystem(row.reservationId, workspaceId).catch(() => undefined);
+  }
+  // "Rendering" with no worker behind it (a restart killed the render): nobody would ever see the stop
+  // request, so it stops here, now.
+  if (row.status === 'RENDERING') {
+    const { clipRenderLive } = await import('../studio/queue.js');
+    if (!(await clipRenderLive(clipId))) await closeOrphan(clipId, row.reservationId, workspaceId, 'Stopped');
   }
   const { getClip } = await import('./quickClip.js');
   return getClip(auth, workspaceId, projectId, clipId);

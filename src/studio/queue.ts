@@ -21,6 +21,8 @@ const QUEUE = `${env.APP_SLUG}-studio`;
 const connection = (): Redis => new Redis(env.REDIS_URL, { maxRetriesPerRequest: null, enableReadyCheck: false });
 
 let queue: Queue | null = null;
+/** A plain connection for reading job locks (clipRenderLive). */
+let locks: Redis | null = null;
 function studioQueue(): Queue {
   queue ??= new Queue(QUEUE, { connection: connection(), defaultJobOptions: { attempts: 1, removeOnComplete: 1000, removeOnFail: 1000 } });
   return queue;
@@ -72,7 +74,13 @@ export async function startStudioWorker(): Promise<void> {
       // Imported lazily: these modules import this queue to enqueue work.
       else if (job.name === 'likeness') await (await import('../likeness/job.js')).runLikeness(id);
       else if (job.name === 'creation') await (await import('../creations/job.js')).runCreation(id);
-      else if (job.name === 'clip') await (await import('../musicvideo/quickClip.js')).runQuickClip(id);
+      else if (job.name === 'clip') {
+        // This worker holds the job now, so a clip still marked RENDERING lost its last run (a restart
+        // killed it mid-render and the queue handed the stalled job back): it starts again (ffmpeg only,
+        // nothing paid twice) instead of being skipped and left at its last percentage for ever.
+        await sql`UPDATE mv_clips SET status = 'QUEUED', stage = NULL, progress = 0, detail = 'Starting again after an interruption' WHERE id = ${id} AND status = 'RENDERING'`;
+        await (await import('../musicvideo/quickClip.js')).runQuickClip(id);
+      }
       else if (job.name === 'portraits') await (await import('../billing/portraits.js')).runPortraits(id);
       else if (job.name === 'tutorial') await (await import('../marketing/service.js')).runTutorial(id);
       else if (job.name === 'promo') await (await import('../marketing/scripts.js')).runPromo(id);
@@ -86,6 +94,20 @@ export async function startStudioWorker(): Promise<void> {
 
 export function studioWorkerRunning(): boolean {
   return worker !== null && worker.isRunning();
+}
+
+/**
+ * Whether a clip export is really being rendered right now: its job is active AND a worker still holds
+ * its lock. A worker killed mid-render (a deploy) leaves the job "active" with no one behind it until the
+ * lock runs out; such a clip can be stopped or replaced at once.
+ */
+export async function clipRenderLive(clipId: string): Promise<boolean> {
+  const jobId = `clip-${clipId}`;
+  const job = await studioQueue().getJob(jobId).catch(() => undefined);
+  if (!job || (await job.getState().catch(() => 'unknown')) !== 'active') return false;
+  // BullMQ keeps a job's lock at "<job key>:lock" while a worker renews it.
+  locks ??= connection();
+  return (await locks.exists(`${studioQueue().toKey(jobId)}:lock`)) === 1;
 }
 
 /** Puts takes / assemblies that lost their job (restart) back on the queue. */
@@ -111,7 +133,8 @@ export async function recoverStudio(): Promise<number> {
   // Quick clips are ffmpeg only (no paid engine calls), so an interrupted one simply starts again.
   const clips = await sql<{ id: string }[]>`SELECT id FROM mv_clips WHERE status IN ('QUEUED', 'RENDERING')`.catch(() => []);
   for (const row of clips) {
-    // Still being rendered by a live worker (another instance): leave it alone.
+    // Still being rendered by a live worker (another instance): leave it alone. A job left "active" by a
+    // killed worker (its lock still running out) is handed back by the queue later and restarts then.
     const job = await studioQueue().getJob(`clip-${row.id}`);
     if (job && (await job.getState()) === 'active') continue;
     await sql`UPDATE mv_clips SET status = 'QUEUED', stage = NULL, progress = 0, detail = 'Waiting for the mastering room' WHERE id = ${row.id}`;
@@ -143,5 +166,5 @@ export async function pauseInterruptedAssembly(project: { id: string; workspaceI
 }
 
 export async function stopStudio(): Promise<void> {
-  await Promise.allSettled([worker?.close(), queue?.close()]);
+  await Promise.allSettled([worker?.close(), queue?.close(), locks?.quit()]);
 }
