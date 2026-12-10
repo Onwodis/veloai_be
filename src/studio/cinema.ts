@@ -9,7 +9,7 @@
  *   3. finishing: grade, grain, halation-free sharpening, letterbox and a
  *      proper encode at assembly (see assemble.ts).
  */
-import { FX_TRANSITIONS } from '../media/fxLibrary.js';
+import { CINEMATIC_MAX_SECONDS, FX_TRANSITIONS, isCinematic } from '../media/fxLibrary.js';
 import type { Mood, ShotFeel } from '../musicvideo/songFeel.js';
 
 export const SHOTS = {
@@ -62,7 +62,8 @@ export function transitionSeconds(id: Transition, bpm: number | null | undefined
   const transition = TRANSITIONS[id];
   if (transition.beats === 0) return 0;
   if (!bpm || bpm < 40 || bpm > 240) return transition.seconds;
-  return Math.min(1.2, Math.max(0.25, (transition.beats * 60) / bpm));
+  // The cinematic library's slow ones (light leak, luma fade, dolly push) may take two beats of a slow song.
+  return Math.min(isCinematic(id) ? CINEMATIC_MAX_SECONDS : 1.2, Math.max(0.25, (transition.beats * 60) / bpm));
 }
 
 /**

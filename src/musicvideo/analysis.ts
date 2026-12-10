@@ -31,7 +31,8 @@ const PEAKS = 8000;
  *    made every energy value NaN (stored as null) and every song one "Intro" section; all earlier
  *    analyses are recomputed on their next use.
  */
-export const ANALYSIS_VERSION = 5;
+export const ANALYSIS_VERSION = 6;
+// 6: drum rolls (songFeel.ts drumRolls: snare / tom runs landing on the bar, as 'roll' moments).
 // 5: the song's feel (songFeel.ts: emotion, danceability, builds / drops / breakdowns / peaks).
 
 export interface AudioAnalysis {
@@ -412,7 +413,7 @@ export async function analyseAudio(key: string): Promise<AudioAnalysis> {
       const raw = await readFile(wide);
       const samples = new Float32Array(raw.buffer, raw.byteOffset, Math.floor(raw.byteLength / 4));
       for (let i = 0; i < samples.length; i += 1) if (!Number.isFinite(samples[i]!)) samples[i] = 0;
-      feel = songFeel(samples, { bpm: rhythm.bpm, downbeats: rhythm.downbeats, key: keyInfo, sections });
+      feel = songFeel(samples, { bpm: rhythm.bpm, downbeats: rhythm.downbeats, beats: rhythm.beats, key: keyInfo, sections });
     } catch (error) {
       logger.warn({ err: error, key }, 'song feel not measured (the rest of the analysis stands)');
     }

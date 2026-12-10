@@ -30,6 +30,7 @@ import { deleteObject, downloadToFile, headObject, keys, readUrl, uploadBuffer, 
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
 import { ASPECTS, LOOKS, TRANSITIONS, transitionSeconds } from './cinema.js';
+import { cinematicFilters, cinematicPlate, isCinematic } from '../media/fxLibrary.js';
 import { clipFilters, parseEdits, writeTextOverlays } from './clipEdits.js';
 import { parseTitles, writeOpeningAss, writeOverlayAss } from '../musicvideo/titles.js';
 import { cutToRange, songRuns, syncPlan, type SongRun, type SyncPlan } from '../musicvideo/sync.js';
@@ -403,6 +404,18 @@ export async function runAssembly(projectId: string): Promise<void> {
       if (blend[index]! < wanted) log.push({ at: new Date().toISOString(), stage, engine: 'transition shortened', ms: 0, detail: `scene ${index} → ${index + 1}: ${blend[index] ? `${blend[index]} of ${wanted} frames` : 'hard cut'} (not enough footage for the full blend)` });
     }
 
+    /** A shot's side of the cinematic transitions either side of it (none for plain blends and cuts). */
+    const cinematicSides = (index: number, frames: number): string[] => {
+      const into = index > 0 ? timeline[index - 1]!.transition : null;
+      const outOf = index < scenes.length - 1 ? timeline[index]!.transition : null;
+      const inFrames = blend[index] ?? 0;
+      const outFrames = blend[index + 1] ?? 0;
+      return [
+        ...(into && isCinematic(into) && inFrames >= 3 ? cinematicFilters(into, 'in', { from: 0, seconds: inFrames / FPS }, { width, height }) : []),
+        ...(outOf && isCinematic(outOf) && outFrames >= 3 ? cinematicFilters(outOf, 'out', { from: (frames - outFrames) / FPS, seconds: outFrames / FPS }, { width, height }) : []),
+      ];
+    };
+
     await enter('CONFORM', 36, `Conforming ${scenes.length} shot${scenes.length === 1 ? '' : 's'}`);
     let conformedCount = 0;
     // Two at a time: each conform is a CPU-bound x264 encode.
@@ -429,6 +442,9 @@ export async function runAssembly(projectId: string): Promise<void> {
         `fps=${FPS}`,
         ...(hold > 0 ? [`tpad=stop_mode=clone:stop_duration=${hold.toFixed(3)}`] : []),
         ...pieces.late,
+        // The cinematic library's moves on this shot: its head (the transition into it) and its tail
+        // (the transition out of it), on its own clock; the xfade and any light plate join them below.
+        ...cinematicSides(index, frames),
         // Bundled fonts (fontsdir), the same ones the browser previews.
         ...(texts ? [subtitlesFilter(textFile)] : []),
         'format=yuv420p',
@@ -483,8 +499,16 @@ export async function runAssembly(projectId: string): Promise<void> {
         chainEnd += length;
       } else {
         const offset = chainEnd - frames;
-        const transition = TRANSITIONS[timeline[index - 1]!.transition];
-        graph.push(`${last}[${index}:v]xfade=transition=${transition.xfade}:duration=${(frames / FPS).toFixed(4)}:offset=${(offset / FPS).toFixed(4)}${out}`);
+        const id = timeline[index - 1]!.transition;
+        const transition = TRANSITIONS[id];
+        // A light leak / film burn: its light plate laid over the blend, from the blend's first frame.
+        const plate = isCinematic(id) ? cinematicPlate(id, frames / FPS, { width, height, fps: FPS }) : null;
+        const blended = plate ? `[xb${index}]` : out;
+        graph.push(`${last}[${index}:v]xfade=transition=${transition.xfade}:duration=${(frames / FPS).toFixed(4)}:offset=${(offset / FPS).toFixed(4)}${blended}`);
+        if (plate) {
+          graph.push(`${plate},setpts=PTS+${(offset / FPS).toFixed(4)}/TB[pl${index}]`);
+          graph.push(`${blended}[pl${index}]overlay=eof_action=pass:format=auto,format=yuv420p${out}`);
+        }
         chainEnd = offset + length;
       }
       last = out;

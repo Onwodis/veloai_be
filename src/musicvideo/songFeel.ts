@@ -16,7 +16,8 @@
  *   dance      pulse clarity (autocorrelation of the onset envelope at the beat), the kick's
  *              regularity and the tempo's closeness to dance range
  *   moments    drops (a jump in energy, on the downbeat), builds (rising into a drop), breakdowns
- *              (the music falling away), peaks (the most intense stretch)
+ *              (the music falling away), peaks (the most intense stretch), drum rolls (drumRolls:
+ *              a run of snare / tom hits far denser than the groove around it, landing on a bar line)
  *
  * Pure DSP over the decoded PCM: no model, no cost; cached with the analysis (analysis.ts).
  * essentia.js can plug in as a second engine (its models) if its AGPL licence is accepted.
@@ -36,7 +37,7 @@ const WINDOW = 0.5;
 
 export const MOODS = ['euphoric', 'driving', 'intense', 'uplifting', 'steady', 'brooding', 'tender', 'reflective', 'melancholic'] as const;
 export type Mood = (typeof MOODS)[number];
-export type MomentKind = 'build' | 'drop' | 'breakdown' | 'peak';
+export type MomentKind = 'build' | 'drop' | 'breakdown' | 'peak' | 'roll';
 
 export interface SongFeel {
   engine: string;
@@ -54,8 +55,8 @@ export interface SongFeel {
   danceability: number;
   /** Per section of the analysis (same order and times). */
   sections: { start: number; end: number; mood: Mood; arousal: number; valence: number; danceability: number }[];
-  /** Song seconds; a build runs from `time` to `until`. */
-  moments: { time: number; kind: MomentKind; strength: number; until?: number }[];
+  /** Song seconds; a build runs from `time` to `until`; a roll from its first hit to where it lands (`until`), `rate` hits a second. */
+  moments: { time: number; kind: MomentKind; strength: number; until?: number; rate?: number }[];
 }
 
 const MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
@@ -110,6 +111,102 @@ export function moodOf(arousal: number, valence: number): Mood {
   return valence >= 0.56 ? 'tender' : valence <= 0.44 ? 'melancholic' : 'reflective';
 }
 
+/** Drum rolls: snare / tom band, finer frames than the feel (≈ 12 ms), so 32nd-note rolls resolve. */
+const ROLL_SIZE = 512;
+const ROLL_HOP = 256;
+const ROLL_BAND: [number, number] = [150, 5000];
+
+export interface DrumRoll {
+  /** First hit and where it lands (the bar line it runs into), song seconds. */
+  time: number;
+  until: number;
+  /** Hits per second in the roll. */
+  rate: number;
+  strength: number;
+}
+
+/**
+ * Drum rolls and fills: a run of at least 6 snare / tom hits at 16th notes or faster, far denser than
+ * the groove in the 6 s before it, usually rising in level and running into a bar line. These are
+ * the moments an editor hits with a transition or a burst of effects.
+ */
+export function drumRolls(data: Float32Array, rhythm: { bpm: number | null; downbeats: number[]; beats?: number[] }): DrumRoll[] {
+  Meyda.bufferSize = ROLL_SIZE;
+  Meyda.sampleRate = FEEL_RATE;
+  const fps = FEEL_RATE / ROLL_HOP;
+  const frames = Math.max(0, Math.floor((data.length - ROLL_SIZE) / ROLL_HOP) + 1);
+  const binHz = FEEL_RATE / ROLL_SIZE;
+  const low = Math.max(1, Math.round(ROLL_BAND[0] / binHz));
+  const high = Math.min(ROLL_SIZE / 2 - 1, Math.round(ROLL_BAND[1] / binHz));
+  const flux = new Float64Array(frames);
+  const level = new Float64Array(frames);
+  const frame = new Float32Array(ROLL_SIZE);
+  let previous: Float32Array | null = null;
+  for (let index = 0; index < frames; index += 1) {
+    frame.set(data.subarray(index * ROLL_HOP, index * ROLL_HOP + ROLL_SIZE));
+    const spectrum = (Meyda.extract(['amplitudeSpectrum'], frame) as { amplitudeSpectrum?: Float32Array } | null)?.amplitudeSpectrum;
+    if (!spectrum) continue;
+    let rise = 0;
+    let sum = 0;
+    for (let bin = low; bin <= high; bin += 1) {
+      sum += spectrum[bin]!;
+      if (previous) {
+        const step = Math.log1p(spectrum[bin]!) - Math.log1p(previous[bin]!);
+        if (step > 0) rise += step;
+      }
+    }
+    flux[index] = rise;
+    level[index] = sum;
+    previous = Float32Array.from(spectrum);
+  }
+  // Hits: flux peaks over a local adaptive threshold (a steady hat or pad raises its own median).
+  const fluxMean = mean(Array.from(flux));
+  const reach = Math.max(3, Math.round(fps * 0.25));
+  const hits: number[] = [];
+  const hitLevel: number[] = [];
+  for (let index = 1; index < frames - 1; index += 1) {
+    const value = flux[index]!;
+    if (value <= flux[index - 1]! || value < flux[index + 1]!) continue;
+    const local = Array.from(flux.subarray(Math.max(0, index - reach), Math.min(frames, index + reach + 1))).sort((a, b) => a - b);
+    const threshold = local[Math.floor(local.length / 2)]! * 1.5 + fluxMean * 0.3;
+    if (value > threshold && (!hits.length || index / fps - hits.at(-1)! > 0.045)) {
+      hits.push(index / fps);
+      hitLevel.push(level[index]!);
+    }
+  }
+  // A 16th note (with some swing) or faster.
+  const maxGap = rhythm.bpm ? clamp(((60 / rhythm.bpm) / 4) * 1.3, 0.07, 0.2) : 0.15;
+  const rolls: DrumRoll[] = [];
+  let start = 0;
+  for (let index = 1; index <= hits.length; index += 1) {
+    if (index < hits.length && hits[index]! - hits[index - 1]! <= maxGap) continue;
+    const count = index - start;
+    const from = hits[start]!;
+    const to = hits[index - 1]!;
+    const span = to - from;
+    if (count >= 6 && span >= 0.35 && span <= 4.5) {
+      const rate = (count - 1) / span;
+      // The groove before it: hits a second over the 6 s before (a roll stands out from it).
+      const before = hits.filter((time) => time >= from - 6 && time < from - 0.2).length / Math.max(1, Math.min(5.8, from - 0.2));
+      const third = Math.max(1, Math.floor(count / 3));
+      const rising = mean(hitLevel.slice(index - third, index)) / Math.max(1e-9, mean(hitLevel.slice(start, start + third)));
+      // Where it lands: the bar line it runs into (just after its last hit, or on it); else the beat
+      // it runs into (the bar tracker can sit a beat off).
+      const near = (times: readonly number[] | undefined): number | undefined => times?.find((time) => time >= to - 0.12 && time <= to + Math.max(0.45, maxGap * 3));
+      const bar = near(rhythm.downbeats);
+      const landing = bar ?? near(rhythm.beats);
+      const dense = rate >= Math.max(5, before * 1.6);
+      if (dense && (landing !== undefined || (rate >= Math.max(7, before * 2) && count >= 8))) {
+        const strength = r2(0.45 * clamp((rate / Math.max(1, before) - 1) / 2) + 0.3 * clamp((rising - 1) / 1.5) + (bar !== undefined ? 0.25 : landing !== undefined ? 0.15 : 0));
+        const until = landing !== undefined ? Math.max(landing, to) : to + maxGap;
+        if (!rolls.length || from - rolls.at(-1)!.until > 1) rolls.push({ time: +from.toFixed(2), until: +until.toFixed(2), rate: +rate.toFixed(1), strength });
+      }
+    }
+    start = index;
+  }
+  return rolls;
+}
+
 /** Pulse clarity of an onset envelope at the beat lag (0-1). */
 function pulseClarity(onset: readonly number[], lag: number): number {
   if (lag < 2 || onset.length < lag * 4) return 0;
@@ -133,7 +230,7 @@ function pulseClarity(onset: readonly number[], lag: number): number {
  */
 export function songFeel(
   data: Float32Array,
-  rhythm: { bpm: number | null; downbeats: number[]; key: { mode: 'major' | 'minor' } | null; sections: { start: number; end: number }[] },
+  rhythm: { bpm: number | null; downbeats: number[]; beats?: number[]; key: { mode: 'major' | 'minor' } | null; sections: { start: number; end: number }[] },
 ): SongFeel {
   Meyda.bufferSize = SIZE;
   Meyda.sampleRate = FEEL_RATE;
@@ -301,6 +398,7 @@ export function songFeel(
     if ((w - from) * WINDOW >= 4) peaks.push({ time: from * WINDOW, until: w * WINDOW, level: mean(arousal.slice(from, w)) });
   }
   for (const peak of peaks.sort((a, b) => b.level - a.level).slice(0, 2)) moments.push({ time: snap(peak.time), kind: 'peak', strength: r2(peak.level), until: +peak.until.toFixed(2) });
+  for (const roll of drumRolls(data, rhythm)) moments.push({ time: roll.time, kind: 'roll', strength: roll.strength, until: roll.until, rate: roll.rate });
   moments.sort((a, b) => a.time - b.time);
 
   const arousalMean = r2(mean(arousal));
@@ -332,7 +430,7 @@ export function feelAt(feel: SongFeel | null | undefined, start: number, duratio
   const section = feel.sections.find((item) => start + duration / 2 >= item.start && start + duration / 2 < item.end);
   // The moment inside the shot (a build that ends in it, or reaches across it, counts).
   const moment = feel.moments.find(
-    (item) => (item.time >= start - 0.05 && item.time < start + duration - 0.3) || (item.kind === 'build' && item.until !== undefined && item.until > start + 0.5 && item.time < start + duration),
+    (item) => (item.time >= start - 0.05 && item.time < start + duration - 0.3) || ((item.kind === 'build' || item.kind === 'roll') && item.until !== undefined && item.until > start + 0.5 && item.time < start + duration),
   );
   return {
     mood: moodOf(arousal, valence),
