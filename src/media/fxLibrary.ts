@@ -40,7 +40,8 @@ export const FX_TRANSITIONS = {
   'doors-open': { xfade: 'vertopen', seconds: 0.5, beats: 1 },
   'blinds': { xfade: 'hlslice', seconds: 0.5, beats: 1 },
   diagonal: { xfade: 'diagtl', seconds: 0.5, beats: 1 },
-  squeeze: { xfade: 'squeezeh', seconds: 0.4, beats: 0.75 },
+  // Was squeezeh (the shot shrank to a line): now a zoom-through, the frame stays full.
+  squeeze: { xfade: 'zoomin', seconds: 0.4, beats: 0.75 },
   'fade-mono': { xfade: 'fadegrays', seconds: 0.7, beats: 1.5 },
   // The cinematic library (see CINEMATIC below): the xfade is the blend under the moves.
   'zoom-punch': { xfade: 'fade', seconds: 0.5, beats: 1 },
