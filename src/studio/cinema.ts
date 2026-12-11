@@ -126,7 +126,9 @@ const NEGATIVE_ARTIFACTS =
   'static background, frozen background, still crowd, mannequin, stiff fabric, painted-on clothes, plastic clothing, ai-generated look, epic cinematic look, ';
 /** Natural camera energy only: bold / wild energy asks for exactly these moves. */
 const NEGATIVE_TAME_CAMERA = 'whip pan, crash zoom, dutch angle, spinning camera, ';
-const NEGATIVE_MOTION = 'slow-motion when not asked, floaty movement, sliding feet';
+const NEGATIVE_MOTION =
+  'slow-motion when not asked, floaty movement, sliding feet, gliding, weightless movement, drifting in place, robotic movement, puppet-like motion, stiff mannequin body, ' +
+  'rubbery limbs, unnatural joint bending, limbs bending the wrong way, jerky motion, sudden speed changes, walking backwards, frozen bystanders, hands passing through objects';
 
 export const NEGATIVE = NEGATIVE_NOT_REAL + NEGATIVE_ARTIFACTS + NEGATIVE_TAME_CAMERA + NEGATIVE_MOTION;
 
@@ -194,12 +196,32 @@ export const BLOCKING =
   'nobody turns their back to the camera, faces a wall or door, walks away or leaves frame unless the scene says so. ' +
   'Doors, props, furniture and vehicles stay where the scene puts them; nobody appears or vanishes; wardrobe, hair and anything held stay the same for the whole shot.';
 
+/**
+ * Which way the people face, said outright (the video keeps the first frame's orientation, and the
+ * first-frame model takes no negative prompt): front or three-quarter, faces visible, walking toward
+ * or across the camera. Nothing when the scene itself asks for a back (FACES_AWAY).
+ */
+export function facingLine(scene: string | undefined, still = false): string {
+  if (scene && FACES_AWAY.test(scene)) return '';
+  return still
+    ? 'Everyone in the frame is seen from the front or a three-quarter view with the face visible, turned toward the camera or toward what they are doing; nobody is seen from behind.'
+    : 'For the whole shot the people keep facing the camera or what they are doing (front or three-quarter view, faces visible); if they walk, they walk toward the camera or across the frame, never away from it, and the camera stays in front of them.';
+}
+
+/**
+ * How real people move (generated people glide, float, slide and move in slow, perfectly smooth arcs:
+ * the first thing a viewer reads as "AI"). Real-time speed, weight, contact and follow-through.
+ */
+export const MOVEMENT =
+  'Movement at real-time speed, as a camera records a real person: feet planted and pushing off with each step, weight shifting, arms and hands following through, ' +
+  'real momentum and real contact with what they touch; never gliding, floating, sliding, slow motion or robotic moves.';
+
 /** BLOCKING for a singing shot, whose lip-sync guidance already keeps the face to the camera. */
 export const BLOCKING_SINGING = 'Continuity: nobody appears or vanishes; the set, props, wardrobe, hair and anything held stay exactly the same for the whole shot.';
 
 /** Extra negatives for a shot with a person in it whose scene doesn't ask them to face away. */
 export function facingNegative(scene: string | undefined): string {
-  return scene && FACES_AWAY.test(scene) ? '' : 'back to camera, facing away from the camera, walking away, leaving frame, rear view, extra people appearing, ';
+  return scene && FACES_AWAY.test(scene) ? '' : 'back to camera, facing away from the camera, seen from behind, back of the head, turning around, walking away, leaving frame, rear view, extra people appearing, ';
 }
 
 /**
@@ -701,6 +723,8 @@ export function keyframePrompt(input: PromptInput): string {
     },
     // Real people feeling the moment, in a place where life goes on around them.
     { text: !drawn && input.featuresSubject && !input.lipSync ? FACE_STILL : '', keep: 6 },
+    // The video keeps the first frame's orientation: faces toward the camera from the start.
+    { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene, true) : '', keep: 0 },
     { text: drawn ? '' : backgroundStill(input), keep: 5 },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
@@ -894,7 +918,13 @@ export function motionPrompt(input: PromptInput): string {
     { text: venueLine(input.venue), keep: 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     // (A singing shot's lip-sync guidance already holds the face to the camera: only the continuity half.)
-    { text: input.lipSync ? BLOCKING_SINGING : input.featuresSubject ? BLOCKING : '', keep: 0 },
+    // With the facing line said outright, only the continuity half of BLOCKING is needed (no repeat);
+    // a scene that asks for a back keeps the full BLOCKING ("unless the scene says so").
+    { text: input.lipSync || (input.featuresSubject && facingLine(input.scene)) ? BLOCKING_SINGING : input.featuresSubject ? BLOCKING : '', keep: 0 },
+    { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene) : '', keep: 0 },
+    // How real people move: the first thing a viewer reads as "AI" when it is wrong (singing shots
+    // have their own movement guidance in the lip-sync lines).
+    { text: input.featuresSubject && !input.lipSync ? MOVEMENT : '', keep: 0 },
     {
       // The emotion, as what the face does, plus how far to take it.
       text: input.lipSync
@@ -946,7 +976,7 @@ export function motionPrompt(input: PromptInput): string {
     // Real faces and a living world outlast the boilerplate (a frozen background reads as generated).
     // (A lip-synced shot's own guidance already brings the face alive: its budget goes to the words and the place.)
     { text: !animated(input.visual) && input.featuresSubject && !input.lipSync ? FACES_ALIVE : '', keep: 10 },
-    { text: LIFE, keep: 3 },
+    { text: LIFE, keep: 7 },
     { text: input.creative && !input.energy ? CREATIVE_CAMERA : '', keep: 2 },
     // The camera's energy outranks the realism boilerplate: it is what makes the shot.
     // Lip-synced shots get the energy in a face-safe form: the mouth has to stay sharp for the sync.

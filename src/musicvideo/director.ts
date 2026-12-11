@@ -31,7 +31,10 @@ const RULES =
   'Video models need one clear action per shot, grounded locations, motivated light and believable wardrobe. ' +
   'The picture is real life, never "AI cinematic": available light from real sources, natural colour, no glowing haze, lens-flare showers or neon overload unless the artist asks; ' +
   'how hard the camera works follows <camera_energy>. People look like real people: natural styling by default, real skin with pores and small imperfections, lived-in clothes. ' +
-  'On lip-synced shots keep head and body turns small and the face large, steady and readable (the mouth must be clear for the whole shot).';
+  'On lip-synced shots keep head and body turns small and the face large, steady and readable (the mouth must be clear for the whole shot). ' +
+  'Write blocking a camera films from the front: people face the camera or each other (front or three-quarter), walk toward or across the camera, never away from it; ' +
+  'when someone looks out of a window, at a door or at the view, place the camera so their face is seen (outside the window, beside the door, ahead of them). Show a back only when the story needs it (someone leaving), and say so plainly. ' +
+  'People move like real people at normal speed: one natural action with real weight, no slow motion unless the artist asks.';
 
 /** Camera direction per energy level (the project's setting; studio/cinema.ts CAMERA_ENERGY renders it). */
 const CAMERA_DIRECTION: Record<'natural' | 'bold' | 'wild', string> = {
