@@ -58,7 +58,7 @@ import { directorLook, lyricsAss, parsePlace, projectLook, sceneLook, type Lyric
 import { access, load } from './service.js';
 import { songContext } from './songmap.js';
 import { cutToRange, syncPlan } from './sync.js';
-import { introSeconds, parseTitles, writeOpeningAss, writeOverlayAss } from './titles.js';
+import { introSeconds, parseTitles, writeCreditsAss, writeOpeningAss, writeOverlayAss } from './titles.js';
 
 /* ------------------------------------------------------------------ settings */
 
@@ -696,9 +696,9 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     let titleFilter = '';
     const titles = settings.titles && mv?.titles ? parseTitles(mv.titles, mv.artistName, project.title) : null;
     if (titles?.enabled && titles.intro && titles.intro.at !== 'start') {
-      // Timeline starts of every scene (storyboard places), then the intro's own start on that timeline.
+      // Timeline starts of every scene in the sequence (storyboard places; overlays are not in it), then the intro's own start on that timeline.
       let at = 0;
-      const timelineStarts = (await readScenes(project.id)).map((row) => {
+      const timelineStarts = (await readScenes(project.id)).filter((row) => !overlayOf(row.edits)).map((row) => {
         const start = at;
         at += Number(row.durationSec);
         return { id: row.id, start };
@@ -723,7 +723,18 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
           steps.push(local < 0 ? 'The intro, already playing at the start marker, carries on from the first frame.' : 'The intro plays where it sits in the video.');
         }
       }
+    } else if (titles?.enabled && !titles.intro && titles.placement === 'over-intro') {
+      // No designed intro: the credit cards over the first shots, as the full video draws them (cut at the markers).
+      const credits = join(workDir, 'credits.ass');
+      if ((await writeCreditsAss(titles, credits, { width, height, total, shift: range.from })) && (await canBurnSubtitles(credits).catch(() => false))) {
+        titleFilter = subtitlesFilter(credits);
+        steps.push('The opening credits play over the first shots, as in the video.');
+      }
     }
+    const overlaid = shots.reduce((sum, shot) => sum + shot.overlays.length, 0);
+    if (overlaid) steps.push(`${overlaid} overlay piece${overlaid === 1 ? '' : 's'} layered over ${shots.filter((shot) => shot.overlays.length).length} shot${shots.filter((shot) => shot.overlays.length).length === 1 ? '' : 's'}.`);
+    const effectCount = shots.reduce((sum, shot) => sum + shot.edits.effects.length, 0);
+    if (effectCount) steps.push(`${effectCount} effect${effectCount === 1 ? '' : 's'} rendered on the shots.`);
 
     const fadeIn = settings.fadeIn ? Math.min(0.4, total / 6) : 0;
     const fadeOut = settings.fadeOut ? Math.min(0.8, total / 5) : 0;

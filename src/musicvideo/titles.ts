@@ -190,11 +190,33 @@ function header(frame: Frame, looks: Record<TitleRole, TextStyle>): string[] {
 const line = (role: TitleRole, looks: Record<TitleRole, TextStyle>, frame: Frame, text: string, start: number, seconds: number): string =>
   textEvent({ styleName: STYLE_NAME[role], style: looks[role], text, start, seconds, frame });
 
-function creditEvents(titles: Titles, looks: Record<TitleRole, TextStyle>, frame: Frame, start: number): string[] {
+/** Where the plain credit cards sit over the picture: from this second of the video (0.8 s in). */
+export const CREDITS_OVER_INTRO_AT = 0.8;
+
+/**
+ * The plain credit cards (no designed intro) as the full video draws them over its first shots, for an
+ * export between markers: `shift` is the In marker (seconds into the video), so cards already playing
+ * there show from the first frame, cut, and cards past the end are dropped. False: nothing to draw.
+ */
+export async function writeCreditsAss(titles: Titles, file: string, frame: Frame & { total: number; shift: number }): Promise<boolean> {
+  if (!titles.enabled || titles.intro || titles.placement !== 'over-intro') return false;
+  const events = creditEvents(titles, titleLooks(titles), frame, CREDITS_OVER_INTRO_AT, { from: frame.shift, to: frame.shift + frame.total });
+  if (!events.length) return false;
+  await writeFile(file, [...header(frame, titleLooks(titles)), ...events, ''].join('\n'), 'utf8');
+  return true;
+}
+
+function creditEvents(titles: Titles, looks: Record<TitleRole, TextStyle>, frame: Frame, start: number, window?: { from: number; to: number }): string[] {
   const events: string[] = [];
   let at = start;
   const card = (role: TitleRole, text: string, seconds: number): void => {
-    events.push(line(role, looks, frame, text, at, seconds));
+    if (!window) events.push(line(role, looks, frame, text, at, seconds));
+    else {
+      // Cut to the export: on the export's own clock, only what falls between the markers.
+      const from = Math.max(at, window.from);
+      const to = Math.min(at + seconds, window.to);
+      if (to - from >= 0.3) events.push(line(role, looks, frame, text, from - window.from, to - from));
+    }
     at += seconds;
   };
   if (titles.presenter) card('credit', titles.presenter, 3.4);
