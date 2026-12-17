@@ -279,6 +279,27 @@ export function facingNegative(scene: string | undefined): string {
 const ADORNMENT = /\b(ear-?rings?|hoops?|studs?|piercings?|pierced|nose ?rings?|septum|tattoo(?:s|ed)?|inked|body ink|face paint)\b/i;
 /** Nobody asked for earrings / piercings / tattoos in the script, wardrobe or cast description. */
 export const adornmentAsked = (...texts: (string | undefined | null)[]): boolean => ADORNMENT.test(texts.filter(Boolean).join(' '));
+/**
+ * Heritage and skin tone held exactly: image models read "light-skinned Nigerian" or "fair African woman" as
+ * a white European. Wherever the script, the cast or the place says an African / Nigerian / Black person is
+ * light-skinned (or just African), the prompt spells the complexion out and rules the European look out.
+ */
+const AFRICAN = '(?:african|nigerian|ghanaian|kenyan|igbo|yoruba|hausa|west\\s+african|east\\s+african|black|cameroonian|congolese|south\\s+african|ethiopian|ivorian|senegalese)';
+const LIGHT = '(?:light|fair|light-skinned|fair-skinned|lighter|yellow|high-yellow|caramel|honey|golden)';
+const LIGHT_AFRICAN = new RegExp(`\\b${LIGHT}(?:[-\\s](?:skinned|skin|complexioned|toned))?\\b[^.;]{0,30}\\b${AFRICAN}\\b|\\b${AFRICAN}\\b[^.;]{0,40}\\b${LIGHT}[-\\s]?(?:skinned|skin|complexion|toned)\\b`, 'i');
+const ANY_AFRICAN = new RegExp(`\\b${AFRICAN}\\s+(?:woman|women|man|men|girl|boy|lady|mother|father|nurse|baby|person|people|family|couple|crowd|artist|singer)\\b`, 'i');
+
+/** The complexion line for a prompt (empty when nothing names an African person). */
+export function skinToneLine(...texts: (string | undefined | null)[]): string {
+  const text = texts.filter(Boolean).join(' ');
+  if (LIGHT_AFRICAN.test(text)) {
+    return 'Skin tone exactly as written: a light-skinned (fair) African, e.g. Nigerian, is a Black West African person with warm light-brown, caramel or golden-brown skin and African facial features and hair; never a white or European person, never pale pink or porcelain skin.';
+  }
+  if (ANY_AFRICAN.test(text)) return 'Every African person named here is a Black African with brown skin and African features and hair, exactly as written; never white or European.';
+  return '';
+}
+const NEGATIVE_EUROPEAN = 'white woman, white man, caucasian, european features, pale pink skin, porcelain skin, light blonde hair, ';
+
 /** First frame line: no invented earrings or tattoos (reference photos that show them still count). */
 export const NO_ADORNMENT = 'No earrings, piercings or tattoos on anyone unless the reference photos, the wardrobe or the scene show them: bare ears and clean, un-inked skin.';
 const NEGATIVE_ADORNMENT = 'earrings, hoop earrings, ear piercings, nose ring, facial piercings, tattoos, sleeve tattoo, neck tattoo, face tattoo, ';
@@ -303,9 +324,11 @@ export function negativePrompt(
   // Lip-synced shots already ban every turned-away view; other shots with people get it unless the scene asks.
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
   // A guitar with three strings is what every viewer who plays sees first: the usual instrument failures out.
+  // Named African people are never drawn as Europeans (see skinToneLine).
+  const european = skinToneLine(options.scene, options.asked) ? NEGATIVE_EUROPEAN : '';
   // Earrings, piercings and tattoos only where asked for (live action with a person in it).
   const adornment = (options.subject || lipSync) && !animated(options.visual) && !adornmentAsked(options.scene, options.asked) ? NEGATIVE_ADORNMENT : '';
-  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + adornment + instrumentNegative(options.scene) + base;
+  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + adornment + european + instrumentNegative(options.scene) + base;
 }
 
 /**
@@ -756,6 +779,8 @@ export function keyframePrompt(input: PromptInput): string {
     },
     { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
     { text: input.featuresSubject && !drawn && !adornmentAsked(input.scene, input.wardrobe, input.identity) ? NO_ADORNMENT : '', keep: 0 },
+    // Heritage held: a "light-skinned Nigerian" stays a Black West African (never redrawn as a European).
+    { text: skinToneLine(input.scene, input.identity, input.place), keep: 0 },
     { text: input.referenceGuide ?? '', keep: 0 },
     // Who each person is (the supporting cast's fixed traits too): outlasts the scenery when the prompt is long.
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 8 },
@@ -976,6 +1001,7 @@ export function motionPrompt(input: PromptInput): string {
     { text: CAMERA_LANGUAGE[input.shot] ?? '', keep: KINETIC_SHOTS.has(input.shot) || input.energy === 'wild' ? 10 : 5 },
     { text: clampText(scene, 900), keep: 0, scene: true },
     { text: instrumentLine(input.scene, true), keep: 0 },
+    { text: skinToneLine(input.scene, input.identity, input.place), keep: 0 },
     { text: input.style ? `Mood and look: ${clampText(input.style, 200)}.` : '', keep: 0 },
     {
       text: input.featuresSubject

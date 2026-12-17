@@ -13,7 +13,7 @@
 import { sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
 import { captureFor, lineMatch, type CharacterCapture } from './capturePlan.js';
-import { impliedCast } from './impliedCast.js';
+import { absentCast, impliedCast } from './impliedCast.js';
 import { bodyLine, movementLine, vibeAt, type CharacterVibe } from './vibe.js';
 
 export interface CharacterAttributes {
@@ -173,7 +173,7 @@ export async function fillImpliedCast(projectId: string, scenes: Pick<SceneRow, 
  */
 export async function sceneCasts(
   projectId: string,
-  scenes: Pick<SceneRow, 'id' | 'characterIds' | 'costume' | 'lipSync'>[],
+  scenes: (Pick<SceneRow, 'id' | 'characterIds' | 'costume' | 'lipSync'> & Partial<Pick<SceneRow, 'description' | 'prompt'>>)[],
   sung?: (sceneId: string) => string,
   /** Where each scene sits on the mix, and the mix's file: a vibe recorded to this mix gives each scene its own slice. */
   timing?: { mixKey: string | null; at: (sceneId: string) => { start: number; seconds: number } | null },
@@ -216,7 +216,10 @@ export async function sceneCasts(
   // (smooth, painted, doll-like faces with flat emotion). Consistency comes from the same real photos
   // every time, plus the identity text below.
   for (const scene of wanted) {
-    const cast = scene.characterIds.map((id) => byId.get(id)).filter((item): item is CharacterRow => Boolean(item));
+    // Whoever the scene's own words keep out ("without the artist", the night they were born) is left out,
+    // even when ticked: a flashback to the artist's birth must not put the grown artist in it.
+    const absent = absentCast(`${scene.prompt ?? ''}\n${scene.description ?? ''}`, characters.map((character) => ({ id: character.id, name: character.name, isArtist: character.isArtist })));
+    const cast = scene.characterIds.filter((id) => !absent.has(id)).map((id) => byId.get(id)).filter((item): item is CharacterRow => Boolean(item));
     if (cast.length === 0) continue;
     // Their own way of singing, studied from their videos: the face moves like THEM, not a generic
     // singer. Its own field (the lip-sync and performance prompts carry it), so the profile stays

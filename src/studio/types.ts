@@ -193,6 +193,8 @@ export interface SceneRow {
   subtitle?: string;
   characterIds: string[];
   costume: string | null;
+  /** Music videos: the venue it is shot at (mv_sets, mig 077). */
+  venueId?: string | null;
   location: string | null;
   timeOfDay: string | null;
   lyric: string | null;

@@ -34,7 +34,10 @@ const RULES =
   'On lip-synced shots keep head and body turns small and the face large, steady and readable (the mouth must be clear for the whole shot). ' +
   'Write blocking a camera films from the front: people face the camera or each other (front or three-quarter), walk toward or across the camera, never away from it; ' +
   'when someone looks out of a window, at a door or at the view, place the camera so their face is seen (outside the window, beside the door, ahead of them). Show a back only when the story needs it (someone leaving), and say so plainly. ' +
-  'People move like real people at normal speed: one natural action with real weight, no slow motion unless the artist asks.';
+  'People move like real people at normal speed: one natural action with real weight, no slow motion unless the artist asks. ' +
+  'The artist is NOT in every scene: when the brief or the scene keeps them out (a flashback to before they were born or to their birth, their parents\' or someone else\'s story, "the artist is not in this scene"), ' +
+  'leave them out of that scene\'s cast and never write them in as an adult, a reflection or a cameo; the people of that moment (their mother, a nurse, a younger self) carry it. ' +
+  'Write skin tone and heritage exactly as given and plainly: a "light-skinned" or "fair" Nigerian or African person is a Black West African with warm light-brown (caramel, golden) skin and African features, never white or European; never lighten or change anyone\'s skin tone.';
 
 /** Camera direction per energy level (the project's setting; studio/cinema.ts CAMERA_ENERGY renders it). */
 const CAMERA_DIRECTION: Record<'natural' | 'bold' | 'wild', string> = {

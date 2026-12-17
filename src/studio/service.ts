@@ -36,6 +36,7 @@ import { familyOf, lessonsForShot } from './lessons.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
+import { artistAbsent } from '../musicvideo/impliedCast.js';
 import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
@@ -257,6 +258,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         subtitle: scene.subtitle ?? '',
         characterIds: scene.characterIds ?? [],
         costume: scene.costume ?? null,
+        venueId: scene.venueId ?? null,
         location: scene.location ?? null,
         timeOfDay: scene.timeOfDay ?? null,
         lyric: scene.lyric ?? null,
@@ -956,7 +958,10 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       return { scene, spec, cost: takeCost(settings, spec) };
     }
     const sceneKey = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
-    const featuresSubject = scene.featuresSubject || mentionsMe(scene.description) || mentionsMe(scene.prompt);
+    // A music video scene whose words keep the artist out (a flashback to their birth, someone else's story)
+    // never falls back on the artist's likeness.
+    const keptOut = project.kind === 'MUSIC_VIDEO' && artistAbsent(`${scene.prompt ?? ''}\n${scene.description}`);
+    const featuresSubject = !keptOut && (scene.featuresSubject || mentionsMe(scene.description) || mentionsMe(scene.prompt));
     const needsIdentity = featuresSubject && !sceneKey;
     if (needsIdentity && identityKeys.length === 0) {
       throw AppError.badRequest(`Scene ${scene.position + 1} features you: build your likeness on the My likeness page (or upload photos here and run "Analyse my look"), or attach a scene photo.`);
@@ -971,7 +976,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       shot: scene.shot,
       durationSec: scene.durationSec,
       featuresSubject,
-      lipSync: scene.lipSync,
+      lipSync: scene.lipSync && !keptOut,
       style: project.brief.style,
       identityProfile: featuresSubject ? identityProfile : undefined,
       identityKeys: featuresSubject ? identityKeys : [],
