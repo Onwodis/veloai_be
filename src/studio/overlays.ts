@@ -32,28 +32,60 @@ export interface OverlayClip {
   takeKey: string | null;
   /** A text card (its picture is just a background). */
   card: boolean;
+  /** This piece starts / ends where the overlay itself comes in / goes (only there does it fade). */
+  edges: { in: boolean; out: boolean };
 }
 
-/** Every switched-on overlay in the project, by the scene it shows over. */
+/**
+ * Every switched-on overlay in the project, cut into a piece per scene it covers, by that scene.
+ * An overlay starts `at` seconds into the scene it is placed on and runs `until − at` seconds, past
+ * that scene's end into the next ones when it is longer: each piece continues the overlay's own video
+ * and texts from where the previous piece stopped (timed on the storyboard, scene after scene).
+ */
 export async function overlaysByTarget(projectId: string): Promise<Map<string, OverlayClip[]>> {
-  const rows = await sql<{ id: string; position: number; edits: unknown; videoKey: string | null; takeStatus: string | null; engine: string | null }[]>`
-    SELECT s.id, s.position, s.edits, t.video_key, t.status AS take_status, t.engine
-    FROM studio_scenes s LEFT JOIN studio_takes t ON t.id = s.selected_take_id
-    WHERE s.project_id = ${projectId} AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) <> 'null'::jsonb
-    ORDER BY s.position`;
+  const [rows, sequence] = await Promise.all([
+    sql<{ id: string; position: number; edits: unknown; videoKey: string | null; takeStatus: string | null; engine: string | null }[]>`
+      SELECT s.id, s.position, s.edits, t.video_key, t.status AS take_status, t.engine
+      FROM studio_scenes s LEFT JOIN studio_takes t ON t.id = s.selected_take_id
+      WHERE s.project_id = ${projectId} AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) <> 'null'::jsonb
+      ORDER BY s.position`,
+    sql<{ id: string; durationSec: string | number }[]>`
+      SELECT id, duration_sec FROM studio_scenes WHERE project_id = ${projectId} AND COALESCE(edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY position`,
+  ]);
   const byTarget = new Map<string, OverlayClip[]>();
+  if (!rows.length) return byTarget;
+  // The storyboard: where each scene starts and how long it lasts.
+  let clock = 0;
+  const spans = sequence.map((scene) => {
+    const span = { id: scene.id, start: clock, length: Number(scene.durationSec) };
+    clock += span.length;
+    return span;
+  });
   for (const row of rows) {
     const overlay = overlayOf(row.edits);
     if (!overlay?.enabled || overlay.until - overlay.at < 0.2) continue;
-    const clip: OverlayClip = {
-      sceneId: row.id,
-      position: row.position,
-      overlay,
-      edits: parseEdits(row.edits),
-      takeKey: row.takeStatus === 'READY' && row.videoKey ? row.videoKey : null,
-      card: row.engine === CARD_ENGINE,
-    };
-    byTarget.set(overlay.on, [...(byTarget.get(overlay.on) ?? []), clip]);
+    const anchor = spans.find((span) => span.id === overlay.on);
+    if (!anchor) continue;
+    const from = anchor.start + overlay.at;
+    const to = anchor.start + overlay.until;
+    const edits = parseEdits(row.edits);
+    for (const span of spans) {
+      const at = Math.max(0, from - span.start);
+      const until = Math.min(span.length, to - span.start);
+      if (until - at < 0.1) continue;
+      // How far into the overlay this piece starts: its video and texts continue from there.
+      const skip = Math.max(0, span.start + at - from);
+      const piece: OverlayClip = {
+        sceneId: row.id,
+        position: row.position,
+        overlay: { ...overlay, on: span.id, at: +at.toFixed(3), until: +until.toFixed(3) },
+        edits: skip > 0.001 ? { ...edits, trimIn: Math.min(60, +(edits.trimIn + skip * edits.speed).toFixed(3)), texts: edits.texts.map((text) => ({ ...text, start: Math.max(0, +(text.start - skip).toFixed(3)), end: +(text.end - skip).toFixed(3) })).filter((text) => text.end > 0.05) } : edits,
+        takeKey: row.takeStatus === 'READY' && row.videoKey ? row.videoKey : null,
+        card: row.engine === CARD_ENGINE,
+        edges: { in: Math.abs(span.start + at - from) < 0.01, out: Math.abs(span.start + until - to) < 0.01 },
+      };
+      byTarget.set(span.id, [...(byTarget.get(span.id) ?? []), piece]);
+    }
   }
   return byTarget;
 }
@@ -77,8 +109,8 @@ export function withOverlayTexts(edits: ClipEdits, overlays: readonly OverlayCli
   return added.length ? { ...edits, texts: [...edits.texts, ...added] } : edits;
 }
 
-/** True when the overlay's picture is composited (a clear text card only adds its words). */
-export const overlayHasPicture = (clip: OverlayClip): boolean => Boolean(clip.takeKey) && !(clip.card && clip.overlay.clear);
+/** True when the overlay's picture is composited (a text card with a clear or fully transparent background only adds its words). */
+export const overlayHasPicture = (clip: OverlayClip): boolean => Boolean(clip.takeKey) && clip.overlay.backdrop > 0.02 && !(clip.card && clip.overlay.clear);
 
 /** Where the overlay's picture sits on the frame (even sizes, as the encoders need) and its frame line. */
 export function overlayBox(clip: OverlayClip, frame: { width: number; height: number }): { width: number; height: number; x: number; y: number; border: number; band: boolean } {
@@ -171,8 +203,11 @@ export function overlayGraph(
           ...(style === 'double' ? ['colorkey=0x000000:0.34:0.3'] : style === 'vignette' ? ['colorkey=0x000000:0.12:0.28'] : clip.overlay.clear ? ['colorkey=0x000000:0.16:0.12'] : []),
           // A fine light frame round an inset / window, hairlines above and below a band.
           ...(box.border ? [box.band ? `pad=${box.width}:${box.height + 2 * box.border}:0:${box.border}:color=white@0.82` : `pad=${box.width + 2 * box.border}:${box.height + 2 * box.border}:${box.border}:${box.border}:color=white@0.88`] : []),
-          ...(clip.overlay.opacity < 0.999 ? [`colorchannelmixer=aa=${clip.overlay.opacity.toFixed(3)}`] : []),
-          ...(fade > 0.02 ? [`fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1`, `fade=t=out:st=${Math.max(0, length - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1`] : []),
+          // Its picture's own see-through (the background) times the overlay's opacity.
+          ...(clip.overlay.opacity * clip.overlay.backdrop < 0.999 ? [`colorchannelmixer=aa=${(clip.overlay.opacity * clip.overlay.backdrop).toFixed(3)}`] : []),
+          // Fades only where the overlay really comes in / goes (not where it crosses a cut).
+          ...(fade > 0.02 && clip.edges.in ? [`fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1`] : []),
+          ...(fade > 0.02 && clip.edges.out ? [`fade=t=out:st=${Math.max(0, length - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1`] : []),
           `trim=duration=${length.toFixed(3)}`,
           `setpts=PTS-STARTPTS+${at.toFixed(3)}/TB`,
         ].join(',') +

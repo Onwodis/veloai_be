@@ -122,8 +122,13 @@ export async function referenceUrl(key: string): Promise<string> {
 const KEYFRAME_REFERENCES = 5;
 
 /** Tells the keyframe model what each reference image is, in the order they are given. */
-export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean }): string {
+export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean; outfits?: number }): string {
   if (!input.photos) return '';
+  // Outfit photos come last: wardrobe only (never a face, body, place or light).
+  const outfits = (first: number): string =>
+    input.outfits
+      ? ` ${input.outfits === 1 ? `Reference image ${first} is a photo of the costume` : `Reference images ${first} to ${first + input.outfits - 1} are photos of the costumes`}: dress the cast exactly in it (garments, cut, colours, fabric, accessories, shoes); take no face, body, place or light from ${input.outfits === 1 ? 'it' : 'them'}.`
+      : '';
   const parts: string[] = [];
   let next = 1;
   if (input.place) {
@@ -142,7 +147,7 @@ export function keyframeGuide(input: { place: boolean; venue: boolean; photos: n
     const first = next + 1;
     const end = first + input.photos - 1;
     parts.push(input.photos === 1 ? `Reference image ${first} is a real photo of the cast: styling, hair and angles.` : `Reference images ${first} to ${end} are real photos of the cast: styling, hair and angles.`);
-    return parts.join(' ');
+    return parts.join(' ') + outfits(end + 1);
   }
   const last = next + input.photos - 1;
   parts.push(input.photos === 1 ? `Reference image ${next} is a real photo of the cast: the identity.` : `Reference images ${next} to ${last} are real photos of the cast: the identity.`);
@@ -151,7 +156,7 @@ export function keyframeGuide(input: { place: boolean; venue: boolean; photos: n
       `Reference image ${last + 1} is a still of the same person singing, from their own video: it shows how their face really moves when they sing; use it for the expression only (not the wardrobe, place or light).`,
     );
   }
-  return parts.join(' ');
+  return parts.join(' ') + outfits(last + (input.still ? 2 : 1));
 }
 
 /** Kling O1 reference-to-video: start frame + elements share a 7-image budget. */
@@ -447,10 +452,14 @@ export async function runTake(takeId: string): Promise<void> {
           const captured = Boolean(spec.identityElements?.[0]?.captured);
           // A performance capture leads (their real face and expression first); else the still only joins the photos.
           const still = singer && (captured ? room >= 2 : room >= 3 && spec.identityKeys.length >= 2) ? [singer] : [];
-          const photos = spec.identityKeys.filter((key) => !still.includes(key)).slice(0, room - still.length);
-          const references = captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still];
+          // Outfit photos (the locked costumes) take a slot only while the cast keeps at least two photos.
+          const cast = spec.identityKeys.filter((key) => !still.includes(key));
+          const outfitRoom = Math.max(0, Math.min(spec.wardrobeKeys?.length ?? 0, room - still.length - Math.min(2, cast.length)));
+          const outfits = cast.length ? (spec.wardrobeKeys ?? []).slice(0, outfitRoom) : [];
+          const photos = cast.slice(0, room - still.length - outfits.length);
+          const references = [...(captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still]), ...outfits];
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured });
+          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured, outfits: outfits.length });
           const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, referenceGuide: guide }), image_urls: urls });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;

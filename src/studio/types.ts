@@ -258,6 +258,8 @@ export interface TakeSpec {
   venue?: string | undefined;
   /** Music videos: what the cast wears in this scene, word for word (never trimmed from a prompt). */
   wardrobe?: string | undefined;
+  /** Photos of the cast's outfits (music videos): wardrobe-only references for the first frame. */
+  wardrobeKeys?: string[] | undefined;
   /** Lip-synced shots: how the singer really sings, studied from their own videos (mouth, brows, head). */
   singing?: string | undefined;
   /** Music videos: how the cast really move at this moment of the song (their vibe recordings). */

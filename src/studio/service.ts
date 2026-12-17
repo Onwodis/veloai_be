@@ -926,6 +926,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         ...(sceneKey && cast.referenceKeys.length > 0 ? { sceneIsVenue: true } : {}),
         ...(venue ? { venue } : {}),
         ...(wardrobe ? { wardrobe } : {}),
+        // The outfit photos only dress the cast when the scene wears the locked looks (not its own change of clothes).
+        ...(cast.wardrobeLocked && cast.wardrobeKeys?.length ? { wardrobeKeys: cast.wardrobeKeys } : {}),
         ...(scene.lipSync && cast.singing ? { singing: cast.singing } : {}),
         ...(cast.movement ? { movement: cast.movement } : {}),
         ...(cast.motionRef ? { motionRef: cast.motionRef } : {}),

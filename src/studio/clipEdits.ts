@@ -58,6 +58,8 @@ export const sceneOverlaySchema = z.strictObject({
   until: z.number().min(0.3).max(60),
   /** How solid it is (0.05 = barely there, 1 = solid). */
   opacity: z.number().min(0.05).max(1).default(1),
+  /** Its background / picture on its own (0 = transparent: a text card shows only its words, 1 = solid). */
+  backdrop: z.number().min(0).max(1).default(1),
   /** Transparent background: a text card shows only its words; footage drops its dark background. */
   clear: z.boolean().default(false),
   /** Blur on the scene underneath while it shows (0 = none, 1 = strong). */

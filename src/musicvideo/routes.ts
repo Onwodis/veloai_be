@@ -201,7 +201,7 @@ const attributes = z.strictObject({
   accessories: text(300).optional(),
   notes: text(1000).optional(),
 });
-const costume = z.strictObject({ id: text(64).optional(), name: text(80).min(1), description: text(800).min(3), palette: text(120).optional(), accessories: text(300).optional(), footwear: text(120).optional() });
+const costume = z.strictObject({ id: text(64).optional(), name: text(80).min(1), description: text(800).min(3), palette: text(120).optional(), accessories: text(300).optional(), footwear: text(120).optional(), photoAssetId: uuid.optional() });
 const ROLE = z.enum(['LEAD', 'CO_LEAD', 'SECOND_LEAD', 'VIXEN', 'SUPPORTING', 'DANCER', 'EXTRA']);
 const characterSchema = z.strictObject({
   role: ROLE.optional(),

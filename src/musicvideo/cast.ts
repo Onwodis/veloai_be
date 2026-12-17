@@ -44,6 +44,8 @@ export interface Costume {
   palette?: string;
   accessories?: string;
   footwear?: string;
+  /** A photo of the outfit (a project PHOTO asset): the first frame dresses them exactly like it. */
+  photoAssetId?: string;
 }
 
 export interface CharacterRow {
@@ -87,6 +89,8 @@ export interface SceneCast {
   wardrobe?: string | undefined;
   /** The wardrobe is each person's locked look for the whole video (it outranks the venue's costume). */
   wardrobeLocked?: boolean;
+  /** Photos of those outfits (storage keys), given to the first frame as wardrobe-only references. */
+  wardrobeKeys?: string[];
   /** How each singer sings, studied from their own videos (for lip-synced and sung shots). */
   singing?: string | undefined;
   /** How wide the singer's mouth opened on this shot's lines in their performance capture (0-1 of their widest). */
@@ -188,10 +192,21 @@ export async function sceneCasts(
    * What a person wears in a scene, locked for the whole video: the character's outfit the scene names
    * (else their first outfit), or, with no outfit on file, the costume of the first scene they are in.
    */
-  const lockedLook = (character: CharacterRow, scene: { id: string; costume?: string | null; description?: string | null }): string | null => {
+  /** The outfit (from the character's costumes) a person wears in a scene: the one it names, else their first. */
+  const outfitFor = (character: CharacterRow, scene: { costume?: string | null; description?: string | null }): Costume | undefined => {
     const words = `${scene.costume ?? ''} ${scene.description ?? ''}`.toLowerCase();
     const named = (character.costumes ?? []).find((costume) => costume.name.trim().length >= 3 && words.includes(costume.name.trim().toLowerCase()));
-    const outfit = named ?? character.costumes?.[0];
+    return named ?? character.costumes?.[0];
+  };
+  // Costume photos, by asset id (only this project's ready photos).
+  const costumeAssetIds = [...new Set(characters.flatMap((character) => (character.costumes ?? []).map((costume) => costume.photoAssetId).filter((id): id is string => Boolean(id))))];
+  const costumeKeys = new Map(
+    costumeAssetIds.length
+      ? (await sql<{ id: string; key: string }[]>`SELECT id, key FROM studio_assets WHERE project_id = ${projectId} AND status = 'READY' AND id = ANY(${costumeAssetIds}::uuid[])`).map((row) => [row.id, row.key] as const)
+      : [],
+  );
+  const lockedLook = (character: CharacterRow, scene: { id: string; costume?: string | null; description?: string | null }): string | null => {
+    const outfit = outfitFor(character, scene);
     if (outfit?.description?.trim()) return costumeText(outfit);
     const first = story.find((item) => (item.characterIds ?? []).includes(character.id) && item.costume?.trim() && !changesClothes(item));
     return first?.costume?.trim() ? first.costume.trim() : null;
@@ -312,7 +327,12 @@ export async function sceneCasts(
           const look = lockedLook(character, scene as { id: string; costume?: string | null; description?: string | null });
           return look ? (cast.length > 1 ? `${character.name} wears ${look}` : look) : null;
         }).filter((look): look is string => Boolean(look)))];
-        if (looks.length) return { wardrobe: looks.join('; ').slice(0, 500), wardrobeLocked: true };
+        // Photos of those outfits go to the first frame as wardrobe-only references.
+        const photos = [...new Set(cast.map((character) => {
+          const id = outfitFor(character, scene as { costume?: string | null; description?: string | null })?.photoAssetId;
+          return id ? costumeKeys.get(id) : undefined;
+        }).filter((key): key is string => Boolean(key)))];
+        if (looks.length) return { wardrobe: looks.join('; ').slice(0, 500), wardrobeLocked: true, ...(photos.length ? { wardrobeKeys: photos.slice(0, 2) } : {}) };
         return scene.costume?.trim() ? { wardrobe: scene.costume.trim().slice(0, 500) } : {};
       })(),
       ...(singing ? { singing } : {}),
