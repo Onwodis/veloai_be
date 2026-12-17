@@ -41,6 +41,39 @@ export const textOverlaySchema = z.strictObject({
 });
 export type TextOverlay = z.infer<typeof textOverlaySchema>;
 
+/**
+ * A scene shown OVER another scene instead of taking its own place in the video (music video storyboard):
+ * it comes in `at` seconds into that scene and goes at `until`, fading in / out. An overlay is out of the
+ * playing sequence (sceneStarts skips it; the sequence queries leave it out) and is composited onto its
+ * scene by the export and the final cut (studio/overlays.ts).
+ */
+export const sceneOverlaySchema = z.strictObject({
+  /** The scene it shows over. */
+  on: z.uuid(),
+  /** When it comes in and goes, in seconds into that scene. */
+  at: z.number().min(0).max(60).default(0),
+  until: z.number().min(0.3).max(60),
+  /** How solid it is (0.05 = barely there, 1 = solid). */
+  opacity: z.number().min(0.05).max(1).default(1),
+  /** Transparent background: a text card shows only its words; footage drops its dark background. */
+  clear: z.boolean().default(false),
+  /** Blur on the scene underneath while it shows (0 = none, 1 = strong). */
+  blur: z.number().min(0).max(1).default(0),
+  /** Fade in / out, seconds. */
+  fade: z.number().min(0).max(2).default(0.3),
+  /** Off: kept as an overlay but not shown. */
+  enabled: z.boolean().default(true),
+});
+export type SceneOverlay = z.infer<typeof sceneOverlaySchema>;
+
+/** The overlay on a scene's saved edits (raw JSON), or null when the scene plays in the sequence. */
+export function overlayOf(edits: unknown): SceneOverlay | null {
+  const raw = (edits as { overlay?: unknown } | null | undefined)?.overlay;
+  if (!raw) return null;
+  const parsed = sceneOverlaySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
 export const clipEditsSchema = z.strictObject({
   trimIn: z.number().min(0).max(9).default(0),
   speed: z.number().min(0.5).max(2).default(1),
@@ -63,6 +96,8 @@ export const clipEditsSchema = z.strictObject({
   camera: z.array(cameraMoveSchema).max(16).default([]),
   /** The director may place camera moves from the music on this shot; off once the artist removes one of its moves. */
   smartCamera: z.boolean().default(true),
+  /** Shown over another scene instead of in the sequence (see sceneOverlaySchema). */
+  overlay: sceneOverlaySchema.nullable().default(null),
 });
 export type ClipEdits = z.infer<typeof clipEditsSchema>;
 

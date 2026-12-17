@@ -63,7 +63,7 @@ export async function syncPlan(projectId: string, songKey: string | null, songSt
     SELECT s.id, s.position, s.duration_sec, s.lip_sync, (s.shot_approved_at IS NOT NULL) AS locked, s.edits, t.spec,
       (t.status = 'READY' AND t.video_key IS NOT NULL) AS ready
     FROM studio_scenes s LEFT JOIN studio_takes t ON t.id = s.selected_take_id
-    WHERE s.project_id = ${projectId} ORDER BY s.position`;
+    WHERE s.project_id = ${projectId} AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY s.position`;
 
   const shots: ShotSync[] = [];
   const skipped: SyncPlan['skipped'] = [];

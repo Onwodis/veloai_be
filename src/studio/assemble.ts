@@ -32,7 +32,8 @@ import { logger } from '../utils/logger.js';
 import { reportError } from '../services/errorReport.js';
 import { ASPECTS, LOOKS, type Transition } from './cinema.js';
 import { cinematicSides, joinGraph, planCuts } from './cutPlan.js';
-import { clipFilters, parseEdits, writeTextOverlays } from './clipEdits.js';
+import { clipFilters, overlayOf, parseEdits, writeTextOverlays } from './clipEdits.js';
+import { overlayGraph, overlayHasPicture, overlayInput, overlaysByTarget, withOverlayTexts, type OverlayClip } from './overlays.js';
 import { parseTitles, writeOpeningAss, writeOverlayAss } from '../musicvideo/titles.js';
 import { cutToRange, songRuns, syncPlan, type SongRun, type SyncPlan } from '../musicvideo/sync.js';
 import * as fal from './fal.js';
@@ -88,19 +89,34 @@ async function pool<T>(count: number, limit: number, work: (index: number) => Pr
 export interface TimelineScene {
   durationSec: number;
   transition: Transition;
+  /** With these, an overlay scene (edits.overlay) takes no time of its own (see below). */
+  id?: string;
+  edits?: unknown;
 }
 
 /**
  * Where each scene starts on the final timeline. Transitions overlap into the
  * *next* clip's head, so scene i always starts at Σ durations before it.
+ * An overlay (a scene shown over another one) takes no time in the sequence: it
+ * starts where it comes in over its scene (that scene's start + `at`), or at the
+ * end when that scene is gone.
  */
 export function sceneStarts(scenes: readonly TimelineScene[]): number[] {
-  const starts: number[] = [];
+  const starts: number[] = new Array<number>(scenes.length).fill(0);
+  const byId = new Map<string, number>();
   let at = 0;
-  for (const scene of scenes) {
-    starts.push(at);
-    at += scene.durationSec;
-  }
+  scenes.forEach((scene, index) => {
+    if (overlayOf(scene.edits)) return;
+    starts[index] = at;
+    if (scene.id) byId.set(scene.id, at);
+    at += Number(scene.durationSec);
+  });
+  scenes.forEach((scene, index) => {
+    const overlay = overlayOf(scene.edits);
+    if (!overlay) return;
+    const target = byId.get(overlay.on);
+    starts[index] = target === undefined ? at : target + overlay.at;
+  });
   return starts;
 }
 
@@ -180,10 +196,19 @@ export async function runAssembly(projectId: string): Promise<void> {
     const scenes = await sql<(SceneRow & { takeVideoKey: string; takeDuration: number | null })[]>`
       SELECT s.*, t.video_key AS take_video_key, t.duration_sec AS take_duration FROM studio_scenes s
       JOIN studio_takes t ON t.id = s.selected_take_id AND t.status = 'READY' AND t.video_key IS NOT NULL
-      WHERE s.project_id = ${projectId} AND (${project.kind} <> 'MUSIC_VIDEO' OR s.shot_approved_at IS NOT NULL)
+      WHERE s.project_id = ${projectId} AND (${project.kind} <> 'MUSIC_VIDEO' OR s.shot_approved_at IS NOT NULL) AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb
       ORDER BY s.position`;
     if (scenes.length === 0) throw new Error('Pick a take for at least one scene before assembling.');
     const takeKey = (scene: (typeof scenes)[number]): string => scene.takeVideoKey;
+    // Scenes / text cards shown over others (music video): their texts join the scene's texts here, their
+    // pictures are composited when each scene is conformed. `sceneClock`: each scene's full length and how
+    // much the start marker cut off its head (an overlay is timed on the scene's own clock).
+    const overlaysOn: Map<string, OverlayClip[]> = project.kind === 'MUSIC_VIDEO' ? await overlaysByTarget(projectId) : new Map();
+    const sceneClock = new Map(scenes.map((scene) => [scene.id, { length: Number(scene.durationSec), head: 0 }]));
+    for (const scene of scenes) {
+      const on = overlaysOn.get(scene.id);
+      if (on?.length) scene.edits = withOverlayTexts(parseEdits(scene.edits), on, Number(scene.durationSec));
+    }
 
     let music: AssetRow | undefined;
     if (project.musicAssetId) [music] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'`;
@@ -208,6 +233,7 @@ export async function runAssembly(projectId: string): Promise<void> {
       if (cuts.length === 0) throw new Error('No locked shot falls inside the chosen start / end markers.');
       const kept = cuts.map((cut) => {
         const scene = scenes[cut.index]!;
+        sceneClock.set(scene.id, { length: sceneClock.get(scene.id)?.length ?? Number(scene.durationSec), head: cut.head });
         const edits = parseEdits(scene.edits);
         return { ...scene, durationSec: cut.length, edits: { ...edits, trimIn: Math.min(9, +(edits.trimIn + cut.head * edits.speed).toFixed(3)) } };
       });
@@ -396,6 +422,15 @@ export async function runAssembly(projectId: string): Promise<void> {
       const textFile = join(workDir, `texts-${index}.ass`);
       const texts = (await writeTextOverlays(edits, textFile, { width, height, length: scene.durationSec })) && (await canBurnSubtitles(textFile).catch(() => false));
       const segment = join(workDir, `segment-${index}.mp4`);
+      // Overlays on this scene with a picture: their takes as extra inputs (composited after the scene's own filters).
+      const layers = (overlaysOn.get(scene.id) ?? []).filter(overlayHasPicture);
+      const clock = sceneClock.get(scene.id) ?? { length: Number(scene.durationSec), head: 0 };
+      const layerInputs: string[] = [];
+      for (const [k, clip] of layers.entries()) {
+        const file = join(workDir, `overlay-${index}-${k}.mp4`);
+        await downloadToFile(clip.takeKey!, file);
+        layerInputs.push(...overlayInput(clip, file, clock.length));
+      }
       const filters = [
         ...pieces.early,
         `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
@@ -412,9 +447,19 @@ export async function runAssembly(projectId: string): Promise<void> {
         ...(texts ? [subtitlesFilter(textFile)] : []),
         'format=yuv420p',
       ];
+      // With overlays: one graph, the scene's filters then the overlays on its own clock (its head handle first).
+      const picture = layers.length
+        ? [
+            ...layerInputs,
+            '-filter_complex',
+            [`[0:v]${filters.join(',')}[p]`, ...overlayGraph('[p]', '[v]', layers, layers.map((_, k) => `[${k + 1}:v]`), { width, height, fps: FPS }, clock.length, head[index]! / FPS - clock.head, 'a')].join(';'),
+            '-map',
+            '[v]',
+          ]
+        : ['-vf', filters.join(',')];
       await timed('ffmpeg conform', () =>
         // Exact frame count (not -t): every segment is a whole number of frames, so joins land on the planned frame.
-        ffmpeg([...pieces.input, '-i', source, '-frames:v', String(frames), '-vf', filters.join(','), '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '12', '-pix_fmt', 'yuv420p', segment], {
+        ffmpeg([...pieces.input, '-i', source, ...picture, '-frames:v', String(frames), '-an', '-c:v', 'libx264', '-preset', 'medium', '-crf', '12', '-pix_fmt', 'yuv420p', segment], {
           signal: abort.signal,
         }),
       );

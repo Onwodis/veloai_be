@@ -42,7 +42,8 @@ import { downloadToFile, keys, uploadFile } from '../services/storage.service.js
 import { releaseSystem, reserveTokens, settleSystem, touchReservation } from '../services/token.service.js';
 import { assertStorage, SIZE_ESTIMATE } from '../storage/service.js';
 import { LOOKS, type Transition } from '../studio/cinema.js';
-import { clipFilters, parseEdits, writeTextOverlays, type ClipEdits } from '../studio/clipEdits.js';
+import { clipFilters, overlayOf, parseEdits, writeTextOverlays, type ClipEdits } from '../studio/clipEdits.js';
+import { overlayGraph, overlayHasPicture, overlayInput, overlaysByTarget, withOverlayTexts, type OverlayClip } from '../studio/overlays.js';
 import { cinematicSides, joinGraph, planCuts, segmentFrames } from '../studio/cutPlan.js';
 import { thumbnail } from '../studio/files.js';
 import { getStudioSettings } from '../studio/settings.js';
@@ -136,6 +137,9 @@ interface RangeShot {
   lyricLook: unknown;
   lyricPlace: unknown;
   take: { key: string } | null;
+  /** Scenes / text cards shown over this shot (their texts are already in `edits`), and the scene's full length. */
+  overlays: OverlayClip[];
+  sceneLength: number;
 }
 
 interface SceneRead {
@@ -168,12 +172,18 @@ async function readScenes(projectId: string): Promise<SceneRead[]> {
  * places), cut at the markers; master: the locked shots on the song (cutToRange), as the master plays.
  */
 async function shotsInRange(project: ProjectRow, stage: ExportStage, range: { from: number; to: number }): Promise<RangeShot[]> {
-  const rows = await readScenes(project.id);
+  // Overlays are not in the sequence: they are composited onto the scene they show over.
+  const [all, overlays] = await Promise.all([readScenes(project.id), overlaysByTarget(project.id)]);
+  const rows = all.filter((row) => !overlayOf(row.edits));
   const songStart = Math.max(0, project.brief.songStart ?? 0);
   const [music] = project.musicAssetId ? await sql<{ key: string }[]>`SELECT key FROM studio_assets WHERE id = ${project.musicAssetId}` : [];
   const toShot = (row: SceneRead, cut: { head: number; length: number; songFrom: number; timelineFrom: number }): RangeShot => {
-    const edits = parseEdits(row.edits);
+    const on = overlays.get(row.id) ?? [];
+    const sceneLength = Number(row.durationSec);
+    const edits = withOverlayTexts(parseEdits(row.edits), on, sceneLength);
     return {
+      overlays: on,
+      sceneLength,
       sceneId: row.id,
       position: row.position,
       lipSync: row.lipSync,
@@ -529,6 +539,8 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     /* FETCH ------------------------------------------------------------ */
     await step('fetch', 4, `Fetching ${shots.filter((shot) => shot.take).length} take${shots.length === 1 ? '' : 's'}`);
     const files: (string | null)[] = new Array(shots.length).fill(null);
+    /** Each shot's overlay takes (null: texts only, or not downloaded). */
+    const overlayFiles: (string | null)[][] = shots.map((shot) => shot.overlays.map(() => null));
     const available: number[] = new Array(shots.length).fill(9999);
     const songFile = join(workDir, 'song');
     const songDownload = downloadToFile(song.key, songFile);
@@ -538,6 +550,12 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
       if (abort.signal.aborted) throw new Stopped();
       const file = join(workDir, `take-${index}.mp4`);
       await downloadToFile(shot.take.key, file);
+      for (const [k, clip] of shot.overlays.entries()) {
+        if (!overlayHasPicture(clip)) continue;
+        const overlayFile = join(workDir, `overlay-${index}-${k}.mp4`);
+        await downloadToFile(clip.takeKey!, overlayFile);
+        overlayFiles[index]![k] = overlayFile;
+      }
       const edits = fromHead(shot.edits, shot.head);
       const media = await probe(file);
       files[index] = file;
@@ -603,6 +621,15 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
       inputs.push(...pieces.input, '-t', (length * edits.speed + 0.6).toFixed(3), '-i', files[index]!);
       const source = `[${inputIndex}:v]`;
       inputIndex += 1;
+      // Scenes / text cards shown over this one: their takes as extra inputs.
+      const overlayLabels = shot.overlays.map((clip, k) => {
+        const overlayFile = overlayFiles[index]![k];
+        if (!overlayFile) return null;
+        inputs.push(...overlayInput(clip, overlayFile, shot.sceneLength));
+        inputIndex += 1;
+        return `[${inputIndex - 1}:v]`;
+      });
+      const layered = shot.overlays.length > 0;
       const fix = lighting[index]!;
       const early = pieces.early.length ? `${source}${pieces.early.join(',')}[e${index}]` : null;
       if (early) graph.push(early);
@@ -621,8 +648,10 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
             'format=yuv420p',
             'setsar=1',
           ].join(',') +
-          out,
+          (layered ? `[p${index}]` : out),
       );
+      // The overlays on top, on the scene's own clock (the chain starts at the lead-in, minus what the marker cut).
+      if (layered) graph.push(...overlayGraph(`[p${index}]`, out, shot.overlays, overlayLabels, frame, shot.sceneLength, plan.head[index]! / FPS - shot.head, `s${index}`));
       labels.push(out);
     }
     const joined = joinGraph(plan, transitions, labels, frame, 'j');

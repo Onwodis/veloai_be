@@ -146,7 +146,7 @@ async function resolveShots(project: ProjectRow, sceneIds: string[]): Promise<Sh
     SELECT s.id, s.position, s.description, s.duration_sec, s.lip_sync, s.subtitles, s.edits,
       t.id AS take_id, t.video_key, t.status AS take_status, t.duration_sec AS take_duration, t.spec, t.review
     FROM studio_scenes s LEFT JOIN studio_takes t ON t.id = s.selected_take_id
-    WHERE s.project_id = ${project.id} ORDER BY s.position`;
+    WHERE s.project_id = ${project.id} AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY s.position`;
   const songStart = Math.max(0, project.brief.songStart ?? 0);
   const [music] = project.musicAssetId ? await sql<{ key: string }[]>`SELECT key FROM studio_assets WHERE id = ${project.musicAssetId}` : [];
 

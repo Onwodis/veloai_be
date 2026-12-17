@@ -1417,6 +1417,8 @@ export async function deleteScene(auth: AuthContext, workspaceId: string, projec
   await studio.cancelScenes(projectId, [sceneId]);
   const takeIds = await studio.finishedTakeIds(projectId, [sceneId]);
   await sql`DELETE FROM studio_scenes WHERE id = ${sceneId}`;
+  // Scenes that were shown over it go back into the sequence (as they were before being overlaid).
+  await sql`UPDATE studio_scenes SET edits = jsonb_set(edits, '{overlay}', 'null'::jsonb), updated_at = now() WHERE project_id = ${projectId} AND edits -> 'overlay' ->> 'on' = ${sceneId}`;
   await studio.dropTakeFiles(workspaceId, projectId, takeIds);
   await normalizeOrder(projectId);
   return view(auth, workspaceId, projectId);
@@ -2596,7 +2598,7 @@ async function polishFresh(projectId: string, report: PolishReport | null | unde
   const locked = await sql<{ id: string; changed: boolean }[]>`
     SELECT s.id, (s.updated_at > ${report.at}::timestamptz OR t.created_at > ${report.at}::timestamptz OR t.finished_at > ${report.at}::timestamptz) AS changed
     FROM studio_scenes s JOIN studio_takes t ON t.id = s.selected_take_id AND t.status = 'READY'
-    WHERE s.project_id = ${projectId} AND s.shot_approved_at IS NOT NULL ORDER BY s.position`;
+    WHERE s.project_id = ${projectId} AND s.shot_approved_at IS NOT NULL AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY s.position`;
   if (locked.length !== report.sync.shots.length || locked.some((row, index) => row.id !== report.sync!.shots[index]!.sceneId || row.changed)) return false;
   const [mv] = await sql<{ updatedAudio: boolean }[]>`SELECT (mix_rendered_at > ${report.at}::timestamptz) AS updated_audio FROM mv_projects WHERE project_id = ${projectId}`;
   return !mv?.updatedAudio;

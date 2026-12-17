@@ -69,7 +69,7 @@ type SceneRow = CutScene & { edits: unknown };
 async function scenesFor(projectId: string, stage: AutoStage): Promise<SceneRow[]> {
   const rows = await sql<{ id: string; position: number; durationSec: string | number; lipSync: boolean; transition: string; transitionMode: string; edits: unknown; locked: boolean }[]>`
     SELECT id, position, duration_sec, lip_sync, transition, transition_mode, edits, (shot_approved_at IS NOT NULL) AS locked
-    FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
+    FROM studio_scenes WHERE project_id = ${projectId} AND COALESCE(edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY position`;
   return rows.filter((row) => stage !== 'MASTER' || row.locked).map((row) => ({ id: row.id, position: row.position, durationSec: Number(row.durationSec), lipSync: row.lipSync, transition: row.transition, transitionMode: row.transitionMode, edits: row.edits }));
 }
 
@@ -245,7 +245,7 @@ export async function removeTransitions(auth: AuthContext, workspaceId: string, 
 export async function syncCameraHits(projectId: string, sceneId: string, edits: ClipEdits): Promise<ClipEdits> {
   if (!edits.camera.some((move) => move.sync !== 'free')) return edits;
   try {
-    const rows = await sql<{ id: string; durationSec: string | number }[]>`SELECT id, duration_sec FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
+    const rows = await sql<{ id: string; durationSec: string | number }[]>`SELECT id, duration_sec FROM studio_scenes WHERE project_id = ${projectId} AND COALESCE(edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY position`;
     let start = 0;
     for (const row of rows) {
       if (row.id === sceneId) break;

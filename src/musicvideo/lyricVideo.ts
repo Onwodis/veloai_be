@@ -780,7 +780,7 @@ export async function refreshSceneLyrics(projectId: string): Promise<number> {
     const context = await songContext(projectId, { analyse: false });
     if (!context.lines.length) return 0;
     const scenes = await sql<{ id: string; durationSec: number; lyric: string | null; approvedAt: Date | null; position: number }[]>`
-      SELECT id, duration_sec, lyric, approved_at, position FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
+      SELECT id, duration_sec, lyric, approved_at, position FROM studio_scenes WHERE project_id = ${projectId} AND COALESCE(edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY position`;
     const inVideo = scenes.some((scene) => scene.approvedAt) ? scenes.filter((scene) => scene.approvedAt) : scenes;
     const starts = sceneStarts(inVideo.map((scene) => ({ ...scene, durationSec: Number(scene.durationSec) })) as never);
     let changed = 0;

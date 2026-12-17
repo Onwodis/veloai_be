@@ -415,7 +415,7 @@ export async function polishProject(projectId: string, songKey: string): Promise
     const scenes = await sql<(SceneRow & { takeKey: string | null; transitionMode: string })[]>`
       SELECT s.*, t.video_key AS take_key FROM studio_scenes s
       LEFT JOIN studio_takes t ON t.id = s.selected_take_id AND t.status = 'READY'
-      WHERE s.project_id = ${projectId} AND s.shot_approved_at IS NOT NULL ORDER BY s.position`;
+      WHERE s.project_id = ${projectId} AND s.shot_approved_at IS NOT NULL AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb ORDER BY s.position`;
     const song = await songOnTimeline(projectId, songKey, dir);
     const report: PolishReport = { at: new Date().toISOString(), bpm: song.bpm, beatCount: song.beats.length, scenes: scenes.length, snapped: [], transitions: [], flops: [], totalSeconds: 0 };
 

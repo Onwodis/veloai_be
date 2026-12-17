@@ -25,7 +25,7 @@ import { logger } from '../utils/logger.js';
 import { ENGINE_NAME, hideEngine } from '../utils/engineName.js';
 import { sceneStarts } from './assemble.js';
 import { clampText, grooveKind, lipSafeShot, LOOKS, SHOTS } from './cinema.js';
-import { parseEdits, type ClipEdits } from './clipEdits.js';
+import { overlayOf, parseEdits, type ClipEdits } from './clipEdits.js';
 import { analyzeIdentity as runIdentity, planScenes } from './director.js';
 import * as fal from './fal.js';
 import { assemblyRunning, enqueueAssembly, enqueueTake, pauseInterruptedAssembly } from './queue.js';
@@ -1140,6 +1140,19 @@ export async function setClipEdits(auth: AuthContext, workspaceId: string, proje
   await access(auth, workspaceId, true);
   const project = await loadProject(workspaceId, projectId);
   assertEditable(project);
+  // Overlay (music video): shown over another scene of this video, which is not itself an overlay; a scene
+  // that has overlays on it stays in the sequence. Cut to fit when it is saved: it comes in before it goes.
+  if (edits.overlay) {
+    if (project.kind !== 'MUSIC_VIDEO') throw AppError.badRequest('Only music video scenes can show over another scene.');
+    if (edits.overlay.on === sceneId) throw AppError.badRequest('A scene cannot show over itself.');
+    const rows = await sql<{ id: string; position: number; edits: unknown }[]>`SELECT id, position, edits FROM studio_scenes WHERE project_id = ${projectId}`;
+    const target = rows.find((row) => row.id === edits.overlay!.on);
+    if (!target) throw AppError.badRequest('The scene to show over is not in this video any more.');
+    if (overlayOf(target.edits)) throw AppError.badRequest('That scene is itself shown over another one: pick a scene in the sequence.');
+    const carrying = rows.filter((row) => overlayOf(row.edits)?.on === sceneId);
+    if (carrying.length) throw AppError.badRequest(`Other scenes are shown over this one (${carrying.map((row) => `#${row.position + 1}`).join(', ')}): put them back in the sequence first.`);
+    if (edits.overlay.until <= edits.overlay.at + 0.2) edits = { ...edits, overlay: { ...edits.overlay, until: +(edits.overlay.at + 0.5).toFixed(2) } };
+  }
   // Music videos: camera moves synced to the song (kick / beat / bar) get their hits from the timeline.
   if (project.kind === 'MUSIC_VIDEO' && edits.camera.some((move) => move.sync !== 'free')) {
     edits = await (await import('../musicvideo/autoTransitions.js')).syncCameraHits(projectId, sceneId, edits);
@@ -1261,7 +1274,7 @@ export async function assemble(auth: AuthContext, workspaceId: string, projectId
   const scenes = await sql<(SceneRow & { takeDuration: number | null; takeStatus: string | null })[]>`
     SELECT s.*, t.duration_sec AS take_duration, t.status AS take_status FROM studio_scenes s
     LEFT JOIN studio_takes t ON t.id = s.selected_take_id
-    WHERE s.project_id = ${projectId} AND (${project.kind} <> 'MUSIC_VIDEO' OR s.shot_approved_at IS NOT NULL)
+    WHERE s.project_id = ${projectId} AND (${project.kind} <> 'MUSIC_VIDEO' OR s.shot_approved_at IS NOT NULL) AND COALESCE(s.edits -> 'overlay', 'null'::jsonb) = 'null'::jsonb
     ORDER BY s.position`;
   if (scenes.length === 0) throw AppError.badRequest('Add scenes and generate takes first.');
   const missing = scenes.filter((scene) => scene.takeStatus !== 'READY').map((scene) => scene.position + 1);
