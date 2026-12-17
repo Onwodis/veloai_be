@@ -195,7 +195,10 @@ export async function sceneCasts(
   /** The outfit (from the character's costumes) a person wears in a scene: the one it names, else their first. */
   const outfitFor = (character: CharacterRow, scene: { costume?: string | null; description?: string | null }): Costume | undefined => {
     const words = `${scene.costume ?? ''} ${scene.description ?? ''}`.toLowerCase();
-    const named = (character.costumes ?? []).find((costume) => costume.name.trim().length >= 3 && words.includes(costume.name.trim().toLowerCase()));
+    const looks = [...(character.costumes ?? [])].sort((a, b) => b.name.length - a.name.length);
+    // Picked for this scene ("Name: Look", the scene editor / the character tab), else a look named in its words.
+    const picked = looks.find((costume) => words.includes(`${character.name}: ${costume.name}`.toLowerCase()));
+    const named = picked ?? looks.find((costume) => costume.name.trim().length >= 3 && words.includes(costume.name.trim().toLowerCase()));
     return named ?? character.costumes?.[0];
   };
   // Costume photos, by asset id (only this project's ready photos).

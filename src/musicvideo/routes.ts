@@ -426,6 +426,12 @@ musicVideoRouter.post('/:projectId/sets/:setId/picture', validate({ params: setP
   const { workspaceId, projectId, setId } = p(res, setParams);
   return sets.generateSetPicture(requireAuth(req), workspaceId, projectId, setId, validBody(req, setPictureBody));
 }));
+/* Costume ideas from the stylist (free): { brief? } ("all white", "epic", the costume to improve) → four looks to pick from. */
+const costumeIdeasBody = z.strictObject({ brief: z.string().trim().max(800).optional() });
+musicVideoRouter.post('/:projectId/characters/:characterId/costume-ideas', validate({ params: characterParams, body: costumeIdeasBody }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return characterLook.costumeIdeas(requireAuth(req), workspaceId, projectId, characterId, validBody(req, costumeIdeasBody));
+}));
 musicVideoRouter.post('/:projectId/characters/:characterId/consent', validate({ params: characterParams }), send(async (req, res) => {
   const { workspaceId, projectId, characterId } = p(res, characterParams);
   return { project: await director.consentCharacter(requireAuth(req), workspaceId, projectId, characterId, req.ip ?? null) };

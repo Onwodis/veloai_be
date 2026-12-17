@@ -260,6 +260,8 @@ export interface TakeSpec {
   venue?: string | undefined;
   /** Music videos: what the cast wears in this scene, word for word (never trimmed from a prompt). */
   wardrobe?: string | undefined;
+  /** The location reference is a made design of the set (Venues & props): its layout, never its rendering. */
+  venueDesign?: boolean | undefined;
   /** Photos of the cast's outfits (music videos): wardrobe-only references for the first frame. */
   wardrobeKeys?: string[] | undefined;
   /** Lip-synced shots: how the singer really sings, studied from their own videos (mouth, brows, head). */

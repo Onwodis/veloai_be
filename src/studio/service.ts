@@ -37,6 +37,7 @@ import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
 import { artistAbsent } from '../musicvideo/impliedCast.js';
+import { setRows, setsForScene, type SetRow } from '../musicvideo/setPick.js';
 import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
@@ -884,15 +885,26 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     };
   };
 
+  // Venues & props (the VENUES stage): a scene's venue (picked, else the first @venue in its words) and the
+  // props it names with @Name. A made venue picture is a design of the set: it guides the first frame's place,
+  // and is never animated as the shot itself.
+  const setList: SetRow[] = project.kind === 'MUSIC_VIDEO' ? await setRows(projectId).catch(() => []) : [];
+  const propsLine = (props: SetRow[]): string =>
+    props.length ? ` Props in the shot, exactly as described: ${props.map((prop) => `${prop.name} (${prop.description.trim().slice(0, 180) || 'as named'})`).join('; ')}.` : '';
   const specs = wanted.map((scene) => {
     const cast = casts.get(scene.id);
+    const picks = setList.length ? setsForScene(scene, setList) : { venue: undefined, props: [] as SetRow[] };
+    const venueSet = picks.venue;
+    const venuePhoto = venueSet?.photoAssetId ? byId.get(venueSet.photoAssetId)?.key : undefined;
+    const venueText = venueSet ? `${venueSet.name}${venueSet.description.trim() ? `: ${venueSet.description.trim()}` : ''}`.slice(0, 200) : undefined;
     if (cast) {
       const ownPhoto = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
       // Borrowed only when the keyframe model composes the cast into it (otherwise it would be the frame itself).
-      const borrowed = !ownPhoto && settings.models.keyframe.enabled ? venuePhotos.get(venueOf(scene)) : undefined;
+      const borrowed = !ownPhoto && settings.models.keyframe.enabled ? (venuePhoto ?? venuePhotos.get(venueOf(scene))) : undefined;
       const sceneKey = ownPhoto ?? borrowed;
       const set = setOf(scene);
-      const venue = set.venue ?? (scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined);
+      const venue = venueText ?? set.venue ?? (scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined);
+      const venueDesign = Boolean(venueSet?.generated && sceneKey && sceneKey === venuePhoto);
       // Each person's locked look for the whole video outranks the venue's costume (both hold the outfit steady).
       const wardrobe = cast.wardrobeLocked ? cast.wardrobe : (set.wardrobe ?? cast.wardrobe);
       if (scene.lipSync && !music) throw AppError.badRequest(`Scene ${scene.position + 1} is lip-synced: upload the song first.`);
@@ -914,7 +926,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         musicVideo: true,
         description: scene.description,
         // The characters' moves, woven in as human performance direction.
-        prompt: withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference),
+        prompt: withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference) + propsLine(picks.props),
         shot: scene.shot,
         durationSec: scene.durationSec,
         featuresSubject: cast.referenceKeys.length > 0,
@@ -926,6 +938,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         sceneKey,
         // The cast is drawn into the venue photo (their own or the venue's): the place from it, no person.
         ...(sceneKey && cast.referenceKeys.length > 0 ? { sceneIsVenue: true } : {}),
+        ...(venueDesign ? { venueDesign: true } : {}),
         ...(venue ? { venue } : {}),
         ...(wardrobe ? { wardrobe } : {}),
         // The outfit photos only dress the cast when the scene wears the locked looks (not its own change of clothes).
@@ -957,7 +970,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       };
       return { scene, spec, cost: takeCost(settings, spec) };
     }
-    const sceneKey = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
+    // A real venue photo can be the shot's own first frame; a made one only lends its words (never animated).
+    const sceneKey = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean) ?? (venueSet && !venueSet.generated ? venuePhoto : undefined);
     // A music video scene whose words keep the artist out (a flashback to their birth, someone else's story)
     // never falls back on the artist's likeness.
     const keptOut = project.kind === 'MUSIC_VIDEO' && artistAbsent(`${scene.prompt ?? ''}\n${scene.description}`);
@@ -972,7 +986,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       kind: project.kind,
       aspect: project.aspect,
       description: replaceMe(scene.description),
-      prompt: withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference),
+      prompt: withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference) + propsLine(picks.props) + (venueText ? ` Location: ${venueText}.` : ''),
       shot: scene.shot,
       durationSec: scene.durationSec,
       featuresSubject,

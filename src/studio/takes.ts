@@ -122,7 +122,7 @@ export async function referenceUrl(key: string): Promise<string> {
 const KEYFRAME_REFERENCES = 5;
 
 /** Tells the keyframe model what each reference image is, in the order they are given. */
-export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean; outfits?: number }): string {
+export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean; outfits?: number; design?: boolean }): string {
   if (!input.photos) return '';
   // Outfit photos come last: wardrobe only (never a face, body, place or light).
   const outfits = (first: number): string =>
@@ -134,7 +134,9 @@ export function keyframeGuide(input: { place: boolean; venue: boolean; photos: n
   if (input.place) {
     parts.push(
       input.venue
-        ? `Reference image 1 is a real photo of the location: take the place, set, props and light from it and draw the cast into it; take no person from it.`
+        ? input.design
+          ? `Reference image 1 is a design picture of the set: build the shot in that place (its layout, architecture, set pieces, props, colours and light), draw the cast into it and render everything as a real photograph (never copy the picture's own rendering); take no person from it.`
+          : `Reference image 1 is a real photo of the location: take the place, set, props and light from it and draw the cast into it; take no person from it.`
         : `Reference image 1 is the scene photo the creator gave: follow its place, composition and light.`,
     );
     next = 2;
@@ -459,7 +461,7 @@ export async function runTake(takeId: string): Promise<void> {
           const photos = cast.slice(0, room - still.length - outfits.length);
           const references = [...(captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still]), ...outfits];
           const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured, outfits: outfits.length });
+          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured, outfits: outfits.length, design: Boolean(spec.venueDesign) });
           const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, referenceGuide: guide }), image_urls: urls });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           usedKeyframeModel = true;

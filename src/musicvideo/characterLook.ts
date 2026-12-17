@@ -259,3 +259,66 @@ export async function createCharacterLook(auth: AuthContext, workspaceId: string
   return { estimate: { tokens: total }, project: await view(auth, workspaceId, projectId) };
 }
 
+
+/* ------------------------------------------------------------------ costume ideas */
+
+const IdeasSchema = z.object({
+  ideas: z
+    .array(
+      z.object({
+        name: z.string().describe('A short look name (2-4 words), e.g. "Ivory Monochrome".'),
+        description: z
+          .string()
+          .describe(
+            'The outfit top to bottom so an image model reproduces it exactly: each garment with its cut, fit, fabric and exact colour, how the pieces layer and combine, ' +
+              'real designers or brands where they fit (e.g. "Bottega Veneta intrecciato leather overshirt"), 25-60 words, no body or sexual words.',
+          ),
+        palette: z.string().describe('The colour palette in 2-5 named colours.'),
+        accessories: z.string().describe('Jewellery, bags, eyewear, headwear with brands; "none" when the look is cleaner without.'),
+        footwear: z.string().describe('Shoes with brand and model.'),
+      }),
+    )
+    .min(3)
+    .max(4),
+});
+
+const IDEAS_SYSTEM =
+  "You are a celebrity music-video stylist (the stylist behind the biggest Afrobeats, R&B, hip-hop and pop videos). Turn the creator's idea for a costume into 4 distinct, mind-blowing yet wearable looks " +
+  'for this person, true to the song, the video and the person (their age, build, persona and heritage). Keep the idea: "all white" stays all white (play with textures, layers, tonal whites, ' +
+  'a single metal accent); "epic" becomes something cinematic and iconic; a traditional outfit stays traditional, elevated. Name real designers and brands where they fit, from luxury to streetwear and ' +
+  'African designers (Orange Culture, Lisa Folawiyo, Thebe Magugu, Maison ARTC, Kenneth Ize…). Describe each look precisely garment by garment (cut, fabric, exact colour, how it is worn) so an image model ' +
+  'draws exactly that. Tasteful and confident, never explicit. Never earrings, piercings or tattoos unless the creator asked for them.';
+
+/**
+ * Four costume concepts from the stylist (free: a text answer). `brief`: what the creator wants ("all white",
+ * "epic", the current costume to improve); without one, looks for the video as a whole.
+ */
+export async function costumeIdeas(auth: AuthContext, workspaceId: string, projectId: string, characterId: string, input: { brief?: string | undefined }) {
+  await access(auth, workspaceId, true);
+  const { mv } = await load(workspaceId, projectId);
+  const character = await loadCharacter(projectId, characterId);
+  const text = [
+    `The person: ${describeCharacter(character)}`,
+    character.attributes?.persona ? `Persona: ${character.attributes.persona}` : '',
+    `The video: ${mv.genre ? `${mv.genre}. ` : ''}${mv.vision.trim().slice(0, 600)}`,
+    `The creator's costume idea: ${input.brief?.trim() || 'looks for this video, from everyday-elevated to the showpiece'}`,
+    character.costumes.length ? `Looks they already have (give different ones): ${character.costumes.map((costume) => `${costume.name}: ${costume.description}`).join(' | ').slice(0, 1200)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  try {
+    const { data } = await parse('music-video', IdeasSchema, IDEAS_SYSTEM, [{ type: 'text', text }], { effort: 'low' });
+    return {
+      ideas: data.ideas.map((idea) => ({
+        name: idea.name.trim().slice(0, 80),
+        description: filterSafe(idea.description.trim()).slice(0, 800),
+        palette: idea.palette.trim().slice(0, 120),
+        accessories: /^none\b/i.test(idea.accessories.trim()) ? '' : idea.accessories.trim().slice(0, 300),
+        footwear: idea.footwear.trim().slice(0, 120),
+      })),
+    };
+  } catch (error) {
+    logger.warn({ err: error, characterId }, 'costume ideas unavailable');
+    throw new AppError(503, 'INTERNAL_ERROR', 'The stylist is not available right now. Try again in a minute.');
+  }
+}
