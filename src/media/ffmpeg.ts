@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import ffmpegStatic from 'ffmpeg-static';
 import ffprobeStatic from 'ffprobe-static';
+import { env } from '../config/env.js';
 
 export const FFMPEG = process.env['FFMPEG_PATH'] ?? (ffmpegStatic as unknown as string | null) ?? 'ffmpeg';
 export const FFPROBE = process.env['FFPROBE_PATH'] ?? ffprobeStatic.path ?? 'ffprobe';
@@ -85,8 +86,56 @@ export function ffmpegLog(args: string[]): Promise<string> {
   });
 }
 
-export function ffmpeg(args: string[], options?: RunOptions): Promise<string> {
-  return run(FFMPEG, ['-hide_banner', '-nostdin', '-y', ...(options?.onProgress || options?.onStats ? ['-progress', 'pipe:1', '-nostats'] : []), ...args], options);
+/*
+ * Memory guard: at most FFMPEG_MAX_PARALLEL ffmpeg processes per server process (the rest wait their turn,
+ * stopping early if their job is cancelled), each encoding with at most FFMPEG_THREADS threads. A render
+ * with every core and several renders at once had the server's memory run out and ffmpeg killed.
+ */
+let runningFfmpeg = 0;
+const waitingFfmpeg: (() => void)[] = [];
+
+function slot(signal: AbortSignal | undefined): Promise<void> {
+  if (runningFfmpeg < env.FFMPEG_MAX_PARALLEL) {
+    runningFfmpeg += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const go = (): void => {
+      signal?.removeEventListener('abort', stop);
+      runningFfmpeg += 1;
+      resolve();
+    };
+    const stop = (): void => {
+      const at = waitingFfmpeg.indexOf(go);
+      if (at >= 0) waitingFfmpeg.splice(at, 1);
+      reject(Object.assign(new Error('Stopped while waiting for ffmpeg'), { name: 'AbortError' }));
+    };
+    if (signal?.aborted) return stop();
+    signal?.addEventListener('abort', stop, { once: true });
+    waitingFfmpeg.push(go);
+  });
+}
+
+function release(): void {
+  runningFfmpeg = Math.max(0, runningFfmpeg - 1);
+  waitingFfmpeg.shift()?.();
+}
+
+/** "-threads 0" (every core) becomes the cap; an encode with no thread count gets it before its output. */
+function capThreads(args: string[]): string[] {
+  const threads = String(env.FFMPEG_THREADS);
+  const capped = args.map((arg, index) => (arg === '0' && args[index - 1] === '-threads' ? threads : arg));
+  if (capped.includes('-threads') || !capped.some((arg) => arg === '-c:v' || arg === '-vcodec')) return capped;
+  return [...capped.slice(0, -1), '-threads', threads, capped[capped.length - 1]!];
+}
+
+export async function ffmpeg(args: string[], options?: RunOptions): Promise<string> {
+  await slot(options?.signal);
+  try {
+    return await run(FFMPEG, ['-hide_banner', '-nostdin', '-y', ...(options?.onProgress || options?.onStats ? ['-progress', 'pipe:1', '-nostats'] : []), ...capThreads(args)], options);
+  } finally {
+    release();
+  }
 }
 
 export interface ProbeResult {

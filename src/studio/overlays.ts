@@ -16,7 +16,8 @@
  *
  * An overlay that is switched off (`enabled: false`) or whose scene is gone is left out.
  */
-import { overlayOf, parseEdits, type ClipEdits, type SceneOverlay } from './clipEdits.js';
+import { overlayLook, overlayOf, parseEdits, type ClipEdits, type SceneOverlay } from './clipEdits.js';
+import type { TextStyle } from '../media/textfx.js';
 import { sql } from './sql.js';
 
 /** A text card's take engine (musicvideo/textCard.ts CARD_ENGINE; not imported: that module pulls in the studio service). */
@@ -97,13 +98,36 @@ export function overlayWindow(overlay: SceneOverlay, sceneLength: number): { at:
   return until - at >= 0.2 ? { at, until } : null;
 }
 
-/** The scene's edits with its overlays' texts added (moved to when each comes in, cut off when it goes). */
+/** Where a text's centre sits on the frame (0-1): its dragged spot, else its row. */
+function textCentre(look: TextStyle): { x: number; y: number } {
+  if (look.x !== undefined && look.y !== undefined) return { x: look.x, y: look.y };
+  return { x: 0.5, y: look.position === 'top' ? 0.12 : look.position === 'middle' ? 0.5 : look.position === 'lower-third' ? 0.76 : 0.9 };
+}
+
+/**
+ * The scene's edits with its overlays' texts added (moved to when each comes in, cut off when it goes).
+ * An overlay shown as an inset or a window keeps its words inside its box: each text's place and size
+ * are mapped into the box (as the monitor draws them).
+ */
 export function withOverlayTexts(edits: ClipEdits, overlays: readonly OverlayClip[], sceneLength: number): ClipEdits {
   const added = overlays.flatMap((clip) => {
     const window = overlayWindow(clip.overlay, sceneLength);
     if (!window) return [];
+    const boxed = clip.overlay.style === 'pip' || clip.overlay.style === 'window';
+    const frame = { width: 1920, height: 1080 };
+    const box = boxed ? overlayBox(clip, frame) : null;
     return clip.edits.texts
-      .map((text) => ({ ...text, id: `ov-${clip.sceneId.slice(0, 8)}-${text.id}`.slice(0, 40), start: +(text.start + window.at).toFixed(3), end: +Math.min(text.end + window.at, window.until).toFixed(3) }))
+      .map((text) => {
+        const moved = { ...text, id: `ov-${clip.sceneId.slice(0, 8)}-${text.id}`.slice(0, 40), start: +(text.start + window.at).toFixed(3), end: +Math.min(text.end + window.at, window.until).toFixed(3) };
+        if (!box) return moved;
+        const look = overlayLook(text);
+        const centre = textCentre(look);
+        const left = (box.x + box.border) / frame.width;
+        const top = (box.y + box.border) / frame.height;
+        const width = box.width / frame.width;
+        const height = box.height / frame.height;
+        return { ...moved, look: { ...look, x: +(left + centre.x * width).toFixed(4), y: +(top + centre.y * height).toFixed(4), size: Math.max(0.3, +(look.size * width).toFixed(3)) } };
+      })
       .filter((text) => text.end - text.start >= 0.1);
   });
   return added.length ? { ...edits, texts: [...edits.texts, ...added] } : edits;

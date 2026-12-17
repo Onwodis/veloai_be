@@ -156,6 +156,10 @@ const envSchema = z
     /** Run the media worker inside the API process (simplest for local dev). */
     MEDIA_WORKER_INLINE: booleanish.default(true),
     MEDIA_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(8).default(1),
+    /** ffmpeg processes one server process runs at once (more wait their turn): keeps a busy worker inside its memory. */
+    FFMPEG_MAX_PARALLEL: z.coerce.number().int().min(1).max(16).default(3),
+    /** Encoder threads per ffmpeg ("all cores" multiplied memory per render and got renders killed for memory). */
+    FFMPEG_THREADS: z.coerce.number().int().min(1).max(32).default(4),
 
     /** Public web origin used in emailed links. Defaults to the first CORS origin. */
     WEB_APP_URL: z.url().optional(),

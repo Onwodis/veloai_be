@@ -1053,6 +1053,23 @@ export async function updateCharacter(auth: AuthContext, workspaceId: string, pr
       media_asset_ids = ${media}::uuid[], profile = ${input.profile ?? current.profile}, prompt = ${input.prompt ?? current.prompt},
       reference_keys = ${mediaChanged ? [] : current.referenceKeys}::text[], approved_at = NULL, updated_at = now()
     WHERE id = ${characterId}`;
+  // Scenes pick a look as "Name: Look" (wardrobe, scripts with @): a renamed look or person keeps its picks.
+  const name = input.name ?? current.name;
+  const renames = (input.costumes ?? [])
+    .map((costume) => {
+      const before = current.costumes.find((item) => item.id && item.id === costume.id);
+      return before && (before.name !== costume.name || current.name !== name) ? { from: `${current.name}: ${before.name}`, to: `${name}: ${costume.name}` } : null;
+    })
+    .filter((rename): rename is { from: string; to: string } => Boolean(rename && rename.from !== rename.to));
+  for (const rename of renames) {
+    await sql`
+      UPDATE studio_scenes SET
+        costume = replace(costume, ${rename.from}, ${rename.to}),
+        description = replace(description, ${rename.from}, ${rename.to}),
+        prompt = replace(prompt, ${rename.from}, ${rename.to}),
+        updated_at = now()
+      WHERE project_id = ${projectId} AND (costume LIKE ${`%${rename.from}%`} OR description LIKE ${`%${rename.from}%`} OR prompt LIKE ${`%${rename.from}%`})`;
+  }
   await touch(projectId);
   return view(auth, workspaceId, projectId);
 }
