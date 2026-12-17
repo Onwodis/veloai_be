@@ -47,6 +47,9 @@ export type TextOverlay = z.infer<typeof textOverlaySchema>;
  * playing sequence (sceneStarts skips it; the sequence queries leave it out) and is composited onto its
  * scene by the export and the final cut (studio/overlays.ts).
  */
+export const OVERLAY_STYLES = ['full', 'pip', 'window', 'split', 'band', 'double', 'vignette'] as const;
+export type OverlayStyle = (typeof OVERLAY_STYLES)[number];
+
 export const sceneOverlaySchema = z.strictObject({
   /** The scene it shows over. */
   on: z.uuid(),
@@ -63,6 +66,14 @@ export const sceneOverlaySchema = z.strictObject({
   fade: z.number().min(0).max(2).default(0.3),
   /** Off: kept as an overlay but not shown. */
   enabled: z.boolean().default(true),
+  /**
+   * How it sits over the scene: full frame, picture-in-picture (a framed inset in a corner), a centred
+   * framed window, one half of the screen (split), a cinematic band across the middle, a double exposure
+   * (dreamy, screen-like blend) or a soft vignette (an oval that fades into the scene).
+   */
+  style: z.enum(OVERLAY_STYLES).default('full'),
+  /** Picture-in-picture corner (split: left side for tl / bl, right side otherwise). */
+  corner: z.enum(['tl', 'tr', 'bl', 'br']).default('tr'),
 });
 export type SceneOverlay = z.infer<typeof sceneOverlaySchema>;
 

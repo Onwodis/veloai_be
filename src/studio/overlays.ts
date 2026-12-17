@@ -9,6 +9,10 @@
  *              `clear` its dark background drops out (a text card with `clear` shows only its words, so its
  *              background picture is not composited at all)
  *   blur       the scene underneath blurred while the overlay shows (`blur`, 0–1)
+ *   style      where and how it sits (overlayBox): full frame; picture-in-picture (a framed inset in a
+ *              corner); a centred framed window; one half of the screen; a cinematic band across the
+ *              middle (hairlines above and below); a double exposure (its dark parts drop out, colour
+ *              muted: a dreamy blend); a soft vignette (an oval that fades into the scene)
  *
  * An overlay that is switched off (`enabled: false`) or whose scene is gone is left out.
  */
@@ -76,6 +80,35 @@ export function withOverlayTexts(edits: ClipEdits, overlays: readonly OverlayCli
 /** True when the overlay's picture is composited (a clear text card only adds its words). */
 export const overlayHasPicture = (clip: OverlayClip): boolean => Boolean(clip.takeKey) && !(clip.card && clip.overlay.clear);
 
+/** Where the overlay's picture sits on the frame (even sizes, as the encoders need) and its frame line. */
+export function overlayBox(clip: OverlayClip, frame: { width: number; height: number }): { width: number; height: number; x: number; y: number; border: number; band: boolean } {
+  const even = (value: number): number => Math.max(2, Math.round(value / 2) * 2);
+  const { width: W, height: H } = frame;
+  const border = Math.max(2, Math.round(Math.min(W, H) / 270));
+  const corner = clip.overlay.corner;
+  switch (clip.overlay.style) {
+    case 'pip': {
+      const width = even(W * 0.34);
+      const height = even(H * 0.34);
+      const margin = Math.round(Math.min(W, H) * 0.045);
+      return { width, height, x: corner.endsWith('l') ? margin : W - width - margin - 2 * border, y: corner.startsWith('t') ? margin : H - height - margin - 2 * border, border, band: false };
+    }
+    case 'window': {
+      const width = even(W * 0.62);
+      const height = even(H * 0.62);
+      return { width, height, x: Math.round((W - width) / 2) - border, y: Math.round((H - height) / 2) - border, border, band: false };
+    }
+    case 'split':
+      return { width: even(W / 2), height: even(H), x: corner.endsWith('l') ? 0 : W - even(W / 2), y: 0, border: 0, band: false };
+    case 'band': {
+      const height = even(H * 0.42);
+      return { width: even(W), height, x: 0, y: Math.round((H - height) / 2) - border, border, band: true };
+    }
+    default:
+      return { width: even(W), height: even(H), x: 0, y: 0, border: 0, band: false };
+  }
+}
+
 /** Input options for an overlay's take: from its trim-in, just the seconds it shows. */
 export function overlayInput(clip: OverlayClip, file: string, sceneLength: number): string[] {
   const window = overlayWindow(clip.overlay, sceneLength);
@@ -120,17 +153,24 @@ export function overlayGraph(
     const length = until - at;
     const fade = Math.min(clip.overlay.fade, length / 2);
     const picture = next();
+    const box = overlayBox(clip, frame);
+    const style = clip.overlay.style;
     graph.push(
       `${input}` +
         [
           ...(clip.edits.speed !== 1 ? [`setpts=PTS/${clip.edits.speed.toFixed(3)}`] : []),
-          `scale=${frame.width}:${frame.height}:force_original_aspect_ratio=increase:flags=lanczos`,
-          `crop=${frame.width}:${frame.height}`,
+          `scale=${box.width}:${box.height}:force_original_aspect_ratio=increase:flags=lanczos`,
+          `crop=${box.width}:${box.height}`,
           'setsar=1',
           `fps=${frame.fps}`,
+          // Double exposure: colour muted, a little lifted; vignette: the edges fall to black (keyed out below).
+          ...(style === 'double' ? ['hue=s=0.55', 'eq=contrast=1.08'] : []),
+          ...(style === 'vignette' ? ['vignette=angle=PI/3.2'] : []),
           'format=rgba',
-          // Transparent background: the dark ground drops out, what is lit stays.
-          ...(clip.overlay.clear ? ['colorkey=0x000000:0.16:0.12'] : []),
+          // Transparent background: the dark ground drops out, what is lit stays (double exposure: much more of it).
+          ...(style === 'double' ? ['colorkey=0x000000:0.34:0.3'] : style === 'vignette' ? ['colorkey=0x000000:0.12:0.28'] : clip.overlay.clear ? ['colorkey=0x000000:0.16:0.12'] : []),
+          // A fine light frame round an inset / window, hairlines above and below a band.
+          ...(box.border ? [box.band ? `pad=${box.width}:${box.height + 2 * box.border}:0:${box.border}:color=white@0.82` : `pad=${box.width + 2 * box.border}:${box.height + 2 * box.border}:${box.border}:${box.border}:color=white@0.88`] : []),
           ...(clip.overlay.opacity < 0.999 ? [`colorchannelmixer=aa=${clip.overlay.opacity.toFixed(3)}`] : []),
           ...(fade > 0.02 ? [`fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1`, `fade=t=out:st=${Math.max(0, length - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1`] : []),
           `trim=duration=${length.toFixed(3)}`,
@@ -139,7 +179,7 @@ export function overlayGraph(
         picture,
     );
     const merged = next();
-    graph.push(`${current}${picture}overlay=eof_action=pass:format=auto:${enable}${merged}`);
+    graph.push(`${current}${picture}overlay=x=${box.x}:y=${box.y}:eof_action=pass:format=auto:${enable}${merged}`);
     current = merged;
   });
   graph.push(`${current}format=yuv420p,setsar=1${out}`);
