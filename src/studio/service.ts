@@ -35,7 +35,7 @@ import { getVideoModelSettings, withModelPicks } from './videoModels.js';
 import { familyOf, lessonsForShot } from './lessons.js';
 import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
-import { fillImpliedCast, sceneCasts, type SceneCast } from '../musicvideo/cast.js';
+import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
 import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
@@ -112,8 +112,6 @@ const iso = (value: Date | null): string | null => (value ? value.toISOString() 
 
 /** Words that say nothing about which place it is ("the", "at", "night"…), ignored when matching places. */
 const VENUE_FILLER = new Set(['the', 'and', 'with', 'for', 'from', 'inside', 'outside', 'near', 'room', 'area', 'scene', 'same', 'night', 'day', 'evening', 'morning', 'interior', 'exterior']);
-/** The script changes the clothes on purpose: the scene keeps its own wardrobe. */
-const WARDROBE_CHANGE = /(chang(?:e|es|ed|ing) (?:into|clothes|outfits?|costumes?)|new (?:outfit|look|clothes)|different (?:outfit|clothes|costume)|wardrobe change|costume change|now wear(?:s|ing))/i;
 
 /**
  * What the project view needs from a take: no full generation spec and no stored
@@ -893,7 +891,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       const sceneKey = ownPhoto ?? borrowed;
       const set = setOf(scene);
       const venue = set.venue ?? (scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined);
-      const wardrobe = set.wardrobe ?? cast.wardrobe;
+      // Each person's locked look for the whole video outranks the venue's costume (both hold the outfit steady).
+      const wardrobe = cast.wardrobeLocked ? cast.wardrobe : (set.wardrobe ?? cast.wardrobe);
       if (scene.lipSync && !music) throw AppError.badRequest(`Scene ${scene.position + 1} is lip-synced: upload the song first.`);
       const sceneStart = (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0);
       // Lip-sync audio covers the whole clip the model renders (it can run past the scene; trimmed at assembly).

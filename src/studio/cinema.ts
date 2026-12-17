@@ -92,13 +92,13 @@ export type Aspect = keyof typeof ASPECTS;
  * No "epic", no glow, no haze machines unless the scene asks for them.
  */
 export const REALISM =
-  'Real live-action footage from a professional shoot: true-to-life colour, a real lens with gentle falloff, light natural grain. ' +
-  'Real people with real imperfections: visible pores, uneven skin tone, small blemishes, moles, fine lines, slight under-eye shadows, flyaway hairs, a little shine on the skin, natural asymmetry of the face. ' +
-  'Real clothes with natural folds and fabric texture; a real location, dressed and lived in, with depth and detail.';
+  'Real live-action footage from a high-end shoot: true-to-life colour, real lens falloff, light grain. ' +
+  'Real people groomed for camera by a pro team (hair and make-up done) with real skin: pores, small marks, natural asymmetry, flyaway hairs; never airbrushed. ' +
+  'Well-fitted clothes with real fabric texture; an art-directed real location with depth.';
 
 /** REALISM in brief, for singing shots (their lip-sync guidance takes most of the prompt). */
 export const REALISM_SINGING =
-  'Real live-action footage of real people: skin with pores and small imperfections, moist eyes with real catchlights, flyaway hairs, real fabric; never smoothed, retouched or AI-looking.';
+  'Real live-action footage of real people, groomed for camera: skin with pores and small imperfections under professional make-up, moist eyes with real catchlights, flyaway hairs, real fabric; never smoothed, retouched or AI-looking.';
 
 /**
  * Production value: what separates a premium music video from a phone clip, at every camera energy
@@ -106,8 +106,43 @@ export const REALISM_SINGING =
  * "AI cinematic" look, just a crew that knows its job.
  */
 export const PRODUCTION_VALUE =
-  'Premium music-video production: cinema camera and prime lenses, tack-sharp eyes, rich detail, deep blacks and controlled highlights, ' +
-  'motivated light from real sources (a key that sculpts the face, a rim that separates it), a composed frame with depth in an art-directed real location.';
+  'High-budget music-video production: cinema camera and primes, tack-sharp eyes, deep blacks, motivated light (a key that sculpts the face, a rim that separates it), ' +
+  'a composed frame with depth, a styling team’s polish (immaculate wardrobe, camera-ready hair and make-up, polished jewellery) and a rich, expensive grade.';
+
+/**
+ * Production design per place: what a top production designer builds there, so the background is
+ * breathtaking rather than ordinary, while staying a real, physically built set (nothing fantastical
+ * unless the script asks for it).
+ */
+const SET_BY_PLACE: { test: RegExp; set: string }[] = [
+  { test: /\b(club|party|parties|lounge|bar|nightlife|dance ?floor|owambe|celebration|wedding|reception|birthday)\b/, set: 'mirrored columns and a backlit bar of glowing bottles, a canopy of warm practical bulbs, coloured beams cutting through light haze, a polished floor mirroring it all, lavish floral or gold décor' },
+  { test: /\b(concert|stage|show|arena|festival|crowd|gig)\b/, set: 'a towering stage rig with LED walls and light towers, shafts of light through haze, sparks or confetti in the air, a sea of crowd silhouettes and phone lights stretching away' },
+  { test: /\b(church|chapel|mosque|congregation|choir|cathedral)\b/, set: 'soaring stained glass throwing coloured shafts of light, rows of candles, carved wood and stone arches receding into depth, flowers on the altar' },
+  { test: /\b(beach|ocean|sea|lagoon|shore|island|waterfront|pool)\b/, set: 'a vast sky with sculpted clouds lit gold, glittering water, tall palm silhouettes, a styled cabana with flowing white drapes or a gleaming vintage convertible' },
+  { test: /\b(garden|park|field|farm|forest|meadow|flowers?|courtyard|compound|backyard|village|countryside)\b/, set: 'lush layered foliage and blooms framing the foreground, golden backlight through the leaves, lanterns or string lights, a styled centrepiece (a flower arch, a vintage car, a long dressed table)' },
+  { test: /\b(street|market|city|road|junction|bus ?stop|okada|keke|traffic|downtown|alley|estate|neighbourhood|neighborhood)\b/, set: 'neon signs and lit shopfronts stacked into the distance, rain-wet tarmac mirroring every light, a classic car parked in frame, layers of street life and steam' },
+  { test: /\b(car|bus|train|taxi|plane|danfo|jet)\b/, set: 'a luxury or classic interior with gleaming leather, chrome and paint, city lights streaking across the glass in reflections' },
+  { test: /\b(office|studio|salon|barber|shop|restaurant|cafe|café|canteen|kitchen)\b/, set: 'a designed interior: statement light fixtures, rich textures (velvet, brass, marble, warm wood), curated props and plants, depth through doorways and glass' },
+  { test: /\b(bedroom|living ?room|parlour|parlor|apartment|flat|home|house|room|hotel|suite|balcony|window|mansion|penthouse)\b/, set: 'a designer interior: floor-to-ceiling windows or a statement lamp, rich textures (linen, velvet, marble, wood), curated art and plants, a view or depth beyond' },
+];
+const DEFAULT_SET = 'a striking set with depth: foreground elements framing the people, a hero set piece in the midground, practical lights and rich textures receding into the background';
+
+/** The breathtaking (yet real) set for the place; `short`: the compact form for a crowded prompt. */
+export function productionDesign(input: Pick<PromptInput, 'scene' | 'place' | 'venue'>, short = false): string {
+  const text = `${input.venue ?? ''} ${input.place ?? ''} ${input.scene}`.toLowerCase();
+  const set = SET_BY_PLACE.find((item) => item.test.test(text))?.set ?? DEFAULT_SET;
+  return short
+    ? `Production design: breathtaking yet real, ${set.split(', ').slice(0, 3).join(', ')}; nothing ordinary or cheap-looking.`
+    : `Production design: breathtaking yet real and physically built, ${set}; every prop high-end and art-directed, nothing ordinary or cheap-looking.`;
+}
+
+/**
+ * The moving shot's look in one line (realism + production value together, so neither is trimmed away
+ * when the prompt is long): real people and real skin, polished by a top crew and a styling team.
+ */
+export const REAL_POLISH =
+  'Real live-action footage from a high-budget shoot by a top crew: cinema camera and primes, tack-sharp eyes, deep blacks, motivated light (a key that sculpts the face, a rim that separates it), a rich, expensive grade; ' +
+  'real people groomed by a styling team (camera-ready hair and make-up, immaculate fitted wardrobe, polished jewellery) with real skin, pores and flyaway hairs, never airbrushed; an art-directed real location with depth.';
 
 /** Subtle head and body turns are where generated footage breaks: keep the anatomy solid through them. */
 export const STABILITY =
@@ -350,7 +385,7 @@ const venueLine = (venue: string | undefined): string =>
 /** The costume held from scene to scene: never left for the model to invent. */
 const wardrobeLine = (wardrobe: string | undefined): string =>
   wardrobe
-    ? `Wardrobe, exactly as written: ${clampText(wardrobe, 320).replace(/\.$/, '')}. The same garments, colours, accessories, hair and make-up throughout; nothing added, removed or swapped.`
+    ? `Wardrobe, exactly as written: ${clampText(wardrobe, 360).replace(/\.$/, '')}. The same garments, colours, accessories, hair and make-up throughout; nothing added, removed or swapped; never the clothes seen in the reference photos.`
     : '';
 
 /** The singer's own way of singing, so the face moves like theirs (not a generic singer). */
@@ -492,7 +527,8 @@ export const LIP_SYNC =
   'Real singing performance for lip sync: face large in frame (head and shoulders at least a third of the frame height), well lit, toward the camera (at most a three-quarter view), ' +
   'mouth unobstructed (no microphone, hand or hair over the lips). The face is alive like a singer’s: brows lift and pinch with the phrasing, forehead lines and eye creases form and release, ' +
   'cheeks lift, nostrils flare on the breaths, the throat moves. The mouth opens only as much as the voice does: small on soft or conversational lines, wider only on belted, held notes, ' +
-  'resting or closed between phrases; never gaping or held open for the camera; the voice’s tension shows in the jaw, lips and eyes. Head and shoulders move with the phrasing.';
+  'resting or closed between phrases; never gaping or held open for the camera; the voice’s tension shows in the jaw, lips and eyes. Head and shoulders move with the phrasing. ' +
+  'Real articulation, exactly with the voice (never ahead or behind it): lips press fully shut on m, b and p, the top teeth touch the lower lip on f and v, lips round on o and oo, the tongue shows on th and l.';
 
 /**
  * Soft passages (humming, low choruses, "ooh"s, cool laid-back lines): a real
@@ -696,7 +732,8 @@ export function keyframePrompt(input: PromptInput): string {
     },
     { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
     { text: input.referenceGuide ?? '', keep: 0 },
-    { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 3 },
+    // Who each person is (the supporting cast's fixed traits too): outlasts the scenery when the prompt is long.
+    { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 8 },
     { text: `Shot: ${SHOTS[input.shot]}.`, keep: 0 },
     { text: `Scene: ${input.scene}`, keep: 0, scene: true },
     // The video keeps what the first frame draws: an instrument has to be built right here.
@@ -726,14 +763,17 @@ export function keyframePrompt(input: PromptInput): string {
     // The video keeps the first frame's orientation: faces toward the camera from the start.
     { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene, true) : '', keep: 0 },
     { text: drawn ? '' : backgroundStill(input), keep: 5 },
+    // The set is built to impress (never an ordinary room or street), and still real.
+    { text: drawn ? '' : productionDesign(input, Boolean(input.lipSync)), keep: 7 },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
     { text: lessonsLine(input.lessons), keep: 1 },
     {
       text: drawn
         ? 'The whole frame in that one consistent animated style (characters, sets and light alike), clean and polished, no text or logos.'
-        : 'Looks like an untouched frame from a premium music video shot on location: motivated light from real sources, true colour with rich contrast, tack-sharp focus on the eyes, real lens falloff, realistic skin with pores and small blemishes, flyaway hairs, real fabric texture, a real art-directed location with depth, no retouching, no glow, no text or logos.',
-      keep: drawn ? 0 : 1,
+        : 'A frame from a high-budget music video shot on location by a top crew: shaped, flattering key light with a rim, a rich cinematic grade with deep blacks, styled to perfection (camera-ready hair and make-up, pressed, fitted wardrobe, polished jewellery); tack-sharp eyes, real skin texture and flyaway hairs; no plastic retouching, no glow, no text or logos.',
+      // The glamour and polish of the whole frame: kept over the scenery when the prompt is long.
+      keep: drawn ? 0 : 6,
     },
   ]);
 }
@@ -914,7 +954,7 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.movement ? `Body movement: ${clampText(input.movement, input.lipSync ? 220 : 420)}` : '', keep: 8 },
     // Same outfit and same set as the first frame and as every other shot in this place (the first
     // frame carries them in full; here a compact reminder that outlasts the boilerplate).
-    { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 110 : 160).replace(/\.$/, '')}.` : '', keep: 10 },
+    { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 140 : 220).replace(/\.$/, '')}.` : '', keep: 10 },
     { text: venueLine(input.venue), keep: 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     // (A singing shot's lip-sync guidance already holds the face to the camera: only the continuity half.)
@@ -961,7 +1001,7 @@ export function motionPrompt(input: PromptInput): string {
         ? `${VISUAL_STYLES[input.visual!].look} Every frame keeps that one style; characters stay recognisable as the people in the references, with believable weight and acting.`
         : input.lipSync
           ? REALISM_SINGING
-          : REALISM,
+          : REAL_POLISH,
       // Real people with real skin is the standard every shot is judged on: it outlasts the boilerplate.
       keep: animated(input.visual) ? 0 : 10,
     },
@@ -983,10 +1023,13 @@ export function motionPrompt(input: PromptInput): string {
     // Natural is calm but crafted (never "no direction"); bold / wild on a lip-synced face stay face-safe.
     { text: input.energy ? (input.lipSync && input.energy !== 'natural' ? FACE_SAFE_ENERGY : CAMERA_ENERGY[input.energy]) : '', keep: 8 },
     // Premium production value at every energy, natural included (live action only); the glossy look on top when chosen.
-    { text: animated(input.visual) ? '' : PRODUCTION_VALUE, keep: 9 },
+    // (A moving shot has it in REAL_POLISH; a singing shot has the realism line, so it gets this too.)
+    { text: animated(input.visual) || !input.lipSync ? '' : PRODUCTION_VALUE, keep: 10 },
     { text: input.look === 'glossy' && !animated(input.visual) ? GLOSSY : '', keep: 9 },
     // A living world: after the production value so, at the same priority, it is the last of them cut.
     { text: backgroundLife(input), keep: 9 },
+    // The breathtaking set (the first frame builds it; this keeps it alive): last of the 9s to go.
+    { text: !animated(input.visual) && !input.lipSync ? productionDesign(input, true) : '', keep: 9 },
     // What went wrong before in this video: corrections the reviewer distilled (never more than 3).
     { text: lessonsLine(input.lessons), keep: 6 },
     { text: input.hook ? HOOK : '', keep: 0 },
