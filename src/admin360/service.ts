@@ -21,6 +21,8 @@ import type { RequestMeta } from '../services/securityEvent.service.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { sql } from '../studio/sql.js';
+import { uncache } from '../utils/hotCache.js';
+import { membershipKey } from '../services/workspace.service.js';
 import { listAll } from '../support/service.js';
 
 const DAY = 86_400_000;
@@ -382,6 +384,11 @@ async function purgeUser(userId: string): Promise<boolean> {
     await tx`DELETE FROM project_undo WHERE user_id = ${userId}`;
     await tx`DELETE FROM users WHERE id = ${userId}`;
   });
+  // The new owners' cached roles (services/workspace.service.ts) are dropped, so OWNER takes effect now.
+  for (const workspaceId of handOver) {
+    const members = await sql<{ userId: string }[]>`SELECT user_id FROM workspace_members WHERE workspace_id = ${workspaceId}`;
+    await uncache(...members.map((member) => membershipKey(workspaceId, member.userId)));
+  }
 
   // Stored files, after the rows are gone (best effort; the storage report shows anything left).
   const prefixes = [

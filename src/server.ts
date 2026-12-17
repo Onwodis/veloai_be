@@ -41,6 +41,8 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const PURGE_INTERVAL_MS = HOUR;
 const ACTIVITY_RETENTION_DAYS = 180;
+/** Sampled successful reads (polling, page loads) are only kept this long; changes and failures keep 180 days. */
+const READ_RETENTION_DAYS = 30;
 
 async function main(): Promise<void> {
   await Promise.all([connectDatabase(), connectRedis(), getDummyHash()]);
@@ -130,10 +132,21 @@ async function main(): Promise<void> {
   });
   scheduleJob({
     name: 'prune-activity-logs',
-    description: `Deletes request activity logs older than ${ACTIVITY_RETENTION_DAYS} days`,
-    intervalMs: 24 * HOUR,
+    description: `Deletes request activity logs: successful reads older than ${READ_RETENTION_DAYS} days, everything older than ${ACTIVITY_RETENTION_DAYS} days`,
+    // Every 6 hours and at boot: a once-a-day timer never fired on a server redeployed more often than daily
+    // (the table had grown to most of the database).
+    intervalMs: 6 * HOUR,
+    runOnBoot: true,
     run: async () => {
-      const { count } = await prisma.activityLog.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - ACTIVITY_RETENTION_DAYS * 24 * HOUR) } } });
+      const now = Date.now();
+      const { count } = await prisma.activityLog.deleteMany({
+        where: {
+          OR: [
+            { createdAt: { lt: new Date(now - ACTIVITY_RETENTION_DAYS * 24 * HOUR) } },
+            { action: 'READ', statusCode: { lt: 400 }, createdAt: { lt: new Date(now - READ_RETENTION_DAYS * 24 * HOUR) } },
+          ],
+        },
+      });
       return `${count} row(s) deleted`;
     },
   });

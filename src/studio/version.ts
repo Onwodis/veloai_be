@@ -10,9 +10,15 @@
  * The heavy song analysis (mv_projects.audio_analysis) is left out of the hash:
  * the views never show it.
  */
+import { cached } from '../utils/hotCache.js';
 import { sql } from './sql.js';
 
-export async function projectVersion(workspaceId: string, projectId: string): Promise<string | null> {
+/** Cached 2 s in Redis: several tabs / devices polling the same project share one hash. */
+export function projectVersion(workspaceId: string, projectId: string): Promise<string | null> {
+  return cached(`version:${workspaceId}:${projectId}`, 2, () => computeVersion(workspaceId, projectId));
+}
+
+async function computeVersion(workspaceId: string, projectId: string): Promise<string | null> {
   const [row] = await sql<{ version: string | null }[]>`
     SELECT md5(concat_ws('|',
       (SELECT to_jsonb(p)::text FROM studio_projects p WHERE p.id = ${projectId} AND p.workspace_id = ${workspaceId} AND p.deleted_at IS NULL),

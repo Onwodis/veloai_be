@@ -136,10 +136,24 @@ export async function access(auth: AuthContext, workspaceId: string, write: bool
   await requireMembership(auth.userId, workspaceId, write ? ['OWNER', 'EDITOR'] : undefined);
 }
 
+/**
+ * mv_projects columns read on every call: all but the song analysis (about 60 KB of beats, peaks and
+ * sections per song). It went out with every request that loads the project; the few places that need
+ * it read just the song they need (audioAnalysis, songmap, the renders).
+ */
+let mvColumns: string[] | null = null;
+async function mvColumnList(): Promise<string[]> {
+  mvColumns ??= (await sql<{ name: string }[]>`SELECT column_name AS name FROM information_schema.columns WHERE table_name = 'mv_projects' AND column_name <> 'audio_analysis' ORDER BY ordinal_position`).map((row) => row.name);
+  return mvColumns;
+}
+
 export async function load(workspaceId: string, projectId: string): Promise<{ project: ProjectRow; mv: MvRow }> {
-  const [project] = await sql<ProjectRow[]>`SELECT * FROM studio_projects WHERE id = ${projectId} AND workspace_id = ${workspaceId} AND kind = 'MUSIC_VIDEO' AND deleted_at IS NULL`;
+  const [[project], columns] = await Promise.all([
+    sql<ProjectRow[]>`SELECT * FROM studio_projects WHERE id = ${projectId} AND workspace_id = ${workspaceId} AND kind = 'MUSIC_VIDEO' AND deleted_at IS NULL`,
+    mvColumnList(),
+  ]);
   if (!project) throw AppError.notFound('Music video');
-  let [mv] = await sql<MvRow[]>`SELECT * FROM mv_projects WHERE project_id = ${projectId}`;
+  let [mv] = await sql<MvRow[]>`SELECT ${sql(columns)} FROM mv_projects WHERE project_id = ${projectId}`;
   // Music videos made in the old studio flow join the director at the first stage.
   if (!mv) [mv] = await sql<MvRow[]>`INSERT INTO mv_projects (project_id, workspace_id, vision) VALUES (${projectId}, ${workspaceId}, ${project.brief.style ?? ''}) RETURNING *`;
   return { project, mv: mv! };
@@ -2396,7 +2410,9 @@ export async function audioAnalysis(auth: AuthContext, workspaceId: string, proj
   const assetId = which === 'original' ? (mv.originalSongId ?? project.musicAssetId) : project.musicAssetId;
   const [asset] = assetId ? await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${assetId} AND status = 'READY'` : [];
   if (!asset) throw AppError.badRequest('Upload the song first.');
-  const cached = mv.audioAnalysis?.[asset.id];
+  // Just this song's entry (load() leaves the whole analysis out).
+  const [stored] = await sql<{ entry: AudioAnalysis | null }[]>`SELECT audio_analysis -> ${asset.id} AS entry FROM mv_projects WHERE project_id = ${projectId}`;
+  const cached = stored?.entry ?? null;
   if (cached && cached.version === ANALYSIS_VERSION) return { assetId: asset.id, analysis: cached };
   // One analysis per file at a time (the song page asks for "mix" and "original" together, often the same file).
   let running = analysing.get(asset.id);
