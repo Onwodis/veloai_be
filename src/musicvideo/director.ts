@@ -40,11 +40,12 @@ const RULES =
 const CAMERA_DIRECTION: Record<'natural' | 'bold' | 'wild', string> = {
   natural: 'natural: restrained, real-life camera work (tripod, handheld, slow steadicam, gentle push-ins); no whip pans, crash zooms or Dutch angles.',
   bold:
-    'bold: every shot has a motivated camera move that lands on the beat (push-in, orbit-360, tracking, crane, push-through), striking angles on the big moments (low-angle, worms-eye, dutch-angle, overhead-spin, dolly-zoom), ' +
-    'strong compositions with foreground layers; an occasional FPV or whip-pan for a drop or a turn.',
+    'bold: every shot has a motivated camera move that lands on the beat (push-in, orbit-360, tracking, crane, push-through, parallax-slide, rack-focus, reflection, over-shoulder), striking angles on the big moments (low-angle, worms-eye, dutch-angle, overhead-spin, dolly-zoom), ' +
+    'a high-end signature move on the peaks (bullet-time, motion-control, drone-pullback, a oner through the location), strong compositions with foreground layers; an occasional FPV or whip-pan for a drop or a turn. ' +
+    'Every move is motivated by the story or the beat (a reveal, a turn in the lyric, a drop), professional and breathtaking, never a gimmick.',
   wild:
-    'wild: full music-video energy: kinetic shots everywhere they fit (fpv-dive, fpv-flythrough, orbit-360, whip-pan, crash-zoom, snorricam, speed-ramp, dutch-angle, worms-eye, overhead-spin), ' +
-    'the camera dancing with the artist on every beat; still real places, real light, real people.',
+    'wild: full music-video energy: kinetic shots everywhere they fit (fpv-dive, fpv-flythrough, orbit-360, whip-pan, crash-zoom, snorricam, speed-ramp, bullet-time, motion-control, oner, drone-pullback, dutch-angle, worms-eye, overhead-spin), ' +
+    'the camera dancing with the artist on every beat, each move landing on a hit or a lyric turn; mind-blowing yet professional (a top commercial director’s camera, never childish); still real places, real light, real people.',
 };
 
 /** What makes a video grab and hold attention: the hook and the rhythm of the cuts. */

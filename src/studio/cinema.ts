@@ -43,6 +43,15 @@ export const SHOTS = {
   snorricam: 'Body-mounted camera (snorricam): the subject locked in the centre of the frame while the world swings and bounces around them',
   'push-through': 'The camera pushes through a gap (a window, a fence, a crowd, hanging fabric) and lands on the subject',
   'speed-ramp': 'Speed ramp: real-time motion that drops into slow motion at the peak moment, then snaps back to speed',
+  // High-end, professional moves (motion control, focus pulls, long takes): mind-blowing, never gimmicky.
+  'bullet-time': 'Bullet time: the moment almost frozen in mid-air (hair, fabric, water or dust suspended) while the camera glides in an arc around the subject',
+  'rack-focus': 'Rack focus: the shot opens sharp on a foreground detail, then the focus pulls to reveal the subject behind it, on the beat',
+  reflection: 'Reflection shot: the subject first seen in a mirror, glass, chrome or a puddle, the camera moving to find the real person',
+  'parallax-slide': 'Parallax slide: a smooth sideways slider move past layered foreground elements, the subject sharp in the middle ground',
+  'motion-control': 'Motion-control sweep: a precise, robotic-arm camera arc that rises and swings round the subject in one immaculate, high-speed move',
+  oner: 'One continuous take (a oner): the camera leads or follows the subject through the space, through doorways and past people, without a cut',
+  'over-shoulder': 'Over-the-shoulder: framed past a foreground shoulder onto the subject, a slow drift that keeps the depth',
+  'drone-pullback': 'Drone pull-back: from close on the subject the camera flies back and up in one move to reveal the whole place around them',
 } as const;
 export type Shot = keyof typeof SHOTS;
 export const SHOT_IDS = Object.keys(SHOTS) as [Shot, ...Shot[]];
@@ -827,10 +836,18 @@ export const CAMERA_LANGUAGE: Record<Shot, string> = {
   snorricam: 'Body-mounted rig, 24mm, the camera fixed to the subject facing them: they stay centred and steady while the background swings with every step.',
   'push-through': 'Gimbal, 24mm, a continuous forward move through a foreground gap (glass, fence, fabric, a crowd) that opens onto the subject.',
   'speed-ramp': 'High-frame-rate capture, 35mm: real-time motion that ramps down into smooth slow motion at the peak action, then back up to real time.',
+  'bullet-time': 'Very high frame rate, 35mm on a fast circular track: time all but stops (hair, fabric, droplets hang in the air) while the camera arcs 90-180 degrees round the subject, then time resumes.',
+  'rack-focus': 'Cinema prime, 85mm wide open: focus held on a foreground detail (a hand, a glass, a light), then a smooth focus pull lands on the subject’s eyes; the background melts into bokeh.',
+  reflection: '50mm, slow move: the opening frame shows the subject in a reflection (mirror, window, chrome, water), then the camera turns or slides to find the person themselves, both sharp and real.',
+  'parallax-slide': 'Camera slider, 35mm, a smooth lateral move past foreground layers (pillars, plants, people, light fittings): strong parallax, the subject steady in the middle ground.',
+  'motion-control': 'Motion-control robot arm, 24mm: one fast, perfectly smooth programmed arc that rises and swings round the subject and decelerates exactly on the beat; precise, never shaky.',
+  oner: 'Steadicam long take, 24-28mm: one unbroken, flowing move through the location (doorways, corridors, crowds), the subject always framed, no cut, no jump.',
+  'over-shoulder': '50mm, over a foreground shoulder (soft, out of focus) onto the subject in sharp focus, a slow drift that keeps the depth between them.',
+  'drone-pullback': 'Drone, 24mm, starting close on the subject and flying smoothly back and up in one continuous move to reveal the whole location around them.',
 };
 
 /** Kinetic shots: the camera itself is the show. */
-export const KINETIC_SHOTS: ReadonlySet<Shot> = new Set(['fpv-dive', 'fpv-flythrough', 'orbit-360', 'whip-pan', 'crash-zoom', 'overhead-spin', 'dolly-zoom', 'push-through', 'speed-ramp']);
+export const KINETIC_SHOTS: ReadonlySet<Shot> = new Set(['fpv-dive', 'fpv-flythrough', 'orbit-360', 'whip-pan', 'crash-zoom', 'overhead-spin', 'dolly-zoom', 'push-through', 'speed-ramp', 'bullet-time', 'motion-control', 'oner', 'drone-pullback', 'parallax-slide']);
 
 /**
  * A lip-synced shot needs the face large, steady and readable for the whole clip (a mouth a few
@@ -842,7 +859,13 @@ export function lipSafeShot(shot: Shot): Shot {
     case 'fpv-dive':
     case 'fpv-flythrough':
     case 'push-through':
+    case 'oner':
+    case 'drone-pullback':
       return 'dolly-in';
+    // A singing face stays steady: the slider, the focus pull, the reflection and the shoulder keep it large and sharp.
+    case 'bullet-time':
+    case 'motion-control':
+      return 'performance';
     case 'orbit-360':
     case 'overhead-spin':
     case 'speed-ramp':
