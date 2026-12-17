@@ -71,6 +71,7 @@ import * as god from './godMode.js';
 import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as sets from './sets.js';
+import * as preflight from './preflight.js';
 import { fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
 import * as versions from './versions.js';
@@ -565,6 +566,27 @@ musicVideoRouter.patch('/:projectId/scenes/:sceneId', validate({ params: scenePa
 musicVideoRouter.post('/:projectId/scenes/:sceneId/content-fix', validate({ params: sceneParams }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return director.fixContent(requireAuth(req), workspaceId, projectId, sceneId);
+}));
+
+/*
+ * Before filming: the director checks the scene for what would make the engine film something else (free).
+ *   POST /:projectId/scenes/:sceneId/preflight         → { risk, issues[{ problem, why, fix }], description, prompt }
+ *   POST /:projectId/scenes/:sceneId/preflight/apply   { description, prompt } the fixed text onto the scene
+ *   POST /:projectId/scenes/:sceneId/continue-from     { sourceSceneId } continue that scene's performance
+ */
+musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return preflight.preflightScene(requireAuth(req), workspaceId, projectId, sceneId);
+}));
+const preflightApplyBody = z.strictObject({ description: text(1000).min(3), prompt: text(2000).min(3) });
+musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight/apply', validate({ params: sceneParams, body: preflightApplyBody }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await preflight.applyPreflight(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, preflightApplyBody)) };
+}));
+const continueBody = z.strictObject({ sourceSceneId: uuid });
+musicVideoRouter.post('/:projectId/scenes/:sceneId/continue-from', validate({ params: sceneParams, body: continueBody }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await preflight.continueFrom(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, continueBody).sourceSceneId) };
 }));
 
 /* "Write it for me": on-screen text options for a scene, in a template's style. */
