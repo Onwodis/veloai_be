@@ -22,6 +22,7 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { access, assertStage, load, SCENE_STAGES, touch, view } from './service.js';
 import { setRows, setsForScene } from './setPick.js';
+import { MAX_PARTS, scriptBasis, type SplitState } from './shotSplit.js';
 
 const CheckSchema = z.object({
   risk: z.enum(['clear', 'minor', 'likely-wrong']).describe('clear: films as written; minor: small risks; likely-wrong: the engine will probably film something else.'),
@@ -36,6 +37,10 @@ const CheckSchema = z.object({
     .max(6),
   description: z.string().describe("The scene's description rewritten with every fix (same intent, same story beat)."),
   prompt: z.string().describe('The shot prompt rewritten with every fix: one clear action, who is in frame and how they look, where, the camera; 50-110 words.'),
+  moments: z
+    .array(z.string())
+    .max(6)
+    .describe('Every separate moment the scene asks for, in order, a few words each (a new action, place, time or story beat that one continuous shot cannot show). Exactly one item when one shot can film it.'),
 });
 export type Preflight = z.infer<typeof CheckSchema>;
 
@@ -45,6 +50,7 @@ const SYSTEM =
   'a time jump, a flashback or two places in one shot; people it cannot tell apart, or a number of people left vague; the artist written into a scene the story keeps them out of (or missing from one they lead); ' +
   'readable text, signs, logos, numbers or screens; complex hand work, fights, choreography or crowds doing one exact thing; reflections and mirrors; animals and children doing precise actions; ' +
   'a singing (lip-synced) shot where the face is turned away, covered or tiny; wardrobe, venue or props that contradict the cast, venue and props given; a moment that does not follow from the scenes either side. ' +
+  'A scene holding more than one moment ("she gives birth, then years later sings on stage") cannot be fixed by rewording: list each moment in `moments` so it can be split into one scene per moment. ' +
   'For each real issue give the fix. Then rewrite the description and the shot prompt with every fix, keeping the intent and the story beat. If nothing is likely to go wrong, risk "clear", no issues, and the text unchanged.';
 
 const cache = new Map<string, { at: number; result: Preflight }>();
@@ -86,18 +92,36 @@ export async function preflightScene(auth: AuthContext, workspaceId: string, pro
     .join('\n');
   const key = createHash('sha256').update(text).digest('hex');
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.result, cached: true };
+  if (hit && Date.now() - hit.at < CACHE_MS) {
+    await adviseSplit(scene, hit.result.moments);
+    return { ...hit.result, cached: true };
+  }
   try {
     const { data } = await parse('music-video', CheckSchema, SYSTEM, [{ type: 'text', text }], { effort: 'low' });
     const result: Preflight = { ...data, description: data.description.trim().slice(0, 1000) || scene.description, prompt: data.prompt.trim().slice(0, 2000) || scene.prompt || scene.description };
     cache.set(key, { at: Date.now(), result });
+    await adviseSplit(scene, result.moments);
     if (cache.size > 500) for (const [entry, value] of cache) if (Date.now() - value.at > CACHE_MS) cache.delete(entry);
     return { ...result, cached: false };
   } catch (error) {
     // The check never blocks filming: unavailable, the scene goes as written.
     logger.warn({ err: error, sceneId }, 'scene preflight unavailable');
-    return { risk: 'clear', issues: [], description: scene.description, prompt: scene.prompt ?? scene.description, cached: false };
+    return { risk: 'clear', issues: [], description: scene.description, prompt: scene.prompt ?? scene.description, moments: [], cached: false };
   }
+}
+
+/**
+ * Several moments in one scene: the director's count goes on the scene as split advice (shotSplit.ts
+ * hint), so the storyboard card, the scene editor and the check itself offer "Split into moment scenes".
+ * Not when the artist already chose to keep this script as one shot.
+ */
+async function adviseSplit(scene: SceneRow, moments: readonly string[]): Promise<void> {
+  const beats = moments.map((moment) => moment.trim().slice(0, 120)).filter(Boolean);
+  if (beats.length < 2) return;
+  const basis = scriptBasis(scene);
+  if (scene.split?.kept === basis || (scene.split?.hint?.basis === basis && scene.split.hint.shots === beats.length)) return;
+  const state: SplitState = { ...(scene.split ?? {}), hint: { shots: Math.min(MAX_PARTS, beats.length), beats, basis } };
+  await sql`UPDATE studio_scenes SET split = ${json(state)} WHERE id = ${scene.id}`.catch((error: unknown) => logger.warn({ err: error, sceneId: scene.id }, 'split advice not saved'));
 }
 
 /** Writes the checked rewrite onto the scene (approval kept). */

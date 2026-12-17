@@ -443,8 +443,9 @@ export async function runAssembly(projectId: string): Promise<void> {
         // The cinematic library's moves on this shot: its head (the transition into it) and its tail
         // (the transition out of it), on its own clock; the xfade and any light plate join them below.
         ...cinematicSides(cut, transitionsOut, index, { width, height, fps: FPS }),
-        // Bundled fonts (fontsdir), the same ones the browser previews.
-        ...(texts ? [subtitlesFilter(textFile)] : []),
+        // Bundled fonts (fontsdir), the same ones the browser previews. With overlays they go on after them
+        // (an overlay's blur must never smear the words).
+        ...(texts && !layers.length ? [subtitlesFilter(textFile)] : []),
         'format=yuv420p',
       ];
       // With overlays: one graph, the scene's filters then the overlays on its own clock (its head handle first).
@@ -452,7 +453,11 @@ export async function runAssembly(projectId: string): Promise<void> {
         ? [
             ...layerInputs,
             '-filter_complex',
-            [`[0:v]${filters.join(',')}[p]`, ...overlayGraph('[p]', '[v]', layers, layers.map((_, k) => `[${k + 1}:v]`), { width, height, fps: FPS }, clock.length, head[index]! / FPS - clock.head, 'a')].join(';'),
+            [
+              `[0:v]${filters.join(',')}[p]`,
+              ...overlayGraph('[p]', texts ? '[q]' : '[v]', layers, layers.map((_, k) => `[${k + 1}:v]`), { width, height, fps: FPS }, clock.length, head[index]! / FPS - clock.head, 'a'),
+              ...(texts ? [`[q]${subtitlesFilter(textFile)},format=yuv420p[v]`] : []),
+            ].join(';'),
             '-map',
             '[v]',
           ]

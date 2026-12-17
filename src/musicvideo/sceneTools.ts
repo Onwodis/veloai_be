@@ -33,6 +33,7 @@ import { ACTIVE_TAKE, type SceneRow, type TakeRow } from '../studio/types.js';
 import { splitScene } from './director.js';
 import { access, assertStage, charged, directorContext, load, normalizeOrder, SCENE_STAGES, stopSequence, touch, view } from './service.js';
 import { currentProposal, scriptBasis, type SplitPart, type SplitState } from './shotSplit.js';
+import { setRows, setsForScene } from './setPick.js';
 
 /** Columns a copy must not carry over (identity, order, approvals, the chosen take, timestamps). */
 const SKIP_SCENE = new Set(['id', 'position', 'selected_take_id', 'approved_at', 'shot_approved_at', 'created_at', 'updated_at']);
@@ -259,6 +260,9 @@ export async function proposeSplit(auth: AuthContext, workspaceId: string, proje
   if (script.length < 10) throw AppError.badRequest('This scene has no script yet: plan it first, then ask for a split.');
   const context = await directorContext(project, mv);
   const { costs } = await getStudioSettings();
+  // The venue and props on the scene: every part keeps the same background, set and props.
+  const picks = setsForScene(scene, await setRows(projectId));
+  const set = [picks.venue ? `${picks.venue.name}: ${picks.venue.description}` : '', picks.props.length ? `props: ${picks.props.map((prop) => `${prop.name} (${prop.description})`).join('; ')}` : ''].filter(Boolean).join('; ');
   const result = await charged(auth, workspaceId, projectId, 'MV_SCENE', costs.mvScene, `Music video · ${project.title.slice(0, 50)}: scene ${scene.position + 1} split`, () =>
     splitScene(context, {
       kind: scene.kind,
@@ -272,6 +276,7 @@ export async function proposeSplit(auth: AuthContext, workspaceId: string, proje
       lyric: scene.lyric ?? null,
       mode: scene.mode ?? null,
       lipSync: scene.lipSync,
+      set: set || null,
     }),
   );
   const parts: SplitPart[] = result.parts.map((part) => ({

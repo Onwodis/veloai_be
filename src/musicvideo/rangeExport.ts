@@ -643,7 +643,8 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
             'setpts=PTS-STARTPTS',
             ...pieces.late,
             ...cinematicSides(plan, transitions, index, frame),
-            ...(texts ? [subtitlesFilter(textFile)] : []),
+            // With overlays the words go on after them (an overlay's blur must never smear its own words).
+            ...(texts && !layered ? [subtitlesFilter(textFile)] : []),
             ...(fix.brightness !== 0 || fix.saturation !== 1 ? [`eq=brightness=${fix.brightness.toFixed(3)}:saturation=${fix.saturation.toFixed(3)}`] : []),
             'format=yuv420p',
             'setsar=1',
@@ -651,7 +652,11 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
           (layered ? `[p${index}]` : out),
       );
       // The overlays on top, on the scene's own clock (the chain starts at the lead-in, minus what the marker cut).
-      if (layered) graph.push(...overlayGraph(`[p${index}]`, out, shot.overlays, overlayLabels, frame, shot.sceneLength, plan.head[index]! / FPS - shot.head, `s${index}`));
+      if (layered) {
+        graph.push(...overlayGraph(`[p${index}]`, texts ? `[c${index}]` : out, shot.overlays, overlayLabels, frame, shot.sceneLength, plan.head[index]! / FPS - shot.head, `s${index}`));
+        // The scene's texts and the overlays' words, sharp on top of everything.
+        if (texts) graph.push(`[c${index}]${subtitlesFilter(textFile)},format=yuv420p,setsar=1${out}`);
+      }
       labels.push(out);
     }
     const joined = joinGraph(plan, transitions, labels, frame, 'j');

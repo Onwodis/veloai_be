@@ -449,6 +449,8 @@ export interface SceneToSplit {
   lyric: string | null;
   mode: string | null;
   lipSync: boolean;
+  /** The venue and props picked for the scene (every part keeps them where they belong). */
+  set?: string | null;
 }
 
 export interface SplitResult {
@@ -475,7 +477,7 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
     `<scene kind="${scene.kind}" seconds="${scene.durationSec}" mode="${scene.mode ?? ''}" lip_sync="${scene.lipSync}">\n` +
     `<script>${scene.prompt}</script>\n<what_happens>${scene.description}</what_happens>\n` +
     `<cast>${cast.length ? cast.map((index) => `C${index} ${context.characters[index]!.name}`).join(', ') : 'nobody (an atmosphere shot)'}</cast>\n` +
-    `<wardrobe>${scene.costume ?? ''}</wardrobe>\n<place>${scene.location ?? ''}</place>\n<time_of_day>${scene.timeOfDay ?? ''}</time_of_day>\n<lyric>${scene.lyric ?? ''}</lyric>\n</scene>`;
+    `<wardrobe>${scene.costume ?? ''}</wardrobe>\n<place>${scene.location ?? ''}</place>\n<time_of_day>${scene.timeOfDay ?? ''}</time_of_day>\n${scene.set ? `<venue_and_props>${scene.set} (keep this venue, its background and these props in every part they belong to)</venue_and_props>\n` : ''}<lyric>${scene.lyric ?? ''}</lyric>\n</scene>`;
   const ask = async (feedback?: string) =>
     parse('music-video', SplitSchema, `${SPLIT_ROLE} ${RULES} ${shotGuide}`, [
       { type: 'text', text: `${contextText(context)}\n\n${block}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
