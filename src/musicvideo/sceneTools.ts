@@ -96,12 +96,30 @@ async function placeAfter(projectId: string, newId: string, afterId: string): Pr
   await normalizeOrder(projectId, order);
 }
 
-export async function duplicateScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, options: { withVideo: boolean; afterSceneId?: string | undefined }) {
+/**
+ * A copy of a scene. With `takeId` (one of its finished takes, usually one it did not pick): "use this
+ * video for a new scene": the new scene gets its own COPY of that take (row and files), so deleting the
+ * original scene or take never touches it, and it plays in the sequence (never an overlay), approved when
+ * the source was, editable like any other scene.
+ */
+export async function duplicateScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string, options: { withVideo: boolean; afterSceneId?: string | undefined; takeId?: string | undefined }) {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, ...SCENE_STAGES);
   const source = await sceneOf(projectId, sceneId);
   const after = options.afterSceneId ? await sceneOf(projectId, options.afterSceneId) : source;
+  if (options.takeId) {
+    const [take] = await sql<{ status: string }[]>`SELECT status FROM studio_takes WHERE id = ${options.takeId} AND scene_id = ${sceneId}`;
+    if (!take) throw AppError.notFound('Take');
+    if (take.status !== 'READY') throw AppError.badRequest('Only a finished video can start a new scene.');
+    const [row] = await sql<{ approvedAt: Date | null }[]>`SELECT approved_at FROM studio_scenes WHERE id = ${sceneId}`;
+    const newId = await copySceneRow(sceneId, { approved_at: row?.approvedAt ?? null });
+    const takeId = await copyTake(workspaceId, projectId, options.takeId, newId);
+    await sql`UPDATE studio_scenes SET selected_take_id = ${takeId}, edits = jsonb_set(edits, '{overlay}', 'null'::jsonb) WHERE id = ${newId}`;
+    await placeAfter(projectId, newId, after.id);
+    await touch(projectId);
+    return view(auth, workspaceId, projectId);
+  }
   const newId = await copySceneRow(sceneId, {});
   if (options.withVideo && source.selectedTakeId) {
     const [take] = await sql<{ status: string }[]>`SELECT status FROM studio_takes WHERE id = ${source.selectedTakeId}`;

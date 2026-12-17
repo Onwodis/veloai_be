@@ -988,7 +988,8 @@ musicVideoRouter.post('/:projectId/videos/delete-all', validate({ params: projec
   const { workspaceId, projectId } = p(res, projectParams);
   return sceneTools.deleteAllVideos(requireAuth(req), workspaceId, projectId, validBody(req, deleteVideosSchema));
 }));
-const duplicateSchema = z.strictObject({ withVideo: z.boolean().default(true), afterSceneId: uuid.optional() });
+/** takeId: one of the scene's finished takes → a new scene made from a copy of that video ("use this video for a new scene"). */
+const duplicateSchema = z.strictObject({ withVideo: z.boolean().default(true), afterSceneId: uuid.optional(), takeId: uuid.optional() });
 musicVideoRouter.post('/:projectId/scenes/:sceneId/duplicate', validate({ params: sceneParams, body: duplicateSchema }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return { project: await sceneTools.duplicateScene(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, duplicateSchema)) };
