@@ -454,9 +454,10 @@ export async function runTake(takeId: string): Promise<void> {
           const captured = Boolean(spec.identityElements?.[0]?.captured);
           // A performance capture leads (their real face and expression first); else the still only joins the photos.
           const still = singer && (captured ? room >= 2 : room >= 3 && spec.identityKeys.length >= 2) ? [singer] : [];
-          // Outfit photos (the locked costumes) take a slot only while the cast keeps at least two photos.
+          // Outfit photos (the locked costumes) take one slot at most, and only while the cast keeps at least
+          // three of its own photos: the faces always come first (fewer face photos and the likeness slips).
           const cast = spec.identityKeys.filter((key) => !still.includes(key));
-          const outfitRoom = Math.max(0, Math.min(spec.wardrobeKeys?.length ?? 0, room - still.length - Math.min(2, cast.length)));
+          const outfitRoom = Math.max(0, Math.min(1, spec.wardrobeKeys?.length ?? 0, room - still.length - Math.min(3, cast.length)));
           const outfits = cast.length ? (spec.wardrobeKeys ?? []).slice(0, outfitRoom) : [];
           const photos = cast.slice(0, room - still.length - outfits.length);
           const references = [...(captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still]), ...outfits];
@@ -595,7 +596,10 @@ export async function runTake(takeId: string): Promise<void> {
       // the best camera model films the camera shots, the best identity / lip-sync model the rest.
       // A model the user chose for this project is respected: their pick is never re-routed.
       const userPicked = Boolean(spec.modelPicks?.[frameKey ? 'imageToVideo' : 'textToVideo']);
-      const routed = !syncing && !userPicked && KINETIC_SHOTS.has(promptInput.shot) ? await kineticModel(Boolean(frameKey)) : null;
+      // A shot with the cast in it (identity photos) stays on the identity model: the camera model animates
+      // from the first frame alone and the face drifts away from the person. The move is still in the prompt.
+      const withCast = Boolean(spec.featuresSubject && (spec.identityElements?.length ?? 0) > 0);
+      const routed = !syncing && !userPicked && !withCast && KINETIC_SHOTS.has(promptInput.shot) ? await kineticModel(Boolean(frameKey)) : null;
       const model = routed ?? animationModel(settings, spec, Boolean(frameKey));
       animatedWith = model;
       if (routed) engines.push(`camera shot routed to ${routed.endpoint}`);
