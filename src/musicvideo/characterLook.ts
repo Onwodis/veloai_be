@@ -33,6 +33,7 @@ import { ENGINE_NAME } from '../utils/engineName.js';
 import { logger } from '../utils/logger.js';
 import { z } from 'zod';
 import { parse } from '../studio/director.js';
+import { adornmentAsked, NO_ADORNMENT } from '../studio/cinema.js';
 import type { CharacterRow } from './cast.js';
 import { access, assertStage, castOne, load, loadCharacter, view } from './service.js';
 import { parseDirection, placeText } from './songmap.js';
@@ -188,12 +189,14 @@ export async function createCharacterLook(auth: AuthContext, workspaceId: string
       }
     };
     const safe = filterSafe(description);
+    // No earrings / tattoos the creator did not describe (they would follow the character into every shot).
+    const bare = adornmentAsked(description, character.costumes[0]?.description, character.attributes?.accessories, character.attributes?.marks) ? '' : ` ${NO_ADORNMENT}`;
     // 1. The face: a clean, front-facing portrait (the identity reference every shot uses).
     const portrait = (look: string): Record<string, unknown> => ({
       ...settings.models.textToImage.extra,
       prompt:
         `Head-and-shoulders portrait photograph of ${character.name}, a music-video character: ${look || 'an ordinary, believable person'}. ` +
-        `Facing the camera, neutral relaxed expression, eyes to the lens, even soft daylight, plain softly blurred background. ${world ? `The video's world: ${filterSafe(world)}. ` : ''}${ORIGINAL} ${REAL}`,
+        `Facing the camera, neutral relaxed expression, eyes to the lens, even soft daylight, plain softly blurred background. ${world ? `The video's world: ${filterSafe(world)}. ` : ''}${ORIGINAL} ${REAL}${bare}`,
       aspect_ratio: '3:4',
     });
     const faceUrl = await attempt(settings.models.textToImage.endpoint, portrait(description), portrait(`${safe}. Elegant, modest styling; a fashion-magazine casting portrait`));
@@ -204,7 +207,7 @@ export async function createCharacterLook(auth: AuthContext, workspaceId: string
       ...settings.models.imageEdit.extra,
       prompt:
         `A new full-body photograph of the exact person in the reference image (identical face, skin tone, hair and age), ${figure}, standing naturally, ` +
-        `whole body visible head to toe, facing the camera, ${wearing}, plain real-world background, soft daylight. ${REAL}`,
+        `whole body visible head to toe, facing the camera, ${wearing}, plain real-world background, soft daylight. ${REAL}${bare}`,
       image_urls: [faceUrl],
     });
     const bodyUrl = await attempt(

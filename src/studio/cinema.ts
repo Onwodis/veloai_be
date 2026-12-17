@@ -263,9 +263,22 @@ export function facingNegative(scene: string | undefined): string {
  * What to keep out. Animated looks drop the "not drawn / not rendered" list; bold and wild camera
  * energy drop the bans on the very moves they ask for (whip pans, crash zooms, dutch angles).
  */
+/**
+ * Earrings, piercings and tattoos only where someone asked for them: video models add hoops and sleeve
+ * tattoos to artists by default (a "music video" cliché), which the artist then has to explain.
+ */
+const ADORNMENT = /\b(ear-?rings?|hoops?|studs?|piercings?|pierced|nose ?rings?|septum|tattoo(?:s|ed)?|inked|body ink|face paint)\b/i;
+/** Nobody asked for earrings / piercings / tattoos in the script, wardrobe or cast description. */
+export const adornmentAsked = (...texts: (string | undefined | null)[]): boolean => ADORNMENT.test(texts.filter(Boolean).join(' '));
+/** First frame line: no invented earrings or tattoos (reference photos that show them still count). */
+export const NO_ADORNMENT = 'No earrings, piercings or tattoos on anyone unless the reference photos, the wardrobe or the scene show them: bare ears and clean, un-inked skin.';
+const NEGATIVE_ADORNMENT = 'earrings, hoop earrings, ear piercings, nose ring, facial piercings, tattoos, sleeve tattoo, neck tattoo, face tattoo, ';
+
 export function negativePrompt(
   lipSync: boolean,
   options: {
+    /** Wardrobe + cast description: when they (or the scene) mention earrings or tattoos, those stay allowed. */
+    asked?: string | undefined;
     energy?: CameraEnergy | undefined;
     visual?: VisualStyle | undefined;
     /** A person is in the shot: guard their blocking (see BLOCKING). */ subject?: boolean | undefined;
@@ -281,7 +294,9 @@ export function negativePrompt(
   // Lip-synced shots already ban every turned-away view; other shots with people get it unless the scene asks.
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
   // A guitar with three strings is what every viewer who plays sees first: the usual instrument failures out.
-  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + instrumentNegative(options.scene) + base;
+  // Earrings, piercings and tattoos only where asked for (live action with a person in it).
+  const adornment = (options.subject || lipSync) && !animated(options.visual) && !adornmentAsked(options.scene, options.asked) ? NEGATIVE_ADORNMENT : '';
+  return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + adornment + instrumentNegative(options.scene) + base;
 }
 
 /**
@@ -731,6 +746,7 @@ export function keyframePrompt(input: PromptInput): string {
       keep: 0,
     },
     { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
+    { text: input.featuresSubject && !drawn && !adornmentAsked(input.scene, input.wardrobe, input.identity) ? NO_ADORNMENT : '', keep: 0 },
     { text: input.referenceGuide ?? '', keep: 0 },
     // Who each person is (the supporting cast's fixed traits too): outlasts the scenery when the prompt is long.
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 8 },
