@@ -40,6 +40,9 @@ export function mentioned<T extends { name: string }>(text: string, items: reado
     });
 }
 
+/** The text with the @ marks taken off ("@Ada walks onto @Rooftop" → "Ada walks onto Rooftop"): what the models read. */
+export const withoutAt = (text: string): string => text.replace(/(^|[\s(])@(?=[\p{L}\p{N}])/gu, '$1');
+
 /** What generation needs for one scene: its venue (picked, else the first @venue in its words) and the props it names. */
 export function setsForScene(scene: { venueId?: string | null; description: string; prompt: string | null }, rows: readonly SetRow[]) {
   const text = `${scene.description} ${scene.prompt ?? ''}`;

@@ -37,7 +37,7 @@ import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
 import { artistAbsent } from '../musicvideo/impliedCast.js';
-import { setRows, setsForScene, type SetRow } from '../musicvideo/setPick.js';
+import { setRows, setsForScene, withoutAt, type SetRow } from '../musicvideo/setPick.js';
 import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
@@ -924,9 +924,9 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         // The first shot of the video is the hook: it has one second to stop the scroll.
         hook: all.indexOf(scene) === 0,
         musicVideo: true,
-        description: scene.description,
+        description: withoutAt(scene.description),
         // The characters' moves, woven in as human performance direction.
-        prompt: withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference) + propsLine(picks.props),
+        prompt: withoutAt(withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference)) + propsLine(picks.props),
         shot: scene.shot,
         durationSec: scene.durationSec,
         featuresSubject: cast.referenceKeys.length > 0,
@@ -985,8 +985,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     const spec: TakeSpec = {
       kind: project.kind,
       aspect: project.aspect,
-      description: replaceMe(scene.description),
-      prompt: withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference) + propsLine(picks.props) + (venueText ? ` Location: ${venueText}.` : ''),
+      description: withoutAt(replaceMe(scene.description)),
+      prompt: withoutAt(withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference)) + propsLine(picks.props) + (venueText ? ` Location: ${venueText}.` : ''),
       shot: scene.shot,
       durationSec: scene.durationSec,
       featuresSubject,
