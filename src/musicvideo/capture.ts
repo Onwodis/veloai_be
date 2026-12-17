@@ -159,8 +159,8 @@ export type CaptureKind = 'SING' | 'VIBE';
 interface CaptureRow {
   id: string;
   kind: CaptureKind;
-  /** VIBE: what they told the page about their body. */
-  body: { heightCm?: number } | null;
+  /** VIBE: what they told the page about their body. SING: faceOnly (a face-and-feeling capture, no lip sync). */
+  body: { heightCm?: number; faceOnly?: boolean } | null;
   projectId: string;
   workspaceId: string;
   characterId: string;
@@ -209,6 +209,11 @@ export const startSchema = z.strictObject({
   singerEmail: z.email().max(200),
   message: z.string().trim().max(600).default(''),
   kind: z.enum(['SING', 'VIBE']).default('SING'),
+  /**
+   * SING for someone who does not sing on screen (the mother, a love interest, a dancer): their face,
+   * expressions, head and neck to the song. No lip-sync checks; they may sing, mouth along, hum or just feel it.
+   */
+  faceOnly: z.boolean().default(false),
 });
 export const consentSchema = z.strictObject({ name: z.string().trim().min(2).max(120), heightCm: z.number().int().min(100).max(240).optional() });
 export const uploadSchema = z.strictObject({ contentType: z.string().trim().min(1).max(100), size: z.number().int().positive() });
@@ -301,6 +306,14 @@ async function byId(captureId: string): Promise<CaptureRow> {
   if (!row) throw AppError.notFound('Performance capture');
   return row;
 }
+
+/** A face-and-feeling capture: their face, expressions, head and neck to the song, never judged on lip sync. */
+const faceOnly = (row: Pick<CaptureRow, 'kind' | 'body'>): boolean => row.kind === 'SING' && Boolean(row.body?.faceOnly);
+const FACE_GENERAL = [
+  'You do not have to sing: mouth along, hum or simply feel the song. We are recording your face, not your voice.',
+  'Let your face tell the story: eyes, brows, a smile, a laugh, a look away and back, real feeling on the big moments.',
+  'Move your head and neck with the music: nods on the beat, tilts on the long notes, turn to each side and back to the camera.',
+];
 
 async function setTake(captureId: string, index: number, take: TakeState): Promise<void> {
   await sql`UPDATE mv_captures SET takes = jsonb_set(takes, ${[String(index)]}::text[], ${json(take)}), updated_at = now() WHERE id = ${captureId}`;
@@ -404,6 +417,7 @@ async function ownerView(row: CaptureRow) {
   return {
     id: row.id,
     kind: row.kind,
+    faceOnly: faceOnly(row),
     characterId: row.characterId,
     singerName: row.singerName,
     singerEmail: row.singerEmail,
@@ -620,7 +634,7 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
     songKey = song.key;
     songAsset = song.asset;
     plan = guide.parts;
-    general = guide.general;
+    general = input.faceOnly ? [...FACE_GENERAL, ...guide.general.slice(0, 2)] : guide.general;
   }
   // Never a link that makes the phone download the big file (a WAV can take hours on mobile data):
   // the panel asks first (generate the MP3, or upload one), so this only stops an old page.
@@ -632,9 +646,9 @@ export async function startCapture(auth: AuthContext, workspaceId: string, proje
     WHERE project_id = ${projectId} AND character_id = ${characterId} AND kind = ${kind} AND status IN ('OPEN', 'REVIEWING', 'RETAKES', 'EXPIRED')`;
   const token = newToken();
   const [row] = await sql<CaptureRow[]>`
-    INSERT INTO mv_captures (project_id, workspace_id, character_id, created_by, kind, singer_name, singer_email, message, token, expires_at, ask_parts, song_key, parts, review)
+    INSERT INTO mv_captures (project_id, workspace_id, character_id, created_by, kind, singer_name, singer_email, message, token, expires_at, ask_parts, song_key, parts, review, body)
     VALUES (${projectId}, ${workspaceId}, ${characterId}, ${auth.userId}, ${kind}, ${input.singerName}, ${input.singerEmail.toLowerCase()}, ${input.message}, ${token},
-      now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${songKey}, ${json(plan)}, ${json({ general })})
+      now() + make_interval(mins => ${LINK_MINUTES}), ${plan.map((part) => part.index)}::int[], ${songKey}, ${json(plan)}, ${json({ general })}, ${kind === 'SING' && input.faceOnly ? json({ faceOnly: true }) : null})
     RETURNING *`;
   await singerInvite(row!, token);
   logger.info({ projectId, characterId, kind, parts: plan.length }, 'capture link sent');
@@ -1449,7 +1463,9 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
     const takeGood = ok || usable;
     const mumbledAt = new Set((mouths ?? []).flatMap((mouth, index) => (mouth.mumbled ? [index] : [])));
     const upTo = reached < 0 ? part.lines.length : reached;
-    const usableLines = part.lines.map((_, index) => index < upTo && takeGood && !mumbledAt.has(index));
+    // Face only: a line is usable whenever the face reads (one person, in frame); lips and timing never count.
+    const faceReads = look.face && look.onePerson;
+    const usableLines = part.lines.map((_, index) => index < upTo && (faceOnly(row) ? faceReads : takeGood && !mumbledAt.has(index)));
     const kept = usableLines.filter(Boolean).length;
     const gapNote =
       kept === part.lines.length
@@ -1465,7 +1481,13 @@ async function evaluateTake(captureId: string, partIndex: number): Promise<void>
       frames,
       lineNotes: look.lineNotes.slice(0, frames.length).map((note) => note.slice(0, 200)),
       best: look.best.filter((index) => index >= 0 && index < frames.length).slice(0, 3),
-      coach: gapNote || (ok ? polish : reasons.slice(0, 2).join(' ')),
+      coach: faceOnly(row)
+        ? faceReads
+          ? look.expressive
+            ? 'Your face and feeling read clearly.'
+            : 'Usable. Let more feeling show in your eyes and brows, and move your head with the song.'
+          : 'Keep your whole face in the oval, facing the camera and lit from the front, so it can be read.'
+        : gapNote || (ok ? polish : reasons.slice(0, 2).join(' ')),
       ...(lips && mouths ? { mouth: { sync: lips, lines: mouths.map(({ words: _words, ...line }) => line) } } : {}),
       ...(timing ? { timing } : {}),
       ...(faces ? { face: { lines: faces, motion } } : {}),
@@ -1576,6 +1598,13 @@ function sessionGaps(row: CaptureRow): Review['retakes'] {
       return take && !lineKept(take, 0) ? [{ part: part.index, reason: 'This part could not guide the moves.', howTo: take.coach ?? 'Whole body in frame, moving with the song.' }] : [];
     });
   }
+  // Face only: a part is asked again only when nothing in it shows the face.
+  if (faceOnly(row)) {
+    return row.parts.flatMap((part) => {
+      const take = row.takes[String(part.index)];
+      return take && !take.usable?.some(Boolean) ? [{ part: part.index, reason: 'Your face could not be read in this part.', howTo: 'Whole face in the oval, facing the camera, lit from the front.' }] : [];
+    });
+  }
   const have = coveredLines(row);
   return row.parts.flatMap((part) => {
     const missing = part.lines.filter((line) => sameWords(line.text) && !have.has(sameWords(line.text)));
@@ -1624,15 +1653,19 @@ async function reviewCapture(captureId: string): Promise<void> {
   const { data } = await parse(
     'music-video',
     ReviewSchema,
-    `You are ${env.BOT_NAME}, the music-video director, approving a singer's performance capture. It will guide the lip-synced singing shots (expression and lip movement only; their look comes from casting photos). ` +
-      'Approve unless a part would mislead those shots (unreadable mouth, flat or wrong delivery, out of time). Ask again only for parts that truly need it, with a clear reason and how to sing it.',
+    faceOnly(row)
+      ? `You are ${env.BOT_NAME}, the music-video director, approving a face-and-feeling capture of someone who does not sing on screen. It guides how their face, expressions, head and neck move in every shot (their look comes from casting photos). ` +
+          'Judge only the face: readable, expressive, real feeling, natural head and neck movement. Never ask again over lip sync, timing or words. Describe in the profile how their face moves and shows feeling.'
+      : `You are ${env.BOT_NAME}, the music-video director, approving a singer's performance capture. It will guide the lip-synced singing shots (expression and lip movement only; their look comes from casting photos). ` +
+        'Approve unless a part would mislead those shots (unreadable mouth, flat or wrong delivery, out of time). Ask again only for parts that truly need it, with a clear reason and how to sing it.',
     [
       { type: 'text', text: summary.join('\n') },
       ...images.flatMap((item, index) => [{ type: 'text' as const, text: `Frame ${index}: part ${item.part}, line ${item.line + 1}` }, blocks[index]!]),
     ],
   );
-  // A part is asked again only when something in it is not covered by the other parts.
-  const needed = data.retakes.filter((item) => {
+  // A part is asked again only when something in it is not covered by the other parts (face only: never
+  // over words; a part with no readable face was already asked for by sessionGaps).
+  const needed = faceOnly(row) ? [] : data.retakes.filter((item) => {
     const part = row.parts.find((candidate) => candidate.index === item.part);
     if (!part) return false;
     const elsewhere = coveredLines(row, part.index);
