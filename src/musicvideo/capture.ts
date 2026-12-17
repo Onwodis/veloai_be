@@ -1198,6 +1198,30 @@ export async function captureDone(token: string, partIndex: number, input: z.inf
   return publicCapture(token);
 }
 
+/**
+ * The singer deletes a part's recording (`partIndex`), or every recording on the link (null), to record
+ * it fresh: the files leave storage (the part's whole folder: the video, the face / body tracks and the
+ * frames read from it; what an approved capture gave the character lives in the character's own folder,
+ * untouched), the part asks for a new take, and the upload it used is given back.
+ */
+export async function captureDeleteTakes(token: string, partIndex: number | null) {
+  const row = await openRow(token);
+  if (partIndex !== null && !row.askParts.includes(partIndex)) throw AppError.badRequest('This link does not ask for that part.');
+  const parts = (partIndex === null ? row.askParts : [partIndex]).filter((index) => row.takes[String(index)]);
+  if (!parts.length) return publicCapture(token);
+  if (parts.some((index) => running.has(`${row.id}:${index}`) || row.takes[String(index)]?.status === 'CHECKING')) {
+    throw AppError.badRequest('A recording is still being checked: delete it in a moment.');
+  }
+  for (const index of parts) {
+    await deletePrefix(`${folder(row)}part-${index}/`).catch((error: unknown) => logger.warn({ err: error, captureId: row.id, part: index }, 'capture recording files not all deleted'));
+  }
+  await sql`
+    UPDATE mv_captures SET takes = takes - ${parts.map(String)}::text[], upload_grants = GREATEST(0, upload_grants - ${parts.length}), updated_at = now()
+    WHERE id = ${row.id}`;
+  logger.info({ captureId: row.id, parts }, 'capture recordings deleted by the singer');
+  return publicCapture(token);
+}
+
 /** Every part passed: the director reviews the whole session. */
 export async function captureFinish(token: string) {
   const row = await openRow(token, true);

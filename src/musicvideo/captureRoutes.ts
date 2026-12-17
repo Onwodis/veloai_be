@@ -8,6 +8,8 @@
  *   GET    /:token/song                 the song itself, through the API (the page decodes it to play it loud and in exact time)
  *   POST   /:token/parts/:index/lines/:line/fix  { text } the singer corrects a line's words (the creator is told)
  *   POST   /:token/finish               every part passed: the director reviews the session
+ *   DELETE /:token/parts/:index/take    delete that part's recording (files too) to record it fresh
+ *   DELETE /:token/takes                delete every recording on the link
  */
 import { pipeline } from 'node:stream/promises';
 import { Router, type Request, type Response } from 'express';
@@ -49,6 +51,13 @@ publicCaptureRouter.get('/:token/song', validate({ params: tokenParams }), async
 publicCaptureRouter.post('/:token/parts/:index/lines/:line/fix', validate({ params: lineParams, body: capture.lineFixSchema }), async (req: Request, res: Response) => {
   const { token, index, line } = validParams(res, lineParams);
   res.json(await capture.captureLineFix(token, index, line, validBody(req, capture.lineFixSchema).text));
+});
+publicCaptureRouter.delete('/:token/parts/:index/take', validate({ params: partParams }), async (_req: Request, res: Response) => {
+  const { token, index } = validParams(res, partParams);
+  res.json(await capture.captureDeleteTakes(token, index));
+});
+publicCaptureRouter.delete('/:token/takes', validate({ params: tokenParams }), async (_req: Request, res: Response) => {
+  res.json(await capture.captureDeleteTakes(validParams(res, tokenParams).token, null));
 });
 publicCaptureRouter.post('/:token/finish', validate({ params: tokenParams }), async (_req: Request, res: Response) => {
   res.json(await capture.captureFinish(validParams(res, tokenParams).token));

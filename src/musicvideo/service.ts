@@ -54,14 +54,16 @@ import { lessonsForDirector } from '../studio/lessons.js';
 import { lyricsEdited, lyricVideoLook, lyricVideoStatus, videoLyrics } from './lyricVideo.js';
 import { queueLightCopy } from './lightSong.js';
 import { fitSceneSync } from './fitSync.js';
+import { setViews } from './sets.js';
 
-export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
+export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'VENUES', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
 
 export const STAGE_LABEL: Record<Stage, string> = {
   SONG: 'Song & vision',
   SOUND: 'Sound (DAW)',
   CHARACTERS: 'Characters & costumes',
+  VENUES: 'Venues & props',
   SCENES: 'Scene ideas',
   DISCUSSION: "Director's room",
   STORYBOARD: 'Storyboard',
@@ -293,6 +295,8 @@ export async function view(auth: AuthContext, workspaceId: string, projectId: st
           .map(async (asset) => ({ id: asset.id, name: asset.name, url: await readUrl(asset.key), durationSec: asset.meta.durationSec ?? null })),
       ),
       characters: await Promise.all(characters.map((character) => characterView(character, assetMap))),
+      // Venues & props (sets.ts): the places and objects scenes pick and scripts name with @Name.
+      sets: await setViews(projectId, (id) => assetMap.get(id)?.key),
       messages: messages.map((message) => ({
         id: message.id,
         author: message.author,
@@ -1299,6 +1303,8 @@ export interface MvSceneInput {
   /** Lip-synced scenes: delivery and how far to take it (1 subtle · 2 natural · 3 full out). null clears. */
   emotion?: PerformanceEmotion | null | undefined;
   intensity?: number | undefined;
+  /** The venue (mv_sets VENUE) it is shot at; null clears it. */
+  venueId?: string | null | undefined;
 }
 
 /** Performance intensity 1-3 (the director may answer outside the range). */
@@ -1395,6 +1401,10 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
   const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
   if (!scene) throw AppError.notFound('Scene');
   const cast = input.characterIds ?? scene.characterIds;
+  if (input.venueId) {
+    const [venue] = await sql`SELECT 1 FROM mv_sets WHERE id = ${input.venueId} AND project_id = ${projectId} AND kind = 'VENUE'`;
+    if (!venue) throw AppError.badRequest('That venue is not one of this video’s venues.');
+  }
   const lipSync = (input.mode ? input.mode === 'PERFORMANCE' : (input.lipSync ?? scene.lipSync)) && cast.length > 0;
   const mode = lipSync ? 'PERFORMANCE' : input.mode && input.mode !== 'PERFORMANCE' ? input.mode : scene.mode === 'PERFORMANCE' || !scene.mode ? (cast.length ? 'NARRATIVE' : 'BROLL') : scene.mode;
   await sql`
@@ -1404,6 +1414,7 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
       time_of_day = ${input.timeOfDay ?? scene.timeOfDay}, lyric = ${input.lyric ?? scene.lyric},
       emotion = ${input.emotion !== undefined ? input.emotion : (scene.emotion ?? null)}, intensity = ${intensityLevel(input.intensity ?? scene.intensity)},
       transition_mode = ${input.transitionMode ?? (input.transition ? 'MANUAL' : (scene.transitionMode ?? 'AI'))},
+      venue_id = ${input.venueId !== undefined ? input.venueId : (scene.venueId ?? null)},
       approved_at = ${approved ? scene.approvedAt : null}, updated_at = now()
     WHERE id = ${sceneId}`;
 }
@@ -1935,6 +1946,9 @@ async function checkStage(project: ProjectRow, mv: MvRow, stage: Stage): Promise
       if (mv.vision.trim().length < 20) return 'Describe how you want the video to look and feel (a few sentences).';
       return null;
     case 'SOUND':
+      return null;
+    // Optional: venues and props help when there are some; nothing waits on them.
+    case 'VENUES':
       return null;
     case 'CHARACTERS': {
       const characters = await sql<CharacterRow[]>`SELECT * FROM mv_characters WHERE project_id = ${project.id}`;

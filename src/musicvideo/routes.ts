@@ -70,6 +70,7 @@ import * as prologue from './prologue.js';
 import * as god from './godMode.js';
 import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
+import * as sets from './sets.js';
 import { fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
 import * as versions from './versions.js';
@@ -232,6 +233,8 @@ const sceneSchema = z.strictObject({
   mode: z.enum(['PERFORMANCE', 'NARRATIVE', 'BROLL']).optional(),
   emotion: z.enum(PERFORMANCE_EMOTION_IDS).nullable().optional(),
   intensity: z.number().int().min(1).max(3).optional(),
+  /** The venue (Venues & props) it is shot at; null clears it. */
+  venueId: uuid.nullable().optional(),
 });
 const messageTitlesParams = projectParams.extend({ messageId: uuid });
 const directionBody = directionSchema.partial().strict();
@@ -394,6 +397,34 @@ const lookBody = z.strictObject({ dryRun: z.boolean().default(false), lookLike: 
 musicVideoRouter.post('/:projectId/characters/:characterId/create-look', validate({ params: characterParams, body: lookBody }), send(async (req, res) => {
   const { workspaceId, projectId, characterId } = p(res, characterParams);
   return characterLook.createCharacterLook(requireAuth(req), workspaceId, projectId, characterId, validBody(req, lookBody), req.ip ?? null);
+}));
+/*
+ * Venues & props (sets.ts, the VENUES stage): the places and objects of the video.
+ *   POST   /:projectId/sets                     { kind, name, description }  add one
+ *   PUT    /:projectId/sets/:setId              { name?, description?, photoAssetId?, approved? }
+ *   DELETE /:projectId/sets/:setId
+ *   POST   /:projectId/sets/:setId/picture      { dryRun }  make its picture from the description
+ */
+const setParams = projectParams.extend({ setId: uuid });
+const setName = z.string().trim().min(2, 'Give it a name (at least 2 characters).').max(80).regex(/^[^@\n]+$/, 'A name cannot contain @ or line breaks.');
+const createSetBody = z.strictObject({ kind: z.enum(['VENUE', 'PROP']), name: setName, description: z.string().trim().max(1200).default('') });
+const updateSetBody = z.strictObject({ name: setName.optional(), description: z.string().trim().max(1200).optional(), photoAssetId: uuid.nullable().optional(), approved: z.boolean().optional() });
+musicVideoRouter.post('/:projectId/sets', validate({ params: projectParams, body: createSetBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { project: await sets.createSet(requireAuth(req), workspaceId, projectId, validBody(req, createSetBody)) };
+}));
+musicVideoRouter.put('/:projectId/sets/:setId', validate({ params: setParams, body: updateSetBody }), send(async (req, res) => {
+  const { workspaceId, projectId, setId } = p(res, setParams);
+  return { project: await sets.updateSet(requireAuth(req), workspaceId, projectId, setId, validBody(req, updateSetBody)) };
+}));
+musicVideoRouter.delete('/:projectId/sets/:setId', validate({ params: setParams }), send(async (req, res) => {
+  const { workspaceId, projectId, setId } = p(res, setParams);
+  return { project: await sets.deleteSet(requireAuth(req), workspaceId, projectId, setId) };
+}));
+const setPictureBody = z.strictObject({ dryRun: z.boolean().default(false) });
+musicVideoRouter.post('/:projectId/sets/:setId/picture', validate({ params: setParams, body: setPictureBody }), send(async (req, res) => {
+  const { workspaceId, projectId, setId } = p(res, setParams);
+  return sets.generateSetPicture(requireAuth(req), workspaceId, projectId, setId, validBody(req, setPictureBody));
 }));
 musicVideoRouter.post('/:projectId/characters/:characterId/consent', validate({ params: characterParams }), send(async (req, res) => {
   const { workspaceId, projectId, characterId } = p(res, characterParams);
