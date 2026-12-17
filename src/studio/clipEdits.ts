@@ -76,6 +76,13 @@ export const sceneOverlaySchema = z.strictObject({
   style: z.enum(OVERLAY_STYLES).default('full'),
   /** Picture-in-picture corner (split: left side for tl / bl, right side otherwise). */
   corner: z.enum(['tl', 'tr', 'bl', 'br']).default('tr'),
+  /**
+   * Dragged on the monitor (picture in picture, window): where its centre sits (0-1 of the frame) and
+   * its width (0.12-1 of the frame). Unset: the corner / centre preset and the style's own size.
+   */
+  x: z.number().min(0).max(1).optional(),
+  y: z.number().min(0).max(1).optional(),
+  size: z.number().min(0.12).max(1).optional(),
 });
 export type SceneOverlay = z.infer<typeof sceneOverlaySchema>;
 

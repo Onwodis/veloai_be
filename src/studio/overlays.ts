@@ -118,6 +118,16 @@ export function overlayBox(clip: OverlayClip, frame: { width: number; height: nu
   const { width: W, height: H } = frame;
   const border = Math.max(2, Math.round(Math.min(W, H) / 270));
   const corner = clip.overlay.corner;
+  // Moved / resized on the monitor: its centre and width, kept inside the frame.
+  const { x: cx, y: cy, size } = clip.overlay;
+  if ((clip.overlay.style === 'pip' || clip.overlay.style === 'window') && (cx !== undefined || size !== undefined)) {
+    const scale = size ?? (clip.overlay.style === 'pip' ? 0.34 : 0.62);
+    const width = even(W * scale);
+    const height = even(H * scale);
+    const left = Math.round((cx ?? 0.5) * W - width / 2) - border;
+    const top = Math.round((cy ?? 0.5) * H - height / 2) - border;
+    return { width, height, x: Math.max(0, Math.min(W - width - 2 * border, left)), y: Math.max(0, Math.min(H - height - 2 * border, top)), border, band: false };
+  }
   switch (clip.overlay.style) {
     case 'pip': {
       const width = even(W * 0.34);
