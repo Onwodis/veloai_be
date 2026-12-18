@@ -48,6 +48,8 @@ export const titlesSchema = z.strictObject({
   style: z.enum(TITLE_STYLES),
   /** Credits over the intro footage, or on black before the song (after the prologue). */
   placement: z.enum(['over-intro', 'on-black']),
+  /** Over the intro: the second of the video the credit cards start at (dragged on the storyboard's Intro lane; default 0.8). */
+  creditsAt: z.number().min(0).max(3600).optional(),
   /** The text template for the whole set (media/textfx.ts): font, colours, glow, animations. */
   template: z.enum(TEXT_TEMPLATE_IDS).optional(),
   /** The artist's own tweaks per part (size, font, colour, entrance…), over the template. */
@@ -200,7 +202,7 @@ export const CREDITS_OVER_INTRO_AT = 0.8;
  */
 export async function writeCreditsAss(titles: Titles, file: string, frame: Frame & { total: number; shift: number }): Promise<boolean> {
   if (!titles.enabled || titles.intro || titles.placement !== 'over-intro') return false;
-  const events = creditEvents(titles, titleLooks(titles), frame, CREDITS_OVER_INTRO_AT, { from: frame.shift, to: frame.shift + frame.total });
+  const events = creditEvents(titles, titleLooks(titles), frame, titles.creditsAt ?? CREDITS_OVER_INTRO_AT, { from: frame.shift, to: frame.shift + frame.total });
   if (!events.length) return false;
   await writeFile(file, [...header(frame, titleLooks(titles)), ...events, ''].join('\n'), 'utf8');
   return true;
@@ -294,7 +296,9 @@ export async function writeOverlayAss(
     }
   } else if (!titles.intro && titles.placement === 'over-intro') {
     // Fit inside the first half of the video for very short cuts.
-    const credits = creditEvents(titles, looks, frame, 0.8);
+    // Where the artist put them on the storyboard (default 0.8 s in), pulled in so a short cut still shows them whole.
+    const start = Math.max(0, Math.min(titles.creditsAt ?? CREDITS_OVER_INTRO_AT, frame.total - 11.4 - 0.4));
+    const credits = creditEvents(titles, looks, frame, start);
     const scale = Math.min(1, (frame.total * 0.5) / 12);
     events.push(...(scale < 1 ? credits.map((event) => scaleEvent(event, scale)) : credits));
   }
