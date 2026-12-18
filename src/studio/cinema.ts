@@ -298,6 +298,16 @@ export function skinToneLine(...texts: (string | undefined | null)[]): string {
   if (ANY_AFRICAN.test(text)) return 'Every African person named here is a Black African with brown skin and African features and hair, exactly as written; never white or European.';
   return '';
 }
+/**
+ * The heritage line for a shot. A cast given as reference photos keep the skin and features of their photos:
+ * their written traits ("light skin", "black low cut") never turn into a generic complexion description,
+ * which pulls the model away from the real face. Only the scene's own words (extras, people with no
+ * photos) and the place can call for the line then.
+ */
+export function heritageLine(input: { scene?: string | undefined; identity?: string | undefined; place?: string | undefined; castPhotos?: boolean | undefined }): string {
+  const line = skinToneLine(input.scene, input.castPhotos ? undefined : input.identity, input.place);
+  return line && input.castPhotos ? `${line} The people in the reference photos keep exactly the skin tone, complexion and features of their photos.` : line;
+}
 const NEGATIVE_EUROPEAN = 'white woman, white man, caucasian, european features, pale pink skin, porcelain skin, light blonde hair, ';
 
 /** First frame line: no invented earrings or tattoos (reference photos that show them still count). */
@@ -312,6 +322,8 @@ export function negativePrompt(
     energy?: CameraEnergy | undefined;
     visual?: VisualStyle | undefined;
     /** A person is in the shot: guard their blocking (see BLOCKING). */ subject?: boolean | undefined;
+    /** The cast are given as reference photos: their written traits never add the complexion negatives (see heritageLine). */
+    castPhotos?: boolean | undefined;
     scene?: string | undefined;
     /** The glossy look asks for gels, neon and a little haze: those leave the "avoid" list. */
     look?: 'natural' | 'glossy' | undefined;
@@ -325,7 +337,7 @@ export function negativePrompt(
   const facing = !lipSync && options.subject ? facingNegative(options.scene) : '';
   // A guitar with three strings is what every viewer who plays sees first: the usual instrument failures out.
   // Named African people are never drawn as Europeans (see skinToneLine).
-  const european = skinToneLine(options.scene, options.asked) ? NEGATIVE_EUROPEAN : '';
+  const european = skinToneLine(options.scene, options.castPhotos ? undefined : options.asked) ? NEGATIVE_EUROPEAN : '';
   // Earrings, piercings and tattoos only where asked for (live action with a person in it).
   const adornment = (options.subject || lipSync) && !animated(options.visual) && !adornmentAsked(options.scene, options.asked) ? NEGATIVE_ADORNMENT : '';
   return (lipSync ? NEGATIVE_LIP_SYNC : '') + facing + adornment + european + instrumentNegative(options.scene) + base;
@@ -421,6 +433,8 @@ export interface PromptInput {
   movement?: string | undefined;
   /** Keyframe: what each reference image is (location photo, identity photos, expression stills), in order. */
   referenceGuide?: string | undefined;
+  /** The cast in the shot are given as reference photos: those photos, not written traits, set skin and features. */
+  castPhotos?: boolean | undefined;
 }
 
 /** The venue held from scene to scene: the same place must look like the same place. */
@@ -780,7 +794,7 @@ export function keyframePrompt(input: PromptInput): string {
     { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
     { text: input.featuresSubject && !drawn && !adornmentAsked(input.scene, input.wardrobe, input.identity) ? NO_ADORNMENT : '', keep: 0 },
     // Heritage held: a "light-skinned Nigerian" stays a Black West African (never redrawn as a European).
-    { text: skinToneLine(input.scene, input.identity, input.place), keep: 0 },
+    { text: heritageLine(input), keep: 0 },
     { text: input.referenceGuide ?? '', keep: 0 },
     // Who each person is (the supporting cast's fixed traits too): outlasts the scenery when the prompt is long.
     { text: input.identity ? `Subject details: ${clampText(input.identity, 600)}` : '', keep: 8 },
@@ -1001,7 +1015,7 @@ export function motionPrompt(input: PromptInput): string {
     { text: CAMERA_LANGUAGE[input.shot] ?? '', keep: KINETIC_SHOTS.has(input.shot) || input.energy === 'wild' ? 10 : 5 },
     { text: clampText(scene, 900), keep: 0, scene: true },
     { text: instrumentLine(input.scene, true), keep: 0 },
-    { text: skinToneLine(input.scene, input.identity, input.place), keep: 0 },
+    { text: heritageLine(input), keep: 0 },
     { text: input.style ? `Mood and look: ${clampText(input.style, 200)}.` : '', keep: 0 },
     {
       text: input.featuresSubject

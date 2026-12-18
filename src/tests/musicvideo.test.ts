@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { absentCast, artistAbsent, impliedCast } from '../musicvideo/impliedCast.js';
 import { mentioned, withoutAt } from '../musicvideo/setPick.js';
 import { sceneStarts } from '../studio/assemble.js';
-import { adornmentAsked, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, skinToneLine, type PromptInput } from '../studio/cinema.js';
+import { adornmentAsked, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
 import { clipEditsSchema, overlayOf, parseEdits, type OverlayStyle } from '../studio/clipEdits.js';
 import { overlayBox, overlayGraph, withOverlayTexts, type OverlayClip } from '../studio/overlays.js';
 import { ffmpeg } from '../media/ffmpeg.js';
@@ -46,6 +46,15 @@ describe('heritage and styling', () => {
     }
     assert.equal(skinToneLine('A white man in a suit'), '');
     assert.match(negativePrompt(false, { subject: true, scene: 'A light-skinned Nigerian woman smiles' }), /caucasian/);
+  });
+  it('never describes a photographed cast member\'s face from their written traits', () => {
+    const identity = 'Person 1, Streamz (lead artist): Fixed traits in every scene: man, age 36, light skin skin, black 3 step low cut hair.';
+    assert.equal(heritageLine({ scene: 'Streamz stands at a grave', identity, castPhotos: true }), '');
+    assert.doesNotMatch(negativePrompt(false, { subject: true, scene: 'Streamz stands at a grave', asked: identity, castPhotos: true }), /caucasian/);
+    // No photos: the written traits still hold the complexion.
+    assert.match(heritageLine({ scene: 'His mother in labour', identity: 'light-skinned Nigerian woman', castPhotos: false }), /Black West African/);
+    // Photos plus an extra the scene describes: the line stays, and the photographed cast keep their photos.
+    assert.match(heritageLine({ scene: 'A light-skinned Nigerian nurse holds the baby', identity, castPhotos: true }), /reference photos keep exactly/);
   });
   it('adds no earrings or tattoos unless asked', () => {
     assert.equal(adornmentAsked('She wears gold hoop earrings'), true);

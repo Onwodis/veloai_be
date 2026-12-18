@@ -943,6 +943,8 @@ async function runPrologue(
           style,
           identity: people.map((person) => `${person.name}: ${person.prompt}`).join(' ').slice(0, 900) || undefined,
           featuresSubject: people.length > 0,
+          // Only people with photos are in `people`: the photos set their skin and features.
+          castPhotos: people.length > 0,
           aspect,
           place: place || undefined,
           musicVideo: false,

@@ -134,6 +134,7 @@ export async function shootPhotos(
     style: mv.vision?.slice(0, 200) || undefined,
     identity,
     featuresSubject: true,
+    castPhotos: character.referenceKeys.length > 0,
     aspect,
   })}`;
   void runShoot({ ids, reservationId: reservation.id, workspaceId, projectId, title: project.title, characterName: character.name, referenceKeys: character.referenceKeys.slice(0, 4), prompt, aspect });

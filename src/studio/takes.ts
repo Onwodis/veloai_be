@@ -192,7 +192,7 @@ async function referenceRequest(
     return {
       ...model.extra,
       // No negative prompt on Grok: the most important "avoid" items join the prompt.
-      prompt: withAvoid(motionPrompt({ ...input.prompt, references }), negativePrompt(input.prompt.lipSync ?? false, { energy: input.prompt.energy, visual: input.prompt.visual, scene: input.prompt.scene, subject: input.prompt.featuresSubject, look: input.prompt.look, asked: `${input.prompt.wardrobe ?? ''} ${input.prompt.identity ?? ''}` })),
+      prompt: withAvoid(motionPrompt({ ...input.prompt, references }), negativePrompt(input.prompt.lipSync ?? false, { energy: input.prompt.energy, visual: input.prompt.visual, scene: input.prompt.scene, subject: input.prompt.featuresSubject, look: input.prompt.look, asked: `${input.prompt.wardrobe ?? ''} ${input.prompt.identity ?? ''}`, castPhotos: input.prompt.castPhotos })),
       reference_image_urls: urls,
       aspect_ratio: aspectRatio,
       ...(input.duration ? { duration: Math.max(1, Math.round(Number.parseFloat(input.duration))) } : {}),
@@ -401,6 +401,8 @@ export async function runTake(takeId: string): Promise<void> {
     visual: spec.visual,
     style: spec.style,
     identity: spec.identityProfile,
+    // Their photos set skin and features (the written traits never become a complexion description).
+    castPhotos: Boolean(spec.featuresSubject && spec.identityKeys.length > 0),
     featuresSubject: spec.featuresSubject,
     aspect: spec.aspect,
     rhythm: spec.rhythm,
@@ -626,7 +628,7 @@ export async function runTake(takeId: string): Promise<void> {
           frameUrl: await readUrl(frameKey),
           people: await Promise.all(elements.map(async (person) => ({ name: person.name, urls: await Promise.all(identityImages(person, 3, syncing).map((key) => referenceUrl(key))) }))),
           prompt: (references) => motionPrompt({ ...promptInput, references }),
-          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}` }),
+          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}`, castPhotos: promptInput.castPhotos }),
           duration: duration.param,
           aspect: ASPECTS[spec.aspect].model,
           vocalUrl: vocal ? await readUrl(vocal.key) : null,
@@ -642,7 +644,7 @@ export async function runTake(takeId: string): Promise<void> {
       } else {
         input = animationRequest(model, {
           prompt: motionPrompt(promptInput),
-          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}` }),
+          negative: negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}`, castPhotos: promptInput.castPhotos }),
           duration: duration.param,
           imageUrl: frameKey ? await readUrl(frameKey) : null,
           aspect: size.model,
@@ -673,7 +675,7 @@ export async function runTake(takeId: string): Promise<void> {
         if (locked) engines.push('continuations identity-locked (the same reference photos in every part)');
         const continuation =
           ' This shot continues from the given frame with no cut: the same people in the same clothes, the same place and light, the camera keeps moving the same way; the action carries on naturally.';
-        const negative = negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}` });
+        const negative = negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}`, castPhotos: promptInput.castPhotos });
         for (let index = 1; index < plan.length && spec.durationSec - covered > 1; index += 1) {
           const lastFrame = join(workDir, `last-${index}.png`);
           await ffmpeg(['-y', '-sseof', '-0.08', '-i', segments[index - 1]!, '-frames:v', '1', '-q:v', '2', lastFrame]);
