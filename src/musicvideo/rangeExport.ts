@@ -583,18 +583,25 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     });
     if (lighting.some((item) => Math.abs(item.brightness) > 0.005 || Math.abs(item.saturation - 1) > 0.02)) steps.push('Light and colour matched across the shots.');
 
-    /* RENDER: one pass ------------------------------------------------- */
+    /* RENDER: each shot on its own, then the shots joined ------------------
+     * One ffmpeg run with every take (and every overlay take) decoding at once, each with its own effects,
+     * ran the server out of memory on long exports (killed even when retried with fewer threads). Each
+     * shot is now rendered to its own file (its take, its overlays, its effects, camera moves and texts:
+     * only its own inputs in memory), then one light pass joins them with the transitions, lyrics, titles,
+     * finish and sound. */
     await step('render', 22, 'Building the render');
     const total = plan.startFrames[shots.length]! / FPS;
-    const inputs: string[] = [];
-    const graph: string[] = [];
+    /** Each shot's own render: its inputs, its graph (inputs numbered from 0), its output label and frames. */
+    const segments: { inputs: string[]; graph: string[]; out: string; frames: number }[] = [];
     const labels: string[] = [];
-    let inputIndex = 0;
     let cameraMoves = 0;
     for (const [index, shot] of shots.entries()) {
       const frames = segmentFrames(plan, index);
       const length = frames / FPS;
       const out = `[v${index}]`;
+      const inputs: string[] = [];
+      const graph: string[] = [];
+      let inputIndex = 0;
       if (!shot.take || !files[index]) {
         // A dark slate where a scene has no video yet (the song carries on).
         const font = filterPath(join(FONTS_DIR, 'Montserrat-400.ttf'));
@@ -604,6 +611,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
             `trim=end_frame=${frames},setpts=PTS-STARTPTS,format=yuv420p,setsar=1${out}`,
         );
         labels.push(out);
+        segments.push({ inputs, graph, out, frames });
         continue;
       }
       const edits = fromHead(shot.edits, shot.head);
@@ -658,7 +666,17 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
         if (texts) graph.push(`[c${index}]${subtitlesFilter(textFile)},format=yuv420p,setsar=1${out}`);
       }
       labels.push(out);
+      segments.push({ inputs, graph, out, frames });
     }
+    // The join pass: each shot's finished file is one input, under the label the join expects.
+    const segmentFile = (index: number): string => join(workDir, `segment-${index}.mp4`);
+    const inputs: string[] = [];
+    const graph: string[] = [];
+    segments.forEach((_, index) => {
+      inputs.push('-i', segmentFile(index));
+      graph.push(`[${index}:v]setpts=PTS-STARTPTS[v${index}]`);
+    });
+    let inputIndex = segments.length;
     const joined = joinGraph(plan, transitions, labels, frame, 'j');
     graph.push(...joined.graph);
     if (transitions.some((id) => id !== 'cut')) steps.push(`${transitions.filter((id) => id !== 'cut').length} transition(s), each centred on its cut so it peaks on the beat.`);
@@ -815,25 +833,78 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     const cap = Math.round((pixels / (1920 * 1080)) * (settings.quality === 'high' ? 20 : settings.quality === 'balanced' ? 14 : 8));
     const output = join(workDir, 'export.mp4');
     const frames = plan.startFrames[shots.length]! + Math.round(opening * FPS);
+    /** Every input decodes with a capped thread count (a decoder per input otherwise takes a thread per core, each holding frames). */
+    const capDecoders = (list: string[], threads: number): string[] => list.flatMap((arg) => (arg === '-i' ? ['-threads', String(threads), '-i'] : [arg]));
+    let memoryWarned = false;
+    const memoryWarning = (): void => {
+      if (memoryWarned) return;
+      memoryWarned = true;
+      warnings.push('The server ran short of memory during the render: part of it was rendered again with fewer threads (slower, same picture).');
+    };
+
+    // 1. Each shot, one at a time (24 → 60 %).
+    const segmentTotal = segments.reduce((sum, segment) => sum + segment.frames, 0);
+    let segmentDone = 0;
+    const segmentsStarted = Date.now();
+    for (const [index, segment] of segments.entries()) {
+      if (abort.signal.aborted) throw new Stopped();
+      setDetail('render', `shot ${index + 1} of ${segments.length} · ${width}×${height} · ${FPS} fps`);
+      await write({ progress: 24 + Math.round((segmentDone / Math.max(1, segmentTotal)) * 36), detail: `Rendering shot ${index + 1} of ${segments.length}` }, true);
+      lastGraph = segment.graph.join(';\n');
+      if (dry) await writeFile(join(workDir, `segment-${index}.txt`), lastGraph, 'utf8');
+      const segmentArgs = (lean: boolean): string[] => [
+        ...capDecoders(segment.inputs, lean ? 1 : 2),
+        ...(lean ? ['-filter_complex_threads', '1'] : []),
+        '-filter_complex', segment.graph.join(';'),
+        '-map', segment.out, '-an', '-r', String(FPS),
+        // Near-lossless in-between file: the join pass makes the real encode.
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '11', '-pix_fmt', 'yuv420p', '-threads', lean ? '2' : '0',
+        segmentFile(index),
+      ];
+      const before = segmentDone;
+      const run = (lean: boolean): Promise<string> => ffmpeg(segmentArgs(lean), {
+        signal: abort.signal,
+        onStats: (stats) => {
+          const frame = Math.min(segmentTotal, before + (stats.frame ?? Math.round(stats.seconds * FPS)));
+          const elapsed = (Date.now() - segmentsStarted) / 1000;
+          const fps = elapsed > 0 ? frame / elapsed : null;
+          telemetry.render = { seconds: +(frame / FPS).toFixed(2), total: +(segmentTotal / FPS).toFixed(3), frame, frames: segmentTotal, fps: fps === null ? null : +fps.toFixed(2), speed: fps === null ? null : +(fps / FPS).toFixed(2), etaSec: fps ? Math.round((segmentTotal - frame) / fps) : null };
+          void write({ progress: 24 + Math.round((frame / Math.max(1, segmentTotal)) * 36), detail: `Shot ${index + 1} of ${segments.length} rendering` });
+        },
+      });
+      try {
+        await run(false);
+      } catch (error) {
+        if (dry || abort.signal.aborted || !(error instanceof FfmpegError) || !error.killedBy) throw error;
+        logger.warn({ clipId, shot: index, signal: error.killedBy }, 'export shot render killed by the system: retrying with fewer threads');
+        memoryWarning();
+        setDetail('render', `shot ${index + 1} of ${segments.length} · again, with less memory`);
+        await run(true);
+      }
+      segmentDone += segment.frames;
+    }
+
+    // 2. The join: transitions, lyrics, titles, finish and sound over the finished shots (60 → 95 %).
     telemetry.render = { seconds: 0, total: +length.toFixed(3), frame: 0, frames, fps: null, speed: null, etaSec: null };
-    setDetail('render', `${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()}`);
-    await write({ progress: 24, detail: `Rendering ${Math.round(length)} s at ${width}×${height}` }, true);
+    setDetail('render', `joining ${segments.length} shot${segments.length === 1 ? '' : 's'} · ${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()}`);
+    await write({ progress: 60, detail: `Joining the shots: ${Math.round(length)} s at ${width}×${height}` }, true);
     const renderStarted = Date.now();
     lastGraph = graph.join(';\n');
-    const args = [
-        ...inputs,
+    const joinArgs = (decoders: number, encoders: string): string[] => [
+        ...capDecoders(inputs, decoders),
         '-filter_complex', graph.join(';'),
         '-map', videoOut, '-map', '[aout]',
         '-t', length.toFixed(3), '-r', String(FPS),
         '-c:v', 'libx264', '-preset', quality.preset, '-crf', String(quality.crf), '-maxrate', `${Math.max(2, cap)}M`, '-bufsize', `${Math.max(4, cap * 2)}M`,
-        '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-threads', '0',
+        '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-threads', encoders,
         '-c:a', 'aac', '-b:a', quality.audio, '-movflags', '+faststart', output,
     ];
+    const args = joinArgs(1, '0');
     // A dry run keeps the graph and the exact command beside the takes (to replay it on another ffmpeg build).
     if (dry) await Promise.all([writeFile(join(workDir, 'graph.txt'), lastGraph, 'utf8'), writeFile(join(workDir, 'args.json'), JSON.stringify(args), 'utf8')]);
     // Killed from outside (the server ran short of memory: a build or another render at the same time):
     // one more go with few threads, which needs a fraction of the memory, before the export fails.
-    const lean = ['-filter_complex_threads', '1', ...args.map((arg, index) => (arg === '0' && args[index - 1] === '-threads' ? '2' : arg))];
+    const lean = ['-filter_complex_threads', '1', ...joinArgs(1, '2')];
     const encode = (list: string[]): Promise<string> => ffmpeg(
       list,
       {
@@ -851,7 +922,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
             speed: speed === null ? null : +speed.toFixed(2),
             etaSec: speed && speed > 0 ? Math.max(0, Math.round((length - done) / speed)) : null,
           };
-          void write({ progress: Math.min(95, 24 + Math.round((done / length) * 71)), detail: `${Math.round(done)} of ${Math.round(length)} s rendered` });
+          void write({ progress: Math.min(95, 60 + Math.round((done / length) * 35)), detail: `${Math.round(done)} of ${Math.round(length)} s joined` });
         },
       },
     );
@@ -860,9 +931,9 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     } catch (error) {
       if (dry || abort.signal.aborted || !(error instanceof FfmpegError) || !error.killedBy) throw error;
       logger.warn({ clipId, signal: error.killedBy }, 'export render killed by the system: retrying with fewer threads');
-      warnings.push('The server ran short of memory during the render: it was rendered again with fewer threads (slower, same picture).');
-      setDetail('render', `${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()} · again, with less memory`);
-      await write({ progress: 24, detail: 'Rendering again with less memory' }, true);
+      memoryWarning();
+      setDetail('render', `joining · ${width}×${height} · ${FPS} fps · ${quality.label.toLowerCase()} · again, with less memory`);
+      await write({ progress: 60, detail: 'Joining again with less memory' }, true);
       await encode(lean);
     }
 
