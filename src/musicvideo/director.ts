@@ -31,6 +31,8 @@ const RULES =
   'Video models need one clear action per shot, grounded locations, motivated light and believable wardrobe. ' +
   'The picture is real life, never "AI cinematic": available light from real sources, natural colour, no glowing haze, lens-flare showers or neon overload unless the artist asks; ' +
   'how hard the camera works follows <camera_energy>. People look like real people: natural styling by default, real skin with pores and small imperfections, lived-in clothes. ' +
+  'Every shot looks expensive: a daring, deliberate frame or camera path, layers from a close foreground to a living background, real light that sculpts the people, wardrobe named by its material; never plain coverage of someone standing there. In a poor or grieving place that means the frame, the light and the detail, never luxury added. ' +
+  'Scenes in the same place keep the same background (set, people, weather, light), seen from a new angle. ' +
   'On lip-synced shots keep head and body turns small and the face large, steady and readable (the mouth must be clear for the whole shot). ' +
   'Write blocking a camera films from the front: people face the camera or each other (front or three-quarter), walk toward or across the camera, never away from it; ' +
   'when someone looks out of a window, at a door or at the view, place the camera so their face is seen (outside the window, beside the door, ahead of them). Show a back only when the story needs it (someone leaving), and say so plainly. ' +

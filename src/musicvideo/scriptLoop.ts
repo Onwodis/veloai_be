@@ -6,6 +6,7 @@
  *   scored     realism     would the movement, the gestures and the background pass for real footage?
  *              onStory     does it show this moment of the story and the words under it?
  *              attention   does it hold the eye from the first frame?
+ *              premium     would a viewer believe a top director and a big budget made it?
  *              filmable    will a video engine film exactly this in one shot?
  *   moments    a script with several moments is broken into one scene per moment (director.ts splitScene):
  *              the same cast, wardrobe, place, light, venue and props; the parts then go through the loop too
@@ -97,11 +98,12 @@ export const ReviewSchema = z.object({
       realism: Score,
       onStory: Score,
       attention: Score,
+      premium: Score,
       filmable: Score,
       issues: z
         .array(
           z.object({
-            area: z.enum(['REALISM', 'STORY', 'ATTENTION', 'FILMABLE', 'CONTINUITY']),
+            area: z.enum(['REALISM', 'STORY', 'ATTENTION', 'EXPENSIVE', 'FILMABLE', 'CONTINUITY']),
             problem: z.string().describe('What is wrong, quoting the words. Plain language for the artist.'),
             why: z.string().describe('What the viewer would see instead.'),
             fix: z.string().describe('The concrete change that puts it right.'),
@@ -125,9 +127,12 @@ export const ROLE =
   'nothing floating, glowing, hazy, shimmering, perfectly symmetrical or "cinematic". ' +
   'STORY: it shows this moment of the artist\'s story and what the words under it are about, it follows from the scene before and leads to the scene after, and adds nothing the artist\'s vision does not hold. ' +
   'ATTENTION: something is already happening in the first frame, with a tension, a question or a feeling that makes a viewer stay to the end; the opening scene must stop a scroll within one second; two neighbouring scenes never look alike. ' +
+  'EXPENSIVE (score it in `premium`): a viewer believes a top director and a big budget made it, and one image in it is worth a screenshot: a daring, deliberate frame or camera path (through a doorway, off a car bonnet, low across wet ground, around them as the light hits), ' +
+  'layers from a close foreground element to a living far background, real light that sculpts the people and catches metal, skin, fabric or water, wardrobe named by its material and worn well. With look="glossy" it is glamorous too: confident people, gleaming surfaces, rich fabric and jewellery, all already in the scene or its wardrobe. ' +
+  'Where the story is poor, old or grieving (a grave, a bare ward) expensive means the frame, the light and the detail, NEVER luxury added to the place. It never costs realism, never adds a second action. Plain coverage (someone standing there, a flat shot against a wall) scores 5. ' +
   'FILMABLE: exactly one clear action, no bigger than what `fits` says for its seconds (count it out loud: a fly-through, a climb, a hug and a turn are four actions, not one; when it is too much, CUT actions in the rewrite, never reword them); a camera position that is physically possible; the number of people and who each is are plain; no time jump, flashback or second place inside the shot; no readable text, signs, numbers or screens; no fine hand work, fights or crowds doing one exact thing, no mirrors; children and animals do nothing precise; ' +
   'a lip-synced script keeps the singer\'s face to the camera, large, uncovered; the artist is absent where the story keeps them out. ' +
-  'CONTINUITY: cast, wardrobe, place, time of day, venue and props exactly as given with the script; never change, add or drop them in a rewrite.\n' +
+  'CONTINUITY: cast, wardrobe, place, time of day, venue and props exactly as given with the script; never change, add or drop them in a rewrite. Scripts with `same_place_elsewhere` are in a place the viewer has already seen: the same set, the same kind of people busy with the same sort of things, the same weather and light, from a fresh angle; a background that contradicts it is a CONTINUITY issue.\n' +
   'A script holding more than one moment cannot be repaired by wording: list every moment in `moments` (it is then filmed as one scene per moment). When a script is marked one_shot_only, choose the single moment that carries the story best and write only that. ' +
   'Rewrite whenever any score is under 7, fixing every issue while keeping the artist\'s intent, people, place and story beat. Write the prompt like a camera operator describing real footage: the action, the gesture, the background life, the real light, the wardrobe in a few words, the camera move; present tense; ' +
   'no quality buzzwords; at most 600 characters when lip-synced and 800 otherwise (longer scripts get cut off by the engine). Never describe the features, skin or complexion of the cast: their photos decide that.';
@@ -152,7 +157,31 @@ function videoBlock(context: DirectorContext, scenes: readonly LoopScene[]): str
     .join('\n');
 }
 
-function scriptBlock(context: DirectorContext, scene: LoopScene, index: number, last: number, oneShot: boolean): string {
+const placeWords = (text: string): Set<string> => new Set(text.toLowerCase().match(/[a-z0-9\u00c0-\u024f]{4,}/g) ?? []);
+/** Pure: are two scenes in the same place? (The same venue, or locations that share most of their words.) */
+export function samePlace(a: Pick<LoopScene, 'location' | 'set'>, b: Pick<LoopScene, 'location' | 'set'>): boolean {
+  if (a.set && a.set === b.set) return true;
+  const [one, two] = [placeWords(a.location), placeWords(b.location)];
+  const small = Math.min(one.size, two.size);
+  return small > 0 && [...one].filter((word) => two.has(word)).length / small >= 0.67;
+}
+
+/** What the nearest scenes in the same place show: what this one's background has to agree with. */
+function elsewhere(board: readonly LoopScene[], index: number): string {
+  const scene = board[index]!;
+  return board
+    .map((other, at) => ({ other, at }))
+    .filter(({ other, at }) => at !== index && other.prompt.trim() && samePlace(scene, other))
+    .sort((a, b) => Math.abs(a.at - index) - Math.abs(b.at - index))
+    .slice(0, 2)
+    .map(({ other, at }) => `N${at}: ${line(other.prompt, 450)}`)
+    .join('\n');
+}
+
+function scriptBlock(context: DirectorContext, board: readonly LoopScene[], index: number, oneShot: boolean): string {
+  const scene = board[index]!;
+  const last = board.length - 1;
+  const seen = elsewhere(board, index);
   const who = scene.characterIds.map((id) => context.characters.find((character) => character.id === id)?.name).filter(Boolean);
   return [
     `<script n="N${index}" seconds="${scene.durationSec}" fits="${whatFits(scene.durationSec)}" shot="${scene.shot}" lip_synced="${scene.lipSync}"${oneShot ? ' one_shot_only="true"' : ''}${index === 0 ? ' position="opens the video"' : index === last ? ' position="ends the video"' : ''}>`,
@@ -162,6 +191,7 @@ function scriptBlock(context: DirectorContext, scene: LoopScene, index: number, 
     scene.costume ? `<wardrobe>${line(scene.costume, 400)}</wardrobe>` : '',
     `<where>${[line(scene.location, 200), line(scene.timeOfDay, 40)].filter(Boolean).join(', ')}</where>`,
     scene.set ? `<venue_and_props>${line(scene.set, 600)}</venue_and_props>` : '',
+    seen ? `<same_place_elsewhere>\n${seen}\n</same_place_elsewhere>` : '',
     scene.lyric ? `<words_under_it>${line(scene.lyric, 300)}</words_under_it>` : '',
     '</script>',
   ]
@@ -186,14 +216,14 @@ async function pool<T>(items: readonly T[], size: number, work: (item: T) => Pro
 
 const scoresOf = (review: Review): ScriptScores => {
   const clamp = (value: number): number => Math.max(0, Math.min(10, Math.round(value * 10) / 10));
-  return { realism: clamp(review.realism), onStory: clamp(review.onStory), attention: clamp(review.attention), filmable: clamp(review.filmable) };
+  return { realism: clamp(review.realism), onStory: clamp(review.onStory), attention: clamp(review.attention), premium: clamp(review.premium), filmable: clamp(review.filmable) };
 };
 /**
  * Pure: do these scores pass? After the last correction a 6 is taken where it only means "could be better":
  * a script corrected three times is not held back over taste. Filming something else, or off the story, still is.
  */
 export const passes = (scores: ScriptScores, final = false): boolean =>
-  final ? Math.min(scores.realism, scores.attention) >= PASS - 1 && Math.min(scores.onStory, scores.filmable) >= PASS - 1 : Math.min(scores.realism, scores.onStory, scores.attention, scores.filmable) >= PASS;
+  Math.min(scores.realism, scores.onStory, scores.attention, scores.premium, scores.filmable) >= (final ? PASS - 1 : PASS);
 
 /**
  * Pure: shares `total` seconds between parts in proportion to the length each asked for, none under
@@ -247,11 +277,12 @@ export async function runScriptLoop<T extends LoopScene>(context: DirectorContex
     const reviews = new Map<LoopItem<T>, Review>();
     const groups: LoopItem<T>[][] = [];
     for (let at = 0; at < pending.length; at += GROUP) groups.push(pending.slice(at, at + GROUP));
-    const video = videoBlock(context, board.map((item) => item.scene));
+    const texts = board.map((item) => item.scene);
+    const video = videoBlock(context, texts);
     let read = 0;
     await pool(groups, PARALLEL, async (group) => {
       const at = group.map((item) => board.indexOf(item));
-      const scripts = group.map((item, offset) => scriptBlock(context, item.scene, at[offset]!, board.length - 1, Boolean(item.scene.keepWhole || item.part || item.whole))).join('\n');
+      const scripts = group.map((item, offset) => scriptBlock(context, texts, at[offset]!, Boolean(item.scene.keepWhole || item.part || item.whole))).join('\n');
       try {
         for (const [offset, review] of (await ai.read(video, scripts)).entries()) {
           const item = group[at.indexOf(review.index) >= 0 ? at.indexOf(review.index) : offset];

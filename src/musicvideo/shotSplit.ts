@@ -52,7 +52,7 @@ export interface SplitProposal {
 
 /** One thing the script loop found (scriptLoop.ts). */
 export interface ScriptIssue {
-  area: 'REALISM' | 'STORY' | 'ATTENTION' | 'FILMABLE' | 'CONTINUITY';
+  area: 'REALISM' | 'STORY' | 'ATTENTION' | 'EXPENSIVE' | 'FILMABLE' | 'CONTINUITY';
   problem: string;
   why: string;
   fix: string;
@@ -62,6 +62,8 @@ export interface ScriptScores {
   realism: number;
   onStory: number;
   attention: number;
+  /** Does it look like a big budget? */
+  premium: number;
   filmable: number;
 }
 /**
@@ -124,7 +126,8 @@ export function checkBasis(scene: CheckedScene): string {
   const text = [(scene.prompt ?? '').trim(), scene.description.trim(), scene.lipSync ? 'sings' : '', [...scene.characterIds].sort().join(','), (scene.costume ?? '').trim(), (scene.location ?? '').trim()].join('\u0000');
   let hash = 5381;
   for (let index = 0; index < text.length; index += 1) hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
-  return `c${hash.toString(36)}${text.length.toString(36)}`;
+  // The letter is the version of what a script is judged on: a new one means every script is read again (d: premium).
+  return `d${hash.toString(36)}${text.length.toString(36)}`;
 }
 
 /** The check, while it is still for the scene as it is now. */
