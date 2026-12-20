@@ -6,34 +6,24 @@
  *     scene descriptions (music video) into cinematic prompts.
  *
  * Creator text is passed as data inside tags; it steers content, never the
- * output format. Uses the hooks engine when it is Claude, else ANTHROPIC_API_KEY.
+ * output format. Which AI answers (Claude, OpenAI, a backup) is decided in scriptEngines.ts.
  */
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import Anthropic from '@anthropic-ai/sdk';
-import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
+import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
 import { env } from '../config/env.js';
-import { secret } from '../vault/secrets.js';
 import { ffmpeg } from '../media/ffmpeg.js';
-import { resolveEngine } from '../services/ai.service.js';
+import { PROVIDER_LABEL, type ResolvedEngine } from '../services/ai.service.js';
 import { downloadToFile } from '../services/storage.service.js';
-import { recordLlmUsage, type UsageSource } from '../launch/wallet.js';
+import type { UsageSource } from '../launch/wallet.js';
 import { reportAiError } from '../services/aiAlerts.js';
 import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { SHOT_IDS, SHOTS, TRANSITION_IDS } from './cinema.js';
-
-const FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-sonnet-5-5']);
-
-async function claude(): Promise<{ client: Anthropic; model: string }> {
-  const engine = await resolveEngine('hooks').catch(() => null);
-  // authToken: null stops the SDK picking up an ANTHROPIC_AUTH_TOKEN from the shell.
-  if (engine?.provider === 'ANTHROPIC') return { client: new Anthropic({ apiKey: engine.apiKey, authToken: null }), model: engine.model };
-  if (secret('ANTHROPIC_API_KEY')) return { client: new Anthropic({ apiKey: secret('ANTHROPIC_API_KEY'), authToken: null }), model: env.CLAUDE_MODEL };
-  throw new AppError(503, 'INTERNAL_ERROR', 'The AI director needs Claude: add an Anthropic key in AI models (or ANTHROPIC_API_KEY in the API .env).');
-}
+import { EngineError, type Answer, type Content, type Question } from './openaiEngine.js';
+import { askEngine, isResting, restEngine, scriptEngines } from './scriptEngines.js';
 
 /**
  * Who the AI is working for, put in front of every director / writer / reviewer prompt. Users
@@ -70,81 +60,76 @@ export interface ParseOptions {
   cache?: boolean;
 }
 
-export async function parse<S extends z.ZodType>(
-  source: UsageSource,
-  schema: S,
-  system: string,
-  content: Anthropic.Beta.BetaContentBlockParam[],
-  options: ParseOptions = {},
-): Promise<{ data: z.output<S>; engine: string }> {
-  const { client, model } = await claude();
-  const ask = async (messages: Anthropic.Beta.BetaContentBlockParam[]) => {
-    const response = await client.beta.messages.parse({
-      model,
-      max_tokens: 16000,
-      ...(FALLBACK_MODELS.has(model) ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const } : {}),
-      thinking: { type: 'adaptive' },
-      output_config: { effort: options.effort ?? 'medium', format: betaZodOutputFormat(schema) },
-      system: options.cache ? [{ type: 'text' as const, text: PRODUCTION_CONTEXT + system, cache_control: { type: 'ephemeral' as const } }] : PRODUCTION_CONTEXT + system,
-      messages: [{ role: 'user', content: messages }],
-    });
-    const usage = response.usage;
-    void recordLlmUsage({
-      source,
-      provider: 'ANTHROPIC',
-      model: response.model,
-      inputTokens: usage.input_tokens + (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
-      outputTokens: usage.output_tokens,
-    });
-    return response;
-  };
-  // Temporary API trouble (rate limit, overloaded, a dropped connection) gets two more tries with a
-  // pause, on top of the SDK's own quick retries; every failure is logged and reported to the super
-  // admins (AI error alerts), so a director call never fails silently.
-  const transient = (error: unknown): boolean =>
-    error instanceof Anthropic.RateLimitError || error instanceof Anthropic.InternalServerError || error instanceof Anthropic.APIConnectionError || (error instanceof Anthropic.APIError && (error.status === 529 || error.status === 503));
-  const call = async (messages: Anthropic.Beta.BetaContentBlockParam[]) => {
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        return await ask(messages);
-      } catch (error) {
-        const status = error instanceof Anthropic.APIError ? error.status : undefined;
-        const message = error instanceof Error ? error.message : String(error);
-        logger.error({ err: error, source, model, status, attempt }, 'Claude call failed');
-        if (transient(error) && attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 5000 * (attempt + 1)));
-          continue;
-        }
-        // Out of API credit: nothing the user can do; the super admins get the alert to top up.
-        const noCredit = /credit balance is too low|billing|insufficient.?(credit|funds|quota)/i.test(message);
-        reportAiError({
-          service: 'LLM (Anthropic)',
-          endpoint: model,
-          error: noCredit ? `Out of API credit: top up the Anthropic account (Plans & Billing). ${message}`.slice(0, 400) : `${status ?? ''} ${message}`.trim().slice(0, 400),
-          where: `the ${source} director`,
-        });
-        if (noCredit) {
-          throw new AppError(503, 'INTERNAL_ERROR', `${env.BOT_NAME} is unavailable right now (the AI service needs topping up). The team has been alerted; nothing was charged. Try again later.`);
-        }
-        throw new AppError(
-          502,
-          'INTERNAL_ERROR',
-          `The AI director could not answer${status ? ` (error ${status})` : ''}: ${message.slice(0, 200)}. Try again in a minute; nothing was charged for it.`,
-        );
+/** Asks one engine; a short trouble (rate limit, overloaded, a dropped connection) gets two more tries with a pause. */
+async function patiently(engine: ResolvedEngine, question: Question): Promise<Answer> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await askEngine(engine, question);
+    } catch (error) {
+      const kind = error instanceof EngineError ? error.kind : 'other';
+      logger.error({ err: error, source: question.source, model: engine.model, kind, attempt }, 'director call failed');
+      if (kind !== 'busy' || attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5000 * (attempt + 1)));
+    }
+  }
+}
+
+/** Every failure is reported to the super admins (AI error alerts), so a director call never fails silently. */
+function report(engine: ResolvedEngine, source: UsageSource, error: unknown, backup: ResolvedEngine | null): void {
+  const { status, kind } = error instanceof EngineError ? error : { status: undefined, kind: 'other' };
+  const message = error instanceof Error ? error.message : String(error);
+  const provider = PROVIDER_LABEL[engine.provider];
+  const took = backup ? ` ${PROVIDER_LABEL[backup.provider]} (${backup.model}) took over.` : kind === 'no-credit' ? ' Or choose another engine for scripts on the AI models page.' : '';
+  reportAiError({
+    service: `LLM (${provider})`,
+    endpoint: engine.model,
+    error: `${kind === 'no-credit' ? `Out of API credit: top up the ${provider} account.${took}` : `${status ?? ''}${took}`} ${message}`.trim().slice(0, 400),
+    where: `the ${source} director`,
+  });
+}
+
+/**
+ * One structured answer from the AI that writes (scriptEngines.ts): the main engine, or the backup when the
+ * main one is out of credit, its key is refused, or it stays down.
+ */
+export async function parse<S extends z.ZodType>(source: UsageSource, schema: S, system: string, content: Content[], options: ParseOptions = {}): Promise<{ data: z.output<S>; engine: string }> {
+  const { main, backup } = await scriptEngines();
+  if (!main) throw new AppError(503, 'INTERNAL_ERROR', 'No AI is set up for scripts: a super admin can add an Anthropic or OpenAI key on the AI models page.');
+  let engine = backup && (await isResting(main)) ? backup : main;
+  const question: Question<S> = { source, schema, system: PRODUCTION_CONTEXT + system, content, effort: options.effort ?? 'medium', cache: options.cache ?? false };
+
+  const ask = async (asked: Question): Promise<Answer> => {
+    try {
+      return await patiently(engine, asked);
+    } catch (error) {
+      const kind = error instanceof EngineError ? error.kind : 'other';
+      const next = engine === main && kind !== 'other' ? backup : null;
+      report(engine, source, error, next);
+      if (next) {
+        if (kind !== 'busy') await restEngine(engine, kind);
+        engine = next;
+        return ask(asked);
       }
+      if (kind === 'no-credit' || kind === 'key') {
+        throw new AppError(503, 'INTERNAL_ERROR', `${env.BOT_NAME} is unavailable right now (the AI service needs attention). The team has been alerted; nothing was charged. Try again later.`);
+      }
+      const { status } = error instanceof EngineError ? error : { status: undefined };
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AppError(502, 'INTERNAL_ERROR', `The AI director could not answer${status ? ` (error ${status})` : ''}: ${message.slice(0, 200)}. Try again in a minute; nothing was charged for it.`);
     }
   };
-  let response = await call(content);
-  if (response.stop_reason === 'refusal') response = await call([...content, { type: 'text', text: ON_REFUSAL }]);
-  if (response.stop_reason === 'refusal') {
+
+  let answer = await ask(question);
+  if (answer.refused) answer = await ask({ ...question, content: [...content, { type: 'text', text: ON_REFUSAL }] });
+  if (answer.refused) {
     throw new AppError(422, 'BAD_REQUEST', 'The AI couldn’t do this one as written, even as a tasteful version. Describe the look in styling terms (body type, wardrobe, attitude) rather than anything explicit, and try again.');
   }
-  if (!response.parsed_output) {
-    // Usually a cut-off answer (stop_reason max_tokens): say so plainly instead of a bare 500.
-    logger.error({ source, model: response.model, stopReason: response.stop_reason, usage: response.usage }, 'Claude returned no parsed output');
-    throw new AppError(502, 'INTERNAL_ERROR', `${env.BOT_NAME}'s answer came back incomplete (${response.stop_reason ?? 'no output'}). Try again in a moment; nothing was charged for it.`);
+  if (!answer.data) {
+    // Usually a cut-off answer (too long): say so plainly instead of a bare 500.
+    logger.error({ source, model: answer.model, stop: answer.stop }, 'the director returned no usable answer');
+    throw new AppError(502, 'INTERNAL_ERROR', `${env.BOT_NAME}'s answer came back incomplete (${answer.stop}). Try again in a moment; nothing was charged for it.`);
   }
-  return { data: response.parsed_output as z.output<S>, engine: `${response.model} · Anthropic` };
+  return { data: answer.data as z.output<S>, engine: `${answer.model} · ${engine.provider === 'ANTHROPIC' ? 'Anthropic' : PROVIDER_LABEL[engine.provider]}` };
 }
 
 /** Downscales a stored photo to ≤1568 px JPEG (Claude's sweet spot) and base64-encodes it. */
@@ -267,10 +252,10 @@ export async function directPrompt(request: {
   return { ...data, engine };
 }
 
-/** True when Claude is available for direction (a missing key degrades to the raw prompt). */
+/** True when an AI is set up for direction (a missing key degrades to the raw prompt). */
 export async function directorAvailable(): Promise<boolean> {
-  return claude()
-    .then(() => true)
+  return scriptEngines()
+    .then(({ main }) => main !== null)
     .catch(() => false);
 }
 

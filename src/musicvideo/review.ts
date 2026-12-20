@@ -30,6 +30,7 @@ import { logger } from '../utils/logger.js';
 import { videoFrames } from './audio.js';
 import type { CharacterRow } from './cast.js';
 import { checkTake } from './polish.js';
+import { needsFix } from '../studio/verdict.js';
 import { parseEdits } from '../studio/clipEdits.js';
 import { creditDismissal, creditFix, learnFromReview, lessonsForDirector } from '../studio/lessons.js';
 
@@ -59,6 +60,7 @@ const SYSTEM =
   'TOO_AI (plastic skin, glossy over-perfect look, impossible camera, uncanny faces; and MOVEMENT that no real person makes: gliding or sliding feet, floating, weightless or slow-motion moves the script did not ask for, robotic or puppet-like motion, limbs bending wrongly, hands passing through things; the standard is real-life footage with natural imperfections: if a viewer would think "AI", it is TOO_AI), ' +
   'INCONSISTENT (a cast member does not look like their reference photos, or changes between frames; or the shot breaks continuity with the previous shot: different wardrobe, hair, props, place or time of day that the script does not change), TIMING (pace or movement fights the music), MISFIT (wrong mood, place or wardrobe for the video). ' +
   'Check BLOCKING closely, it is the most common fault of generated shots: a person turning their back to the camera, facing a door or wall, walking away or leaving frame, or someone appearing or vanishing, when the script does not ask for it, is OUT_OF_SCOPE (high); on a performance shot any back, profile or turned-away view, or a hidden mouth, is LIP_SYNC (high). ' +
+  'Severity decides whether the client is asked to pay for a new take: high = a viewer would notice and it spoils the shot (a wrong or changed face, broken lip sync, warped bodies, the wrong action or place); medium = noticeable but the shot works; low = a detail. ' +
   'Be fair: a good shot gets score 7+ and no issues. Never invent problems you cannot see.';
 
 const ISSUE_TIMING_DRIFT = 0.25;
@@ -88,7 +90,7 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
     const technical = await checkTake(take.videoKey, scene.durationSec, dir, 'take').catch(() => null);
     if (technical) issues.push({ kind: 'POOR_QUALITY', severity: 'high', detail: technical });
     if (take.durationSec && take.durationSec < scene.durationSec - 0.3) {
-      issues.push({ kind: 'TIMING', severity: 'medium', detail: `The video is ${take.durationSec.toFixed(1)} s for a ${scene.durationSec.toFixed(1)} s scene: the end would freeze.` });
+      issues.push({ kind: 'TIMING', severity: 'high', detail: `The video is ${take.durationSec.toFixed(1)} s for a ${scene.durationSec.toFixed(1)} s scene: the end would freeze.` });
     }
     if (scene.lipSync && take.spec.music) {
       const all = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${take.projectId} ORDER BY position`;
@@ -180,7 +182,7 @@ export async function reviewTake(takeId: string, force = false): Promise<void> {
     ], { cache: true });
 
     const merged = [...issues, ...data.issues.filter((issue) => !issues.some((found) => found.kind === issue.kind && found.detail === issue.detail))];
-    const flagged = merged.some((issue) => issue.severity !== 'low') || data.score <= 5;
+    const flagged = needsFix(merged, data.score);
     // Self-improvement: a flag teaches lessons (deduplicated, capped; see studio/lessons.ts); a fix that
     // now passes credits the lessons it acted on. Neither starts anything.
     const lessons = flagged ? await learnFromReview({ projectId: take.projectId, spec: { lipSync: scene.lipSync, shot: scene.shot }, issues: merged }) : [];

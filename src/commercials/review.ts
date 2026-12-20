@@ -23,6 +23,7 @@ import { parse, photoBlock } from '../studio/director.js';
 import { json, sql } from '../studio/sql.js';
 import { REVIEW_FIXES, REVIEW_ISSUES, type SceneRow, type TakeReview, type TakeRow } from '../studio/types.js';
 import { logger } from '../utils/logger.js';
+import { needsFix } from '../studio/verdict.js';
 import type { AdRules, AdScript } from './schemas.js';
 
 const ReviewSchema = z.object({
@@ -44,6 +45,7 @@ const SYSTEM =
   'WEAK (no energy, nothing happens, a hook that would be scrolled past), POOR_QUALITY (blur, warping, broken hands or faces, garbled text or logos, artefacts, bad framing), ' +
   'TOO_AI (plastic skin, glossy over-perfect look, impossible camera; the standard is real-life footage with natural imperfections), ' +
   'INCONSISTENT (a cast member changes between frames), TIMING (pace or movement fights the spoken line or the scene length), LIP_SYNC (someone visibly talks but the mouth is hidden or unnatural). ' +
+  'Severity decides whether the client is asked to pay for a new take: high = a viewer would notice and it spoils the shot (the wrong product, a wrong or changed face, garbled text or logo, warped bodies); medium = noticeable but the shot works; low = a detail. ' +
   'Be fair: a good shot gets 7+ and no issues. Never invent problems you cannot see.';
 
 async function save(takeId: string, review: TakeReview): Promise<void> {
@@ -87,7 +89,7 @@ export async function reviewAdTake(takeId: string, force = false): Promise<void>
     const technical = await checkTake(take.videoKey, scene.durationSec, dir, 'take').catch(() => null);
     if (technical) issues.push({ kind: 'POOR_QUALITY', severity: 'high', detail: technical });
     if (take.durationSec && take.durationSec < scene.durationSec - 0.3) {
-      issues.push({ kind: 'TIMING', severity: 'medium', detail: `The video is ${take.durationSec.toFixed(1)} s for a ${scene.durationSec.toFixed(1)} s scene: the end would freeze.` });
+      issues.push({ kind: 'TIMING', severity: 'high', detail: `The video is ${take.durationSec.toFixed(1)} s for a ${scene.durationSec.toFixed(1)} s scene: the end would freeze.` });
     }
 
     const line = ad.script?.scenes[scene.position];
@@ -123,7 +125,7 @@ export async function reviewAdTake(takeId: string, force = false): Promise<void>
     ]);
 
     const merged = [...issues, ...data.issues.filter((issue) => !issues.some((known) => known.kind === issue.kind && known.detail === issue.detail))];
-    const flagged = merged.some((issue) => issue.severity !== 'low') || data.score <= 5;
+    const flagged = needsFix(merged, data.score);
     await save(takeId, {
       status: 'DONE',
       verdict: flagged ? 'FLAG' : 'GOOD',

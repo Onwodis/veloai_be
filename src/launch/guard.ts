@@ -24,7 +24,7 @@ import { checkBucket } from '../services/storage.service.js';
 import { studioEconomics } from '../studio/economics.js';
 import { checkKey as checkFal } from '../studio/fal.js';
 import { sql } from '../studio/sql.js';
-import { secret } from '../vault/secrets.js';
+import { isResting, scriptEngines, testEngine } from '../studio/scriptEngines.js';
 import { recordLlmUsage } from './wallet.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'fail';
@@ -130,12 +130,13 @@ export async function runChecks(): Promise<GuardCheck[]> {
       if (!engine) return { status: 'warn', detail: 'No LLM assigned: reels use the built-in heuristic (weaker picks)' };
       return { status: 'ok', detail: engine.label };
     }),
-    probe({ id: 'anthropic', group: 'AI engines', label: 'Claude for the AI director, likeness and prompts', fix: { text: 'Save an Anthropic API key (see the guide below).', href: '/dashboard/admin/credentials' } }, async () => {
-      const hooks = await resolveEngine('hooks').catch(() => null);
-      const key = hooks?.provider === 'ANTHROPIC' ? hooks.apiKey : secret('ANTHROPIC_API_KEY');
-      if (!key) return { status: 'fail', detail: 'No Anthropic key: studio planning, @me likeness and Create prompt direction are unavailable' };
-      if (key.length < 40 || !key.startsWith('sk-ant-')) return { status: 'fail', detail: `The key in use (••••${key.slice(-4)}) does not look like an Anthropic key (sk-ant-…)` };
-      return { status: 'ok', detail: `Key ••••${key.slice(-4)} present (run handshakes to prove it works)` };
+    probe({ id: 'anthropic', group: 'AI engines', label: 'AI director: scripts, likeness and prompts', fix: { text: 'Choose who writes the scripts, and a backup.', href: '/dashboard/admin/models' } }, async () => {
+      const { main, backup } = await scriptEngines();
+      if (!main) return { status: 'fail', detail: 'No AI for scripts: studio planning, @me likeness and Create prompt direction are unavailable' };
+      if (main.provider === 'ANTHROPIC' && (main.apiKey.length < 40 || !main.apiKey.startsWith('sk-ant-'))) return { status: 'fail', detail: `The key in use (••••${main.apiKey.slice(-4)}) does not look like an Anthropic key (sk-ant-…)` };
+      if (await isResting(main)) return backup ? { status: 'warn', detail: `${main.label} is out of credit or refused: ${backup.label} writes the scripts` } : { status: 'fail', detail: `${main.label} is out of credit or refused, and there is no backup` };
+      if (!backup) return { status: 'warn', detail: `${main.label}. No backup: scripts stop when this account runs out of credit` };
+      return { status: 'ok', detail: `${main.label}, backup ${backup.label}` };
     }),
     probe({ id: 'ai-keys', group: 'AI engines', label: 'Saved AI keys verified', fix: { text: 'Run handshakes, or re-verify keys on the AI models page.', href: '/dashboard/admin/models' } }, async () => {
       const keys = await listCredentials();
@@ -220,10 +221,17 @@ export async function runHandshakes(): Promise<{ at: string; results: Handshake[
     );
   }
   if (transcription) jobs.push(timed('Transcription', PROVIDER_LABEL[transcription.provider], transcription.model, () => listedHandshake(transcription), transcription.apiKey));
-  // The director uses the hooks engine when it is Claude, else ANTHROPIC_API_KEY with CLAUDE_MODEL.
-  const directorKey = secret('ANTHROPIC_API_KEY');
-  if (!(hooks?.provider === 'ANTHROPIC') && directorKey) {
-    jobs.push(timed('AI director / likeness', PROVIDER_LABEL.ANTHROPIC, env.CLAUDE_MODEL, () => claudeHandshake(directorKey, env.CLAUDE_MODEL), directorKey));
+  // The AI that writes scripts, and its backup: a tiny real request each (proves credit, not only the key).
+  const writers = await scriptEngines();
+  for (const [role, engine] of [['AI director / scripts', writers.main], ['Scripts backup', writers.backup]] as const) {
+    if (!engine || (hooks && engine.apiKey === hooks.apiKey && engine.model === hooks.model && hooks.provider === 'ANTHROPIC')) continue;
+    jobs.push(
+      timed(role, PROVIDER_LABEL[engine.provider], engine.model, async () => {
+        const result = await testEngine(engine);
+        if (!result.ok) throw new Error(result.detail);
+        return result.detail;
+      }, engine.apiKey),
+    );
   }
   jobs.push(
     timed('Video generation', 'fal.ai', 'queue', async () => {

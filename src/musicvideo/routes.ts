@@ -246,7 +246,7 @@ const orderSchema = z.strictObject({ order: z.array(uuid).max(120) });
 const expandSchema = z.strictObject({ notes: text(1000).optional() });
 const messageSchema = z.strictObject({ message: text(3000).min(2) });
 const storyboardSchema = z.strictObject({ sceneCount: z.number().int().min(3).max(60).optional() });
-const shootSchema = z.strictObject({ takes: z.number().int().min(1).max(4).default(2), dryRun: z.boolean().default(false) });
+const shootSchema = z.strictObject({ takes: z.number().int().min(1).max(4).default(1), dryRun: z.boolean().default(false) });
 const autoSchema = z.strictObject({ dryRun: z.boolean().default(false) });
 const masterSchema = z.strictObject({ finish: finishSchema.optional(), dryRun: z.boolean().default(false), ignoreFlops: z.boolean().default(false) });
 

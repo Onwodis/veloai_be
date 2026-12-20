@@ -6,6 +6,7 @@
  *   POST   /credentials/:id/verify      re-check a key, refresh its model list
  *   DELETE /credentials/:id             remove a dashboard key (not in use, not from .env)
  *   PATCH  /settings                    choose the key + model for each step
+ *   POST   /test                        one tiny real request to the script engine or its backup
  */
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
@@ -14,6 +15,7 @@ import { authenticate } from '../middleware/authenticate.js';
 import { authorize } from '../middleware/authorize.js';
 import { validate, validBody, validParams } from '../middleware/validate.js';
 import * as ai from '../services/ai.service.js';
+import { isResting, scriptEngines, testEngine } from '../studio/scriptEngines.js';
 
 const credentialSchema = z.strictObject({
   provider: z.enum(['ANTHROPIC', 'OPENAI', 'GROQ', 'OPENAI_COMPATIBLE']),
@@ -23,11 +25,15 @@ const credentialSchema = z.strictObject({
 });
 const idParams = z.strictObject({ id: z.uuid() });
 const assignment = z.strictObject({ credentialId: z.uuid().nullable(), model: z.string().trim().max(120) });
-const settingsSchema = z.strictObject({ transcription: assignment.optional(), hooks: assignment.optional() });
+const settingsSchema = z.strictObject({ transcription: assignment.optional(), hooks: assignment.optional(), director: assignment.optional(), directorBackup: assignment.optional() });
+const testSchema = z.strictObject({ which: z.enum(['director', 'directorBackup']) });
 
 async function overview(): Promise<unknown> {
-  const [credentials, settings] = await Promise.all([ai.listCredentials(), ai.getAiSettings()]);
-  return { credentials, settings, suggestions: ai.SUGGESTED_MODELS, providers: ai.PROVIDER_LABEL };
+  const [credentials, settings, engines] = await Promise.all([ai.listCredentials(), ai.getAiSettings(), scriptEngines()]);
+  // What writes scripts right now: the main engine, or the backup while the main one has no credit.
+  const resting = engines.main ? await isResting(engines.main) : null;
+  const scripts = { main: engines.main?.label ?? null, backup: engines.backup?.label ?? null, resting };
+  return { credentials, settings, scripts, suggestions: ai.SUGGESTED_MODELS, providers: ai.PROVIDER_LABEL };
 }
 
 export const aiRouter: Router = Router();
@@ -54,8 +60,20 @@ aiRouter.delete('/credentials/:id', validate({ params: idParams }), async (_req:
 aiRouter.patch('/settings', validate({ body: settingsSchema }), async (req: Request, res: Response) => {
   const patch = validBody(req, settingsSchema);
   await ai.updateAiSettings(
-    { ...(patch.transcription ? { transcription: patch.transcription } : {}), ...(patch.hooks ? { hooks: patch.hooks } : {}) },
+    {
+      ...(patch.transcription ? { transcription: patch.transcription } : {}),
+      ...(patch.hooks ? { hooks: patch.hooks } : {}),
+      ...(patch.director ? { director: patch.director } : {}),
+      ...(patch.directorBackup ? { directorBackup: patch.directorBackup } : {}),
+    },
     requireAuth(req).userId,
   );
   res.json(await overview());
+});
+
+aiRouter.post('/test', validate({ body: testSchema }), async (req: Request, res: Response) => {
+  const { main, backup } = await scriptEngines();
+  const engine = validBody(req, testSchema).which === 'director' ? main : backup;
+  const result = engine ? await testEngine(engine) : { ok: false, detail: 'Nothing is chosen here yet.' };
+  res.json({ ...result, engine: engine?.label ?? null, overview: await overview() });
 });

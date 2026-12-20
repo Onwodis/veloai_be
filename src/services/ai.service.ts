@@ -7,6 +7,10 @@
  *   hooks         - picks moments, writes titles/captions/hashtags; any LLM
  *                   provider (Anthropic Claude, OpenAI, Groq, custom), or
  *                   none = built-in heuristic
+ *   director      - writes and checks scripts, storyboards, ideas, likeness; any
+ *                   LLM provider, none = Claude as set up (studio/scriptEngines.ts)
+ *   directorBackup - answers instead when the director's engine is out of credit,
+ *                   refused or down; none = no backup
  *
  * Keys are encrypted with AES-256-GCM (DATA_ENCRYPTION_KEY) before they are
  * written and are decrypted only in memory when a job calls the provider.
@@ -34,16 +38,23 @@ export const PROVIDER_LABEL: Record<AiProvider, string> = {
   OPENAI_COMPATIBLE: 'OpenAI-compatible',
 };
 
+const CLAUDE_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'];
+
 /** Suggested models shown before a key has been verified. */
 export const SUGGESTED_MODELS = {
   transcription: { OPENAI: ['whisper-1'], GROQ: ['whisper-large-v3-turbo', 'whisper-large-v3'] } as Partial<Record<AiProvider, string[]>>,
-  hooks: { ANTHROPIC: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'] } as Partial<Record<AiProvider, string[]>>,
+  hooks: { ANTHROPIC: CLAUDE_MODELS } as Partial<Record<AiProvider, string[]>>,
+  director: { ANTHROPIC: CLAUDE_MODELS } as Partial<Record<AiProvider, string[]>>,
+  directorBackup: { ANTHROPIC: CLAUDE_MODELS } as Partial<Record<AiProvider, string[]>>,
 };
 
-export type AiStep = 'transcription' | 'hooks';
+export const AI_STEPS = ['transcription', 'hooks', 'director', 'directorBackup'] as const;
+export type AiStep = (typeof AI_STEPS)[number];
 
 const assignmentSchema = z.object({ credentialId: z.uuid().nullable(), model: z.string().trim().max(120) });
-const aiSettingsSchema = z.object({ transcription: assignmentSchema, hooks: assignmentSchema });
+const NONE = { credentialId: null, model: '' };
+// Defaults: settings saved before these steps existed stay valid.
+const aiSettingsSchema = z.object({ transcription: assignmentSchema, hooks: assignmentSchema, director: assignmentSchema.default(NONE), directorBackup: assignmentSchema.default(NONE) });
 export type AiSettings = z.infer<typeof aiSettingsSchema>;
 
 const SETTINGS_KEY = 'ai';
@@ -111,12 +122,14 @@ async function defaultSettings(): Promise<AiSettings> {
   return {
     transcription: { credentialId: transcriber?.id ?? null, model: env.TRANSCRIPTION_MODEL },
     hooks: { credentialId: claude?.id ?? null, model: env.CLAUDE_MODEL },
+    director: NONE,
+    directorBackup: NONE,
   };
 }
 
 export async function updateAiSettings(patch: Partial<AiSettings>, actorId: string): Promise<AiSettings> {
   const next = aiSettingsSchema.parse({ ...(await getAiSettings()), ...patch });
-  for (const step of ['transcription', 'hooks'] as const) {
+  for (const step of AI_STEPS) {
     const { credentialId, model } = next[step];
     if (!credentialId) {
       if (step === 'transcription') throw AppError.badRequest('Transcription needs an engine: there is no built-in fallback for speech-to-text.');
@@ -127,13 +140,14 @@ export async function updateAiSettings(patch: Partial<AiSettings>, actorId: stri
     if (step === 'transcription' && credential.provider === 'ANTHROPIC') throw AppError.badRequest('Anthropic has no speech-to-text API; choose OpenAI, Groq or an OpenAI-compatible provider for transcription.');
     if (!model) throw AppError.badRequest(`Choose a model for ${step}`);
   }
+  if (next.directorBackup.credentialId && next.directorBackup.credentialId === next.director.credentialId) throw AppError.badRequest('The backup needs a different key: the same account runs out of credit at the same moment.');
   await prisma.platformSetting.upsert({
     where: { key: SETTINGS_KEY },
     update: { value: next as unknown as Prisma.InputJsonValue, updatedById: actorId },
     create: { key: SETTINGS_KEY, value: next as unknown as Prisma.InputJsonValue, updatedById: actorId },
   });
   cache = { value: next, at: Date.now() };
-  logger.info({ actorId, transcription: next.transcription.model, hooks: next.hooks.model || 'heuristic' }, 'AI engine settings updated');
+  logger.info({ actorId, transcription: next.transcription.model, hooks: next.hooks.model || 'heuristic', director: next.director.model || 'default', backup: next.directorBackup.model || 'none' }, 'AI engine settings updated');
   return next;
 }
 
@@ -172,7 +186,7 @@ export async function deleteCredential(id: string): Promise<void> {
   if (!row) throw AppError.notFound('Credential');
   if (row.source === 'ENV') throw AppError.badRequest('This key comes from the API .env; remove it there instead');
   const settings = await getAiSettings();
-  if (settings.transcription.credentialId === id || settings.hooks.credentialId === id) throw AppError.badRequest('This key is in use; switch the step to another engine first');
+  if (AI_STEPS.some((step) => settings[step].credentialId === id)) throw AppError.badRequest('This key is in use; switch the step to another engine first');
   await prisma.aiCredential.delete({ where: { id } });
 }
 

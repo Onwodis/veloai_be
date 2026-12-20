@@ -163,7 +163,7 @@ export async function benchmark() {
 
   // Setup
   if (!fal.falConfigured()) add({ id: 'no-fal', area: 'Setup', severity: 'critical', title: 'The video engine is not connected', evidence: 'No fal.ai key.', fix: 'Add the fal.ai key in Credentials.', effort: 'S' });
-  if (!secret('ANTHROPIC_API_KEY')) add({ id: 'no-claude', area: 'Setup', severity: 'medium', title: 'No Anthropic key in Credentials', evidence: 'The AI director relies on the AI models page or this key.', fix: 'Confirm a Claude engine is set on AI models (or add the key).', effort: 'S' });
+  if (!secret('ANTHROPIC_API_KEY')) add({ id: 'no-claude', area: 'Setup', severity: 'medium', title: 'No Anthropic key in Credentials', evidence: 'The AI director relies on the AI models page or this key.', fix: 'Confirm an engine for scripts is set on AI models (or add the key).', effort: 'S' });
   if (!youtubeConfigured()) add({ id: 'no-youtube', area: 'Setup', severity: 'medium', title: 'YouTube publishing is off', evidence: 'No Google OAuth client: shows can make films but not publish them.', fix: 'Create the OAuth client and add it in Credentials (see YouTube films settings).', effort: 'S' });
 
   // Product gaps vs the scorecard

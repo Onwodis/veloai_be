@@ -422,9 +422,9 @@ export async function projectRhythm(projectId: string): Promise<Rhythm | null> {
 }
 
 /** The stage's status for the director's view (the rail chip). */
-export function lyricVideoStatus(value: unknown): { status: Stored['status']; renderedAt: string | null } {
+export function lyricVideoStatus(value: unknown): { status: Stored['status']; renderedAt: string | null; updatedAt: string | null } {
   const state = parseStored(value);
-  return { status: state.status, renderedAt: state.output?.renderedAt ?? null };
+  return { status: state.status, renderedAt: state.output?.renderedAt ?? null, updatedAt: state.updatedAt ?? null };
 }
 
 /** Everything the lyric video editor and player need. */

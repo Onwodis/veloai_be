@@ -140,6 +140,7 @@ type TakeListRow = Pick<TakeRow, 'id' | 'sceneId' | 'status' | 'keyframeKey' | '
   musicVideo: boolean;
   /** Lip-synced takes: the song second (on the mix) their mouth was synced from. */
   musicStart: number | null;
+  isFix: boolean | null;
 };
 
 const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
@@ -148,7 +149,7 @@ const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
     to_jsonb(studio_takes)->>'light_key' AS light_key,
     CASE WHEN status = 'FAILED' THEN concat_ws(E'
 ', spec->>'prompt', spec->>'description', spec->>'identityProfile') END AS failed_text,
-    spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video,
+    spec ? 'fixOf' AS is_fix, spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video,
     CASE WHEN COALESCE((spec->>'lipSync')::boolean, false) THEN (spec->'music'->>'start')::float8 END AS music_start
   FROM studio_takes WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY created_at`;
 
@@ -164,6 +165,8 @@ async function takeView(take: TakeListRow, scene?: { description: string }) {
     outdated: Boolean(scene && take.musicVideo && take.status === 'READY' && !take.edit && !take.card && take.specDescription !== null && take.specDescription.trim() !== scene.description.trim()),
     /** A failed take with paid fal.ai results (or a saved first frame) can resume without paying again. */
     resumable: take.status === 'FAILED' && (take.hasOutputs || Boolean(take.keyframeKey)),
+    /** Filmed by "Fix this issue": two of these still flagged and the storyboard stops pushing another paid one. */
+    isFix: Boolean(take.isFix),
     edit: take.edit ? { kind: take.edit.kind, sourceTakeId: take.edit.sourceTakeId } : null,
     card: take.card ?? null,
     durationSec: take.durationSec,
