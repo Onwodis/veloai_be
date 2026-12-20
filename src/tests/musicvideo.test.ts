@@ -10,6 +10,7 @@ import { feelingText } from '../musicvideo/cast.js';
 import { setsForScene, venueForPlace, type SetRow } from '../musicvideo/setPick.js';
 import { mergePlan } from '../musicvideo/venuePlan.js';
 import { bestFrame, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
+import { lightKeyOf, lightState } from '../studio/lightTakes.js';
 import { frameReferences } from '../studio/frameReferences.js';
 import { GLOSSY_STILL } from '../studio/cinema.js';
 import assert from 'node:assert/strict';
@@ -437,5 +438,17 @@ describe('venues from the scripts', () => {
     assert.equal(venueForPlace('the family compound, at night', null, [yard, club]), 'v1');
     assert.equal(venueForPlace('earth yard with the mango tree', 'v1', [yard, club]), 'v1');
     assert.equal(venueForPlace('hospital corridor', 'v1', [yard, club]), null);
+  });
+});
+
+describe('light playback copies', () => {
+  it('are used only for the video they were made from', () => {
+    const key = 'w/p/takes/t/video.mp4';
+    assert.deepEqual(lightState(key, null), { key: null, pending: true });
+    assert.deepEqual(lightState(key, lightKeyOf(key)), { key: lightKeyOf(key), pending: false });
+    // Another video's copy (a cloned scene, a replaced take) is made again; a failed one is not retried.
+    assert.equal(lightState(key, lightKeyOf('other.mp4')).pending, true);
+    assert.deepEqual(lightState(key, `${key}.light.failed`), { key: null, pending: false });
+    assert.deepEqual(lightState(null, null), { key: null, pending: false });
   });
 });

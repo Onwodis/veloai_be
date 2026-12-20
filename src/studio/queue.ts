@@ -13,6 +13,7 @@ import { Redis } from 'ioredis';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import { runAssembly } from './assemble.js';
+import { startLightWorker, stopLightWorker } from './lightTakes.js';
 import { getStudioSettings } from './settings.js';
 import { sql } from './sql.js';
 import { runTake } from './takes.js';
@@ -89,6 +90,7 @@ export async function startStudioWorker(): Promise<void> {
     { connection: connection(), concurrency, lockDuration: 10 * 60_000 },
   );
   worker.on('failed', (job, error) => logger.error({ err: error, jobId: job?.id }, 'studio job crashed'));
+  startLightWorker();
   logger.info({ queue: QUEUE, concurrency }, 'studio worker started');
 }
 
@@ -166,5 +168,5 @@ export async function pauseInterruptedAssembly(project: { id: string; workspaceI
 }
 
 export async function stopStudio(): Promise<void> {
-  await Promise.allSettled([worker?.close(), queue?.close(), locks?.quit()]);
+  await Promise.allSettled([worker?.close(), queue?.close(), locks?.quit(), stopLightWorker()]);
 }

@@ -25,7 +25,7 @@ async function computeVersion(workspaceId: string, projectId: string): Promise<s
       (SELECT (to_jsonb(m) - 'audio_analysis')::text FROM mv_projects m WHERE m.project_id = ${projectId}),
       (SELECT to_jsonb(a)::text FROM ad_projects a WHERE a.project_id = ${projectId}),
       (SELECT string_agg(to_jsonb(s)::text, ',' ORDER BY s.position, s.id) FROM studio_scenes s WHERE s.project_id = ${projectId}),
-      (SELECT string_agg(concat_ws(':', t.id, t.status, t.video_key, t.thumb_key, t.error, t.review::text, t.finished_at), ',' ORDER BY t.created_at, t.id)
+      (SELECT string_agg(concat_ws(':', t.id, t.status, t.video_key, t.thumb_key, t.error, t.review::text, t.finished_at, to_jsonb(t)->>'light_key'), ',' ORDER BY t.created_at, t.id)
          FROM studio_takes t WHERE t.project_id = ${projectId}),
       (SELECT string_agg(to_jsonb(c)::text, ',' ORDER BY c.position, c.id) FROM mv_characters c WHERE c.project_id = ${projectId}),
       (SELECT concat(count(*), ':', max(created_at)) FROM mv_messages WHERE project_id = ${projectId}),

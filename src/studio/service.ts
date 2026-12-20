@@ -14,6 +14,7 @@ import { getBinDays } from '../projects/binSettings.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { completeMultipart, copyObject, deleteObject, deletePrefix, headObject, keys, PART_SIZE, presignPut, readUrl, startMultipart } from '../services/storage.service.js';
 import { withMoves } from '../moves/prompt.js';
+import { lightState, wantLightTakes } from './lightTakes.js';
 import { referenceView, withReference } from './sceneReference.js';
 import { releaseSystem, reserveTokens, settleSystem } from '../services/token.service.js';
 import { requireMembership } from '../services/workspace.service.js';
@@ -130,6 +131,8 @@ type TakeListRow = Pick<TakeRow, 'id' | 'sceneId' | 'status' | 'keyframeKey' | '
   hasOutputs: boolean;
   /** A failed take's script (prompt, description, identity), for the content advice. */
   failedText: string | null;
+  /** Its light playback copy (studio/lightTakes.ts). */
+  lightKey: string | null;
   /** The scene script the take was filmed from (music videos), to spot videos of an older script. */
   specDescription: string | null;
   musicVideo: boolean;
@@ -140,6 +143,7 @@ type TakeListRow = Pick<TakeRow, 'id' | 'sceneId' | 'status' | 'keyframeKey' | '
 const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
   SELECT id, scene_id, status, keyframe_key, video_key, thumb_key, duration_sec, cost, error, engine, review, created_at, finished_at,
     spec->'edit' AS edit, spec->'card' AS card, (outputs IS NOT NULL AND outputs <> '{}'::jsonb) AS has_outputs,
+    to_jsonb(studio_takes)->>'light_key' AS light_key,
     CASE WHEN status = 'FAILED' THEN concat_ws(E'
 ', spec->>'prompt', spec->>'description', spec->>'identityProfile') END AS failed_text,
     spec->>'description' AS spec_description, COALESCE((spec->>'musicVideo')::boolean, false) AS music_video,
@@ -147,6 +151,7 @@ const takeListQuery = (projectId: string) => sql<TakeListRow[]>`
   FROM studio_takes WHERE project_id = ${projectId} AND status <> 'CANCELED' ORDER BY created_at`;
 
 async function takeView(take: TakeListRow, scene?: { description: string }) {
+  const light = take.status === 'READY' ? lightState(take.videoKey, take.lightKey) : { key: null, pending: false };
   return {
     id: take.id,
     status: take.status,
@@ -182,6 +187,9 @@ async function takeView(take: TakeListRow, scene?: { description: string }) {
     createdAt: take.createdAt.toISOString(),
     finishedAt: iso(take.finishedAt),
     videoUrl: take.videoKey ? await readUrl(take.videoKey) : null,
+    /** The 720p copy the storyboard plays (exports use the take itself); `lightPending`: being made. */
+    lightUrl: light.key ? await readUrl(light.key) : null,
+    lightPending: light.pending,
     thumbUrl: take.thumbKey ? await readUrl(take.thumbKey) : null,
     keyframeUrl: take.keyframeKey ? await readUrl(take.keyframeKey) : null,
   };
@@ -237,6 +245,10 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
   ]);
   const assets = [...assetRows].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   const starts = sceneStarts(scenes);
+  // Picked takes without a light playback copy get one in the background (asked once per set of takes).
+  const playing = new Set(scenes.map((scene) => scene.selectedTakeId));
+  const unpicked = new Set(scenes.filter((scene) => !scene.selectedTakeId).map((scene) => scene.id));
+  wantLightTakes(project.id, takes.filter((take) => take.status === 'READY' && (playing.has(take.id) || unpicked.has(take.sceneId)) && lightState(take.videoKey, take.lightKey).pending).map((take) => take.id));
   return {
     ...summary(project),
     brief: project.brief,
