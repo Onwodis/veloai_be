@@ -93,6 +93,8 @@ export interface SceneCast {
   wardrobeKeys?: string[];
   /** How each singer sings, studied from their own videos (for lip-synced and sung shots). */
   singing?: string | undefined;
+  /** Shots nobody sings in: how their own face shows feeling, from their real recordings. */
+  expression?: string | undefined;
   /** How wide the singer's mouth opened on this shot's lines in their performance capture (0-1 of their widest). */
   articulation?: number | undefined;
   /** How the cast really move at this moment of the song (their vibe recordings). */
@@ -167,6 +169,20 @@ export async function fillImpliedCast(projectId: string, scenes: Pick<SceneRow, 
 }
 
 /**
+ * Pure: what a studied performance says about the FACE showing feeling (eyes, brows, head, smile), without the
+ * singing (mouth shapes, jaw, lips, teeth): what a story shot can use.
+ */
+export function feelingText(texts: readonly string[]): string {
+  const parts = texts
+    .flatMap((text) => text.replace(/On [“"][^”"]*[”"]:\s*/g, '').split(/(?<=[.;])\s+/))
+    .map((part) => part.trim().replace(/[.;]$/, ''))
+    .filter((part) => /\b(brows?|eyes?|eyelids?|forehead|head|chin|smiles?|smiling|frowns?|gaze|glances?|cheeks?|shoulders?|expressions?)\b/i.test(part) && !/\b(mouth|jaw|lips?|teeth|sings?|singing|vowels?|measured)\b/i.test(part));
+  const out: string[] = [];
+  for (const part of new Set(parts)) if ([...out, part].join('; ').length <= 200) out.push(part);
+  return out.length ? `${out.join('; ')}.` : '';
+}
+
+/**
  * `sung`: the words heard under each scene. A lip-synced scene whose singer did a performance
  * capture starts from the capture's stills of those very lines (how THEIR face sings them) and
  * carries what their face does on each line.
@@ -228,11 +244,13 @@ export async function sceneCasts(
     // singer. Its own field (the lip-sync and performance prompts carry it), so the profile stays
     // short enough that the identity lines below are never trimmed.
     // The lines this scene sings, as each captured singer sang them.
-    const heard = scene.lipSync && sung ? sung(scene.id) : '';
+    const heard = sung ? sung(scene.id) : '';
     const captured = new Map(
       cast.map((character) => {
         const capture = (character as CharacterRow & { capture?: CharacterCapture | null }).capture;
-        return [character.id, heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] as string[] }] as const;
+        const found = heard && capture ? captureFor(capture, lineMatch(capture.lines, heard)) : { stills: [], notes: [] as string[] };
+        // Mid-word stills belong to singing shots; a story shot only takes how the face felt on these words.
+        return [character.id, scene.lipSync ? found : { stills: [], notes: found.notes }] as const;
       }),
     );
     // The face and expressions come FIRST from the performance capture (frames of their real face,
@@ -274,6 +292,16 @@ export async function sceneCasts(
         return `${cast.length > 1 ? `${character.name}: ` : ''}${line}`;
       })
       .join(' ');
+    // Nobody sings here: the same studied face, as feeling (the notes about mouth shapes are left out).
+    const expression = scene.lipSync
+      ? ''
+      : cast
+          .map((character) => {
+            const own = feelingText([...(captured.get(character.id)?.notes ?? []), character.performance ?? '']);
+            return own ? `${cast.length > 1 ? `${character.name}: ` : ''}${own}` : '';
+          })
+          .filter(Boolean)
+          .join(' ');
     const profile = cast
       .map((character, index) => {
         const description = (character.prompt || character.profile || '').trim();
@@ -342,6 +370,7 @@ export async function sceneCasts(
         return scene.costume?.trim() ? { wardrobe: scene.costume.trim().slice(0, 500) } : {};
       })(),
       ...(singing ? { singing } : {}),
+      ...(expression ? { expression: expression.slice(0, 400) } : {}),
       ...(measured !== undefined ? { articulation: measured } : {}),
       ...(movement ? { movement: movement.slice(0, 700) } : {}),
       ...(mover && clip ? { motionRef: { name: mover.name, ...clip } } : {}),

@@ -71,6 +71,7 @@ import * as god from './godMode.js';
 import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as sets from './sets.js';
+import { setVenueScenes, venuesFromScripts } from './venuePlan.js';
 import * as preflight from './preflight.js';
 import { fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
@@ -405,6 +406,8 @@ musicVideoRouter.post('/:projectId/characters/:characterId/create-look', validat
  *   PUT    /:projectId/sets/:setId              { name?, description?, photoAssetId?, approved? }
  *   DELETE /:projectId/sets/:setId
  *   POST   /:projectId/sets/:setId/picture      { dryRun }  make its picture from the description
+ *   POST   /:projectId/sets/from-scripts        a venue for every place in the scripts, every scene in its venue (free)
+ *   PUT    /:projectId/sets/:setId/scenes       { sceneIds }  exactly these scenes are shot at the venue
  */
 const setParams = projectParams.extend({ setId: uuid });
 const setName = z.string().trim().min(2, 'Give it a name (at least 2 characters).').max(80).regex(/^[^@\n]+$/, 'A name cannot contain @ or line breaks.');
@@ -421,6 +424,15 @@ musicVideoRouter.put('/:projectId/sets/:setId', validate({ params: setParams, bo
 musicVideoRouter.delete('/:projectId/sets/:setId', validate({ params: setParams }), send(async (req, res) => {
   const { workspaceId, projectId, setId } = p(res, setParams);
   return { project: await sets.deleteSet(requireAuth(req), workspaceId, projectId, setId) };
+}));
+musicVideoRouter.post('/:projectId/sets/from-scripts', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return venuesFromScripts(requireAuth(req), workspaceId, projectId);
+}));
+const venueScenesBody = z.strictObject({ sceneIds: z.array(uuid).max(200) });
+musicVideoRouter.put('/:projectId/sets/:setId/scenes', validate({ params: setParams, body: venueScenesBody }), send(async (req, res) => {
+  const { workspaceId, projectId, setId } = p(res, setParams);
+  return { project: await setVenueScenes(requireAuth(req), workspaceId, projectId, setId, validBody(req, venueScenesBody).sceneIds) };
 }));
 const setPictureBody = z.strictObject({ dryRun: z.boolean().default(false) });
 musicVideoRouter.post('/:projectId/sets/:setId/picture', validate({ params: setParams, body: setPictureBody }), send(async (req, res) => {

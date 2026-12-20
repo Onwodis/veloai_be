@@ -258,6 +258,12 @@ export interface TakeSpec {
   sceneIsVenue?: boolean | undefined;
   /** Music videos: the venue and time of day, held the same in every scene shot there. */
   venue?: string | undefined;
+  /** The venue is one of the project's own (Venues & props): its description is the set. */
+  venueFixed?: boolean | undefined;
+  /** Photos of the props the script names (Venues & props, accessories): the first frame shows exactly those. */
+  propKeys?: { name: string; key: string }[] | undefined;
+  /** Story shots: how this person's own face shows feeling, from their real recordings. */
+  expression?: string | undefined;
   /** Music videos: what the cast wears in this scene, word for word (never trimmed from a prompt). */
   wardrobe?: string | undefined;
   /** The location reference is a made design of the set (Venues & props): its layout, never its rendering. */

@@ -26,13 +26,16 @@ import { runScriptLoop, type LoopItem, type LoopResult, type LoopScene } from '.
 import { replaceWithParts } from './sceneTools.js';
 import { directorContext, load, touch } from './service.js';
 import { setRows, setsForScene, type SetRow } from './setPick.js';
+import { linkNewScenes } from './venuePlan.js';
+import { store } from '../accessories/service.js';
+import type { Accessory } from '../accessories/types.js';
 import { checkBasis, currentCheck, readyToFilm, scriptBasis, type CheckedScene, type ScriptCheck, type ScriptIssue, type SplitState } from './shotSplit.js';
 
 const hasOverlay = (scene: SceneRow): boolean => Boolean((scene.edits as { overlay?: unknown } | null)?.overlay);
 
 /** A saved scene as the loop reads it. */
-function toLoop(scene: SceneRow, sets: readonly SetRow[]): LoopScene {
-  const picks = setsForScene(scene, sets);
+function toLoop(scene: SceneRow, sets: readonly SetRow[], things: readonly Accessory[]): LoopScene {
+  const picks = setsForScene(scene, sets, things);
   const set = [picks.venue ? `${picks.venue.name}: ${picks.venue.description}` : '', picks.props.length ? `props: ${picks.props.map((prop) => `${prop.name} (${prop.description})`).join('; ')}` : ''].filter(Boolean).join('; ');
   return {
     kind: scene.kind ?? 'STORY',
@@ -101,12 +104,15 @@ export interface SettleOptions {
 /** Reads, corrects and splits the scripts of these scenes, and saves the result (only where the scene did not change meanwhile). */
 export async function settleScripts(workspaceId: string, projectId: string, sceneIds: readonly string[], options: SettleOptions = {}): Promise<Settled> {
   const out: Settled = { read: 0, fixed: [], split: [], needs: [], unread: [] };
+  // Scripts the director just wrote: each scene gets its venue first, so a place that comes back is judged, split and filmed as one place.
+  if (options.ownScripts) await linkNewScenes(workspaceId, projectId);
   const { project, mv } = await load(workspaceId, projectId);
-  const [context, rows, sets, settings] = await Promise.all([
+  const [context, rows, sets, settings, things] = await Promise.all([
     directorContext(project, mv),
     sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`,
     setRows(projectId).catch(() => [] as SetRow[]),
     getStudioSettings(),
+    store(project.createdById),
   ]);
   const only = rows.flatMap((row, index) => (sceneIds.includes(row.id) && !readyToFilm(row) && (row.prompt ?? row.description).trim() ? [index] : []));
   if (!only.length) return out;
@@ -114,7 +120,7 @@ export async function settleScripts(workspaceId: string, projectId: string, scen
   await fillImpliedCast(projectId, only.map((index) => rows[index]!));
   const done = reading.start(only.map((index) => rows[index]!.id));
   try {
-    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets)), {
+    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things)), {
       only,
       room: Math.max(0, settings.limits.maxScenes - rows.length),
       ...(options.rounds ? { rounds: options.rounds } : {}),
@@ -203,8 +209,8 @@ export async function readScript(workspaceId: string, projectId: string, sceneId
   await fillImpliedCast(projectId, [scene]);
   const done = reading.start([sceneId]);
   try {
-    const [context, sets] = await Promise.all([directorContext(project, mv), setRows(projectId).catch(() => [] as SetRow[])]);
-    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets)), { only: [index], room: 0 });
+    const [context, sets, things] = await Promise.all([directorContext(project, mv), setRows(projectId).catch(() => [] as SetRow[]), store(project.createdById)]);
+    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things)), { only: [index], room: 0 });
     const item = items.find((entry) => entry.from === index)!;
     if (item.result.verdict === 'UNREAD') return { scene, ready: false, unavailable: true, check: null, cached: false };
     const passed = item.result.verdict === 'READY';

@@ -57,6 +57,9 @@ import { lyricsEdited, lyricVideoLook, lyricVideoStatus, videoLyrics } from './l
 import { queueLightCopy } from './lightSong.js';
 import { fitSceneSync } from './fitSync.js';
 import { setViews } from './sets.js';
+import { setRows, venueForPlace } from './setPick.js';
+import { mine } from '../accessories/service.js';
+import { CATALOG } from '../accessories/catalog.js';
 
 export const STAGES = ['SONG', 'SOUND', 'CHARACTERS', 'VENUES', 'SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT', 'MASTER'] as const;
 export type Stage = (typeof STAGES)[number];
@@ -1434,6 +1437,9 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
     const [venue] = await sql`SELECT 1 FROM mv_sets WHERE id = ${input.venueId} AND project_id = ${projectId} AND kind = 'VENUE'`;
     if (!venue) throw AppError.badRequest('That venue is not one of this video’s venues.');
   }
+  // A rewritten place moves the scene out of a venue it no longer describes (and into the one it names).
+  const moved = input.venueId === undefined && input.location !== undefined && input.location !== scene.location;
+  const venueId = input.venueId !== undefined ? input.venueId : moved ? venueForPlace(input.location!, scene.venueId ?? null, await setRows(projectId).catch(() => [])) : (scene.venueId ?? null);
   const lipSync = (input.mode ? input.mode === 'PERFORMANCE' : (input.lipSync ?? scene.lipSync)) && cast.length > 0;
   const mode = lipSync ? 'PERFORMANCE' : input.mode && input.mode !== 'PERFORMANCE' ? input.mode : scene.mode === 'PERFORMANCE' || !scene.mode ? (cast.length ? 'NARRATIVE' : 'BROLL') : scene.mode;
   await sql`
@@ -1443,7 +1449,7 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
       time_of_day = ${input.timeOfDay ?? scene.timeOfDay}, lyric = ${input.lyric ?? scene.lyric},
       emotion = ${input.emotion !== undefined ? input.emotion : (scene.emotion ?? null)}, intensity = ${intensityLevel(input.intensity ?? scene.intensity)},
       transition_mode = ${input.transitionMode ?? (input.transition ? 'MANUAL' : (scene.transitionMode ?? 'AI'))},
-      venue_id = ${input.venueId !== undefined ? input.venueId : (scene.venueId ?? null)},
+      venue_id = ${venueId},
       approved_at = ${approved ? scene.approvedAt : null}, updated_at = now()
     WHERE id = ${sceneId}`;
 }
@@ -1502,11 +1508,13 @@ async function refreshVoice(projectId: string, lyrics: Lyrics, context: { title:
 }
 
 export async function directorContext(project: ProjectRow, mv: MvRow, withSongMap = true): Promise<DirectorContext> {
-  const [characters, scenes, music, song] = await Promise.all([
+  const [characters, scenes, music, song, sets, own] = await Promise.all([
     sql<CharacterRow[]>`SELECT * FROM mv_characters WHERE project_id = ${project.id} ORDER BY position`,
     loadScenes(project.id),
     project.musicAssetId ? sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId}` : Promise.resolve([] as AssetRow[]),
     withSongMap ? songContext(project.id).catch(() => null) : Promise.resolve(null),
+    setRows(project.id).catch(() => []),
+    mine(project.createdById),
   ]);
   const direction = parseDirection(mv.direction);
   const place = placeText(direction, mv.lyrics?.voice);
@@ -1514,6 +1522,10 @@ export async function directorContext(project: ProjectRow, mv: MvRow, withSongMa
   return {
     ...(place ? { place } : {}),
     ...(direction.look === 'glossy' ? { look: 'glossy' as const } : {}),
+    venues: sets.filter((set) => set.kind === 'VENUE').map(({ name, description }) => ({ name, description })),
+    props: sets.filter((set) => set.kind === 'PROP').map(({ name, description }) => ({ name, description })),
+    // What they can call on by name: their own things always, the app's showpieces when the video is glossy.
+    accessories: [...own.slice(0, 40), ...(direction.look === 'glossy' ? CATALOG.filter((item) => ['CARS', 'RIDES', 'SET_PIECES'].includes(item.tab)) : [])].map((item) => item.name),
     ...(lessons.length ? { lessons } : {}),
     songMap: song && (song.lines.length || song.analysis) ? songMapText(song, direction) : undefined,
     // The same lines, numbered as in the song map, in video time: the storyboard's grounding checks (grounding.ts).

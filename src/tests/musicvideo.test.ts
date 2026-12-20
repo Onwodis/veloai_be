@@ -3,6 +3,15 @@
  * Run: pnpm test (Node's test runner through tsx; needs be/.env for the modules that read the config,
  * no database query is made).
  */
+import { CATALOG } from '../accessories/catalog.js';
+import { ACCESSORY_TAB_IDS, SHOT_DESCRIPTION, type Accessory } from '../accessories/types.js';
+import { accessoriesIn, dressed, inFinish, spellOut } from '../accessories/use.js';
+import { feelingText } from '../musicvideo/cast.js';
+import { setsForScene, venueForPlace, type SetRow } from '../musicvideo/setPick.js';
+import { mergePlan } from '../musicvideo/venuePlan.js';
+import { bestFrame, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
+import { frameReferences } from '../studio/frameReferences.js';
+import { GLOSSY_STILL } from '../studio/cinema.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -106,7 +115,7 @@ describe('realism always reaches the video model', () => {
     ({
       aspect: '16:9', shot: 'dolly-in', scene: long, featuresSubject: true, lipSync: false, musicVideo: true, energy: 'wild', visual: 'human', hook: true,
       wardrobe: 'Streamz: oversized cream-and-black leather jacket, dark trousers, gold chain, wristwatch', venue: 'The family compound, dusk', place: 'Lagos, Nigeria; Nigerian cast',
-      style: 'a song about the pain his extended family put him through after his father died', references: 'Take @Image1 as the start frame: same framing, place, light and wardrobe. @Element1 is Streamz; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame.',
+      style: 'a song about the pain his extended family put him through after his father died', references: 'Take @Image1 as the start frame: same framing, place, light and wardrobe. @Element1 is Streamz; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame: same age, beard and fullness, never younger or slimmer.',
       rhythm: { bpm: 102, section: 'CHORUS', energy: 0.8 }, flow: { before: 'a slow push in', after: 'a whip pan' }, lyric: 'family no dey, na only God dey', lessons: ['hands had six fingers'], castPhotos: true,
       ...patch,
     }) as unknown as PromptInput;
@@ -292,5 +301,141 @@ describe('@ mentions', () => {
       ['Gold chain', 'Rooftop'],
     );
     assert.equal(withoutAt('@Ada walks onto @Rooftop (email: a@b.c)'), 'Ada walks onto Rooftop (email: a@b.c)');
+  });
+});
+
+describe('the first frame is right before the video is paid for', () => {
+  const verdict = (patch: Partial<FrameVerdict> = {}): FrameVerdict => ({ person: 9, wardrobe: 9, real: 9, scene: 9, problems: [], correction: '', ...patch });
+  const studio = (looks: (FrameVerdict | null)[]) => {
+    const asked: string[] = [];
+    return { asked, options: { draw: async (attempt: number, corrections: string) => { asked.push(corrections); return `frame-${attempt}`; }, look: async () => looks[asked.length - 1] ?? null } };
+  };
+  it('films a good frame at once', async () => {
+    const { asked, options } = studio([verdict()]);
+    assert.deepEqual([(await bestFrame(options)).file, asked.length], ['frame-0', 1]);
+  });
+  it('draws a wrong one again with what was wrong, and keeps the best', async () => {
+    const { asked, options } = studio([verdict({ person: 5, correction: 'fuller face, short beard' }), verdict({ person: 6, correction: 'no earring' }), verdict({ person: 4 })]);
+    const frame = await bestFrame(options);
+    assert.deepEqual([frame.file, frame.made], ['frame-1', 3]);
+    assert.deepEqual(asked, ['', 'fuller face, short beard', 'fuller face, short beard no earring']);
+  });
+  it('goes on when the check does not answer or a second frame cannot be made', async () => {
+    assert.equal((await bestFrame(studio([null]).options)).file, 'frame-0');
+    let tries = 0;
+    const frame = await bestFrame({ draw: async () => { tries += 1; if (tries > 1) throw new Error('engine down'); return 'first'; }, look: async () => verdict({ person: 5 }) });
+    assert.equal(frame.file, 'first');
+    await assert.rejects(bestFrame({ draw: async () => { throw new Error('engine down'); }, look: async () => null }));
+  });
+  it('is strict about faces, and only refuses somebody else', () => {
+    assert.deepEqual([frameHolds(verdict({ person: 6 })), frameHolds(verdict({ real: 5 })), frameHolds(verdict({ real: 5 }), true)], [false, false, true]);
+    assert.deepEqual([strangerInFrame(verdict({ person: 3 })), strangerInFrame(verdict({ person: 5 }))], [true, false]);
+  });
+  it('tells the image model whose pictures are whose', () => {
+    const two = frameReferences({ sceneKey: 'place', sceneIsVenue: true, identityKeys: ['a1', 'b1'], identityElements: [{ name: 'Ada', keys: ['a1', 'a2', 'a3'] }, { name: 'Tolu', keys: ['b1'], captured: true }], propKeys: [{ name: 'the Phantom', key: 'car' }] }, { singing: false, room: 10 });
+    assert.deepEqual(two.keys, ['place', 'a1', 'a2', 'a3', 'b1', 'car']);
+    assert.match(two.guide, /images 2 to 4 are Ada and nobody else/);
+    assert.match(two.guide, /image 5 is Tolu and nobody else/);
+    assert.match(two.guide, /image 6 is a photo of the Phantom/);
+  });
+  it('one person: their singing face leads, faces before costume and props', () => {
+    const solo = frameReferences({ identityKeys: ['s', 'p1', 'p2', 'p3'], identityElements: [{ name: 'Ada', keys: ['s', 'p1'], expressions: ['s'], captured: true }], wardrobeKeys: ['fit'], propKeys: [{ name: 'car', key: 'car' }] }, { singing: true, room: 6 });
+    assert.deepEqual(solo.keys, ['s', 'p1', 'p2', 'p3', 'fit', 'car']);
+    assert.match(solo.guide, /image 5 is a photo of the costume/);
+    assert.match(solo.guide, /image 6 is a photo of car/);
+    const tight = frameReferences({ sceneKey: 'x', identityKeys: ['p1', 'p2', 'p3'], identityElements: [{ name: 'Ada', keys: ['p1'] }], wardrobeKeys: ['fit'], propKeys: [{ name: 'car', key: 'car' }] }, { singing: false, room: 5 });
+    assert.deepEqual(tight.keys, ['x', 'p1', 'p2', 'p3', 'fit']);
+  });
+});
+
+describe('glamour never costs realism', () => {
+  const base = { aspect: '16:9', shot: 'medium', scene: 'He leans on the car and laughs.', featuresSubject: true, musicVideo: true, visual: 'human', castPhotos: true, look: 'glossy' } as unknown as PromptInput;
+  it('says real footage first, in the film prompt and in the first frame, and keeps glow and haze banned', () => {
+    assert.match(GLOSSY, /^Realism first, glamour second/);
+    assert.match(expensiveLine({ look: 'glossy' }), /^Real camera footage/);
+    assert.ok(keyframePrompt({ ...base, identity: 'x'.repeat(900), scene: `${base.scene} `.repeat(60), style: 'y'.repeat(400) }).includes(GLOSSY_STILL));
+    const avoid = negativePrompt(false, { look: 'glossy', scene: base.scene });
+    for (const banned of [/glowing light/, /excessive haze/, /heavy bloom/, /plastic skin/]) assert.match(avoid, banned);
+  });
+  it('a venue of the video is the set: no second, generic set is written over it', () => {
+    const venue = 'Family compound, dusk: red earth yard, cracked cream walls, one mango tree by the gate';
+    for (const write of [keyframePrompt, motionPrompt]) {
+      const text = write({ ...base, venue, venueFixed: true });
+      assert.match(text, /red earth yard/);
+      assert.doesNotMatch(text, /Production design:/);
+    }
+  });
+  it('a story shot carries the person’s own way of feeling, without mouth shapes', () => {
+    const feeling = feelingText(['On “God dey”: brows knit and eyes close; jaw drops wide on the vowel.', 'Head tilts left before a smile. Lips press on p and b.']);
+    assert.equal(feeling, 'brows knit and eyes close; Head tilts left before a smile.');
+    assert.match(motionPrompt({ ...base, expression: feeling }), /brows knit and eyes close/);
+  });
+});
+
+describe('a car in the shot', () => {
+  it('is only a ride when somebody is in it', () => {
+    const shot = { shot: 'medium', featuresSubject: true } as const;
+    assert.doesNotMatch(realLife({ ...shot, scene: 'He leans on the car and laughs.' }), /streaming past/);
+    assert.match(realLife({ ...shot, scene: 'She laughs in the back seat.' }), /streaming past/);
+  });
+});
+
+describe('accessories', () => {
+  it('the built-in catalogue is complete and unambiguous', () => {
+    assert.ok(CATALOG.length >= 230, `${CATALOG.length} items`);
+    for (const tab of ACCESSORY_TAB_IDS) assert.ok(CATALOG.filter((item) => item.tab === tab).length >= 10, tab);
+    assert.equal(new Set(CATALOG.map((item) => item.name.toLowerCase())).size, CATALOG.length);
+    assert.equal(new Set(CATALOG.map((item) => item.id)).size, CATALOG.length);
+    for (const item of CATALOG) {
+      assert.ok(item.name.length >= 3 && item.name.length <= 60 && !/[@;|]/.test(item.name), item.name);
+      assert.ok(item.description.length >= 12 && item.description.length <= SHOT_DESCRIPTION, `${item.name}: ${item.description.length}`);
+    }
+  });
+  const called = (text: string): string[] => accessoriesIn(text, CATALOG).map(({ item, description }) => `${item.name}|${description}`);
+  it('pulls in what a script calls, in the colour it asks for', () => {
+    assert.match(called('He leans on the @Lamborghini Urus in matte black, laughing')[0]!, /^Lamborghini Urus\|.*matte black paint/);
+    assert.match(called('a purple Lamborghini Urus rolls in')[0]!, /purple paint/);
+    assert.match(called('a Lamborghini Urus rolls in')[0]!, /yellow paint/);
+    assert.deepEqual(called('she plays a grand piano beside a fedora'), []);
+    assert.equal(called('she plays the @Grand piano').length, 1);
+    assert.equal(called('@Rolex Day-Date, @Rolex Day-Date').length, 1);
+    assert.match(inFinish({ description: 'black body with cream sleeves', finishes: ['cream and black', 'red and white'] }, 'red and white'), /^in red and white: /);
+  });
+  it('dresses the cast in it', () => {
+    assert.match(spellOut('White vest, @Cuban link chain', CATALOG), /Cuban link chain: thick yellow-gold/);
+    const alone = dressed('cream leather jacket', '@Grand agbada', CATALOG, true);
+    assert.equal(alone.changed, true);
+    assert.doesNotMatch(alone.wardrobe!, /leather jacket/);
+    const also = dressed('cream leather jacket', '@Cuban link chain', CATALOG, true);
+    assert.deepEqual([also.changed, /cream leather jacket; in this scene also/.test(also.wardrobe!)], [false, true]);
+    // A costume the writer described in plain words never overrides the locked look.
+    assert.deepEqual(dressed('cream leather jacket', 'double denim', CATALOG, true), { wardrobe: 'cream leather jacket', changed: false });
+  });
+  it('their own item wins over the built-in one, and over nothing of the video’s own', () => {
+    const own: Accessory = { id: '1', tab: 'CARS', name: 'Ferrari Testarossa', description: 'his uncle’s dented one', finishes: [], fit: 'any', mine: true };
+    assert.equal(accessoriesIn('the Ferrari Testarossa', [own, ...CATALOG])[0]!.description, 'his uncle’s dented one');
+    const prop = { id: 'p', kind: 'PROP', name: 'Gold throne', description: 'the one from the palace', photoAssetId: 'photo' } as SetRow;
+    const { props } = setsForScene({ description: 'He sits on the @Gold throne', prompt: null }, [prop], CATALOG);
+    assert.deepEqual(props.map((item) => item.photoAssetId), ['photo']);
+  });
+});
+
+describe('venues from the scripts', () => {
+  const scene = (id: string, venueId: string | null = null) => ({ id, venueId, location: '', timeOfDay: '', description: '', prompt: '' });
+  const yard = { id: 'v1', kind: 'VENUE' as const, name: 'Family compound', description: 'red earth yard, cracked cream walls, mango tree' };
+  it('reuses the venues that exist, never moves a scene the artist placed, and makes each new place once', () => {
+    const merged = mergePlan(
+      { venues: [{ existing: 0, name: 'Compound', description: 'x', scenes: [0, 1] }, { existing: -1, name: 'Rooftop bar', description: 'low walls', scenes: [2, 1, 9] }, { existing: -1, name: 'rooftop Bar', description: 'again', scenes: [3] }, { existing: -1, name: 'Gold ring', description: 'shop', scenes: [4] }] },
+      [scene('a', 'v1'), scene('b'), scene('c'), scene('d'), scene('e')],
+      [yard, { id: 'p1', kind: 'PROP', name: 'Gold ring' }],
+    );
+    assert.deepEqual(merged.link, [{ venueId: 'v1', sceneIds: ['b'] }]);
+    assert.deepEqual(merged.create.map((venue) => [venue.name, venue.sceneIds]), [['Rooftop bar', ['c', 'd']], ['Gold ring 2', ['e']]]);
+  });
+  it('a rewritten scene leaves a venue its place no longer describes', () => {
+    const club = { id: 'v2', kind: 'VENUE' as const, name: 'Lagos club', description: 'low stage, amber lamps' };
+    assert.equal(venueForPlace('the family compound, at night', null, [yard, club]), 'v1');
+    assert.equal(venueForPlace('earth yard with the mango tree', 'v1', [yard, club]), 'v1');
+    assert.equal(venueForPlace('hospital corridor', 'v1', [yard, club]), null);
   });
 });

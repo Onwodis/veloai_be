@@ -89,6 +89,11 @@ export interface DirectorContext {
   place?: string;
   /** Production look: natural premium (default) or glossy glam. */
   look?: 'natural' | 'glossy';
+  /** The video's own places and objects (Venues & props): scripts reuse them by name. */
+  venues?: { name: string; description: string }[];
+  props?: { name: string; description: string }[];
+  /** Names from the accessories store a script may call with @. */
+  accessories?: string[];
   /** Corrections learned from earlier flagged shots (studio/lessons.ts), at most 6. */
   lessons?: string[];
   /** The song's lines in video time, numbered as in the song map (L0, L1…): what grounding checks citations against. */
@@ -132,10 +137,17 @@ export function contextText(context: DirectorContext): string {
       : '',
     ATTENTION,
     context.look === 'glossy'
-      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, swagger in every performance. Extreme realism still comes first: the gloss is in the art direction, lighting and styling only; people move, gesture and react like real people caught on camera (weight, breath, small unplanned gestures, real-time speed), never posing like mannequins, gliding or in slow motion unless the artist asks, and the background is full of real people busy with their own lives. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
+      ? `<look>Realism first, glamour second: every frame must pass for real camera footage of a real shoot; when the two pull apart, drop the glamour. Within that, glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, swagger in every performance. Extreme realism still comes first: the gloss is in the art direction, lighting and styling only; people move, gesture and react like real people caught on camera (weight, breath, small unplanned gestures, real-time speed), never posing like mannequins, gliding or in slow motion unless the artist asks, and the background is full of real people busy with their own lives. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
       : '',
     context.place
       ? `<cast_and_place>${context.place}. Every scene is set here and its supporting cast, extras and crowd follow this mix; characters cast from photos keep their own looks. Write locations, extras and wardrobe that are true to this place.</cast_and_place>`
+      : '',
+    context.venues?.length
+      ? `<venues>The places of this video, already designed. A scene in one of them writes that exact name as its location, so every shot there is the same place; its script never redesigns it. Only a place that is none of these gets a new location.\n${context.venues.map((venue) => `- ${venue.name}: ${venue.description.slice(0, 200)}`).join('\n')}</venues>`
+      : '',
+    context.props?.length ? `<props>Objects of this video. When one is in a shot, write it as @Name (the engine then gets exactly how it looks):\n${context.props.map((prop) => `- @${prop.name}: ${prop.description.slice(0, 120)}`).join('\n')}</props>` : '',
+    context.accessories?.length
+      ? `<accessories>Showpieces this production can call on. Write one as @Name, exactly as spelled, where the story truly has room for it; at most one or two in a scene, the same car or piece kept through scenes that belong together, and never in a poor, grieving or everyday scene: ${context.accessories.slice(0, 130).join('; ')}</accessories>`
       : '',
     // Self-improvement (studio/lessons.ts): what went wrong in this video's earlier shots, so new scripts avoid it.
     context.lessons?.length

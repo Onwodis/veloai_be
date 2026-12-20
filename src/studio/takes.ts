@@ -27,6 +27,8 @@ import { logger } from '../utils/logger.js';
 import { ASPECTS, KINETIC_SHOTS, PERFORMANCE_SHOTS, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, performancePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
 import { beatAlign } from './beatAlign.js';
 import * as fal from './fal.js';
+import { bestFrame, checkFrame, FRAME_REFUSED, strangerInFrame } from './frameCheck.js';
+import { frameReferences, frameRoom } from './frameReferences.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
 import { isReactLipSync, lipSyncInput, muxMaster, REACT_MAX_SECONDS, vocalSlice, vocalStem } from './lipsync.js';
 import { getStudioSettings, pickDuration, type StudioModel, type StudioSettings } from './settings.js';
@@ -118,49 +120,6 @@ export async function referenceUrl(key: string): Promise<string> {
   }
 }
 
-/** Reference images the keyframe model gets (location photo + the cast's photos + a singing still). */
-const KEYFRAME_REFERENCES = 5;
-
-/** Tells the keyframe model what each reference image is, in the order they are given. */
-export function keyframeGuide(input: { place: boolean; venue: boolean; photos: number; still: boolean; stillFirst?: boolean; outfits?: number; design?: boolean }): string {
-  if (!input.photos) return '';
-  // Outfit photos come last: wardrobe only (never a face, body, place or light).
-  const outfits = (first: number): string =>
-    input.outfits
-      ? ` ${input.outfits === 1 ? `Reference image ${first} is a photo of the costume` : `Reference images ${first} to ${first + input.outfits - 1} are photos of the costumes`}: dress the cast exactly in it (garments, cut, colours, fabric, accessories, shoes); take no face, body, place or light from ${input.outfits === 1 ? 'it' : 'them'}.`
-      : '';
-  const parts: string[] = [];
-  let next = 1;
-  if (input.place) {
-    parts.push(
-      input.venue
-        ? input.design
-          ? `Reference image 1 is a design picture of the set: build the shot in that place (its layout, architecture, set pieces, props, colours and light), draw the cast into it and render everything as a real photograph (never copy the picture's own rendering); take no person from it.`
-          : `Reference image 1 is a real photo of the location: take the place, set, props and light from it and draw the cast into it; take no person from it.`
-        : `Reference image 1 is the scene photo the creator gave: follow its place, composition and light.`,
-    );
-    next = 2;
-  }
-  if (input.still && input.stillFirst) {
-    // A performance capture leads: their real face singing, then the photos for styling and angles.
-    parts.push(
-      `Reference image ${next} is a frame of the person's real face from their own performance capture: their face and expression come FIRST from it (match that face and how it moves exactly); take no wardrobe, place or light from it.`,
-    );
-    const first = next + 1;
-    const end = first + input.photos - 1;
-    parts.push(input.photos === 1 ? `Reference image ${first} is a real photo of the cast: styling, hair and angles.` : `Reference images ${first} to ${end} are real photos of the cast: styling, hair and angles.`);
-    return parts.join(' ') + outfits(end + 1);
-  }
-  const last = next + input.photos - 1;
-  parts.push(input.photos === 1 ? `Reference image ${next} is a real photo of the cast: the identity.` : `Reference images ${next} to ${last} are real photos of the cast: the identity.`);
-  if (input.still) {
-    parts.push(
-      `Reference image ${last + 1} is a still of the same person singing, from their own video: it shows how their face really moves when they sing; use it for the expression only (not the wardrobe, place or light).`,
-    );
-  }
-  return parts.join(' ') + outfits(last + (input.still ? 2 : 1));
-}
-
 /** Kling O1 reference-to-video: start frame + elements share a 7-image budget. */
 const REFERENCE_IMAGE_LIMIT = 7;
 
@@ -211,7 +170,7 @@ async function referenceRequest(
     }),
   );
   const named = people.map((person, i) => `@Element${i + 1} is ${person.name}`).join('; ');
-  const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame${
+  const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame: same age, beard and fullness, never younger or slimmer${
     people.some((person) => person.captured)
       ? '. Their faces and expressions follow the frames of their real face first (the performance capture: the frontal image of their element), the photos only add styling and angles' +
           (singing ? ', and their face moves while singing exactly the way it does in those frames' : '')
@@ -417,6 +376,8 @@ export async function runTake(takeId: string): Promise<void> {
     flow: spec.flow,
     venue: spec.venue,
     wardrobe: spec.wardrobe,
+    venueFixed: spec.venueFixed,
+    expression: spec.expression,
     singing: syncing ? spec.singing : undefined,
     movement: spec.movement,
   };
@@ -431,7 +392,8 @@ export async function runTake(takeId: string): Promise<void> {
       const useIdentity = spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
       if (useIdentity || spec.sceneKey) {
         await enter('KEYFRAME');
-        const raw = join(workDir, 'frame-raw');
+        let raw = join(workDir, 'frame-raw');
+        let refused: string | null = null;
         if (useIdentity && spec.likeness && !spec.sceneKey && models.likenessImage.enabled) {
           // The creator's trained identity model renders them exactly; conformed to the aspect below.
           const long = 1536;
@@ -448,25 +410,32 @@ export async function runTake(takeId: string): Promise<void> {
         } else if (useIdentity) {
           // The scene's own reference (when the artist gave one) and the cast's real photos. Never an
           // earlier generated frame: rebuilding from one copies its rendering and drifts toward an AI look.
-          // A singing shot of one person also gets a still of them singing from their own video (real
-          // footage, never a generated frame) so the first frame's expression is theirs.
-          const place = spec.sceneKey ? [spec.sceneKey] : [];
-          const singer = syncing && (spec.identityElements?.length ?? 0) <= 1 ? spec.identityElements?.[0]?.expressions?.[0] : undefined;
-          const room = KEYFRAME_REFERENCES - place.length;
-          const captured = Boolean(spec.identityElements?.[0]?.captured);
-          // A performance capture leads (their real face and expression first); else the still only joins the photos.
-          const still = singer && (captured ? room >= 2 : room >= 3 && spec.identityKeys.length >= 2) ? [singer] : [];
-          // Outfit photos (the locked costumes) take one slot at most, and only while the cast keeps at least
-          // three of its own photos: the faces always come first (fewer face photos and the likeness slips).
-          const cast = spec.identityKeys.filter((key) => !still.includes(key));
-          const outfitRoom = Math.max(0, Math.min(1, spec.wardrobeKeys?.length ?? 0, room - still.length - Math.min(3, cast.length)));
-          const outfits = cast.length ? (spec.wardrobeKeys ?? []).slice(0, outfitRoom) : [];
-          const photos = cast.slice(0, room - still.length - outfits.length);
-          const references = [...(captured ? [...place, ...still, ...photos] : [...place, ...photos, ...still]), ...outfits];
-          const urls = await Promise.all(references.map((key) => readUrl(key)));
-          const guide = keyframeGuide({ place: place.length > 0, venue: Boolean(spec.sceneIsVenue), photos: photos.length, still: still.length > 0, stillFirst: captured, outfits: outfits.length, design: Boolean(spec.venueDesign) });
-          const result = await run('KEYFRAME', models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt({ ...promptInput, referenceGuide: guide }), image_urls: urls });
-          await downloadUrl(fal.outputUrl(result, 'image'), raw);
+          const references = frameReferences(spec, { singing: syncing, room: frameRoom(models.keyframe.endpoint) });
+          const urls = await Promise.all(references.keys.map((key) => readUrl(key)));
+          const frame = await bestFrame({
+            draw: async (attempt, corrections) => {
+              const result = await run(attempt ? `KEYFRAME_${attempt + 1}` : 'KEYFRAME', models.keyframe.endpoint, {
+                ...models.keyframe.extra,
+                prompt: keyframePrompt({ ...promptInput, referenceGuide: references.guide, corrections }),
+                image_urls: urls,
+              });
+              const file = `${raw}-${attempt}`;
+              await downloadUrl(fal.outputUrl(result, 'image'), file);
+              return file;
+            },
+            look: async (file) => {
+              await check();
+              return checkFrame(file, spec, references.people);
+            },
+            drawn: Boolean(spec.visual && spec.visual !== 'human'),
+            stopped: (error) => error instanceof Canceled,
+          });
+          raw = frame.file;
+          if (frame.verdict) {
+            engines.push(`first frame checked: face ${frame.verdict.person}/10, outfit ${frame.verdict.wardrobe}/10, real ${frame.verdict.real}/10${frame.made > 1 ? ` (best of ${frame.made})` : ''}`);
+            // Everything after this frame costs the whole take: somebody else's face is never filmed on the artist's tokens.
+            if (strangerInFrame(frame.verdict)) refused = `${FRAME_REFUSED} ${references.people.map((person) => person.name).join(' and ')} after ${frame.made} tries (${frame.verdict.problems.slice(0, 2).join('; ') || 'a different face'}), so it was not filmed and nothing was charged. Add a clear, front-facing photo in Characters and generate again, or press Resume to film it from this frame anyway.`;
+          }
           usedKeyframeModel = true;
         } else {
           await downloadToFile(spec.sceneKey!, raw);
@@ -476,6 +445,7 @@ export async function runTake(takeId: string): Promise<void> {
         frameKey = keys.studioTake(take.workspaceId, take.projectId, takeId, usedKeyframeModel ? 'keyframe.png' : 'frame.png');
         await uploadFile(frameKey, framed, 'image/png');
         await set({ keyframeKey: frameKey });
+        if (refused) throw new Error(refused);
       }
     }
 

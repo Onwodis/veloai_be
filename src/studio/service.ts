@@ -37,7 +37,10 @@ import { json, sql, type Tx } from './sql.js';
 import { settleBatch, takeCost } from './takes.js';
 import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
 import { artistAbsent } from '../musicvideo/impliedCast.js';
-import { setRows, setsForScene, withoutAt, type SetRow } from '../musicvideo/setPick.js';
+import { setRows, setsForScene, withoutAt, type PickedProp, type SetRow } from '../musicvideo/setPick.js';
+import { store } from '../accessories/service.js';
+import { dressed } from '../accessories/use.js';
+import { FRAME_REFUSED } from './frameCheck.js';
 import { currentCheck, currentProposal, readyToFilm, splitAdvice } from '../musicvideo/shotSplit.js';
 import { reading } from '../musicvideo/scriptReading.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
@@ -906,14 +909,20 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   // props it names with @Name. A made venue picture is a design of the set: it guides the first frame's place,
   // and is never animated as the shot itself.
   const setList: SetRow[] = project.kind === 'MUSIC_VIDEO' ? await setRows(projectId).catch(() => []) : [];
-  const propsLine = (props: SetRow[]): string =>
-    props.length ? ` Props in the shot, exactly as described: ${props.map((prop) => `${prop.name} (${prop.description.trim().slice(0, 180) || 'as named'})`).join('; ')}.` : '';
+  // The accessories store (the creator's own and the app's): named in any script or look, in any kind of project.
+  const things = await store(project.createdById ?? auth.userId);
+  const propsLine = (props: PickedProp[]): string =>
+    props.length ? ` In the shot, exactly as described: ${props.map((prop) => `${prop.name} (${prop.description.trim().slice(0, 180) || 'as named'})`).join('; ')}.` : '';
   const specs = wanted.map((scene) => {
     const cast = casts.get(scene.id);
-    const picks = setList.length ? setsForScene(scene, setList) : { venue: undefined, props: [] as SetRow[] };
+    const picks = setsForScene(scene, setList, things);
+    // Photos of those objects (theirs, or made for the prop): the first frame shows exactly them.
+    const propKeys = picks.props.flatMap((prop) => { const key = prop.photoAssetId ? byId.get(prop.photoAssetId)?.key : undefined; return key ? [{ name: prop.name, key }] : []; });
     const venueSet = picks.venue;
     const venuePhoto = venueSet?.photoAssetId ? byId.get(venueSet.photoAssetId)?.key : undefined;
-    const venueText = venueSet ? `${venueSet.name}${venueSet.description.trim() ? `: ${venueSet.description.trim()}` : ''}`.slice(0, 200) : undefined;
+    // The same place at this scene's own hour (the venue is described without one).
+    const hour = scene.timeOfDay?.trim().slice(0, 30);
+    const venueText = venueSet ? `${venueSet.name}${hour ? `, ${hour}` : ''}${venueSet.description.trim() ? `: ${venueSet.description.trim()}` : ''}`.slice(0, 320) : undefined;
     if (cast) {
       const ownPhoto = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
       // Borrowed only when the keyframe model composes the cast into it (otherwise it would be the frame itself).
@@ -923,7 +932,9 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       const venue = venueText ?? set.venue ?? (scene.location?.trim() ? `${scene.location.trim()}${scene.timeOfDay?.trim() ? `, ${scene.timeOfDay.trim()}` : ''}`.slice(0, 200) : undefined);
       const venueDesign = Boolean(venueSet?.generated && sceneKey && sceneKey === venuePhoto);
       // Each person's locked look for the whole video outranks the venue's costume (both hold the outfit steady).
-      const wardrobe = cast.wardrobeLocked ? cast.wardrobe : (set.wardrobe ?? cast.wardrobe);
+      // Accessories named in a look or in the scene's wardrobe ("@Cuban link chain") are spelled out, so they are drawn exactly.
+      const worn = dressed(cast.wardrobeLocked ? cast.wardrobe : (set.wardrobe ?? cast.wardrobe), scene.costume, things, cast.elements.length <= 1);
+      const wardrobe = worn.wardrobe ? withoutAt(worn.wardrobe) : undefined;
       if (scene.lipSync && !music) throw AppError.badRequest(`Scene ${scene.position + 1} is lip-synced: upload the song first.`);
       const sceneStart = (project.brief.songStart ?? 0) + (starts[all.indexOf(scene)] ?? 0);
       // Lip-sync audio covers the whole clip the model renders (it can run past the scene; trimmed at assembly).
@@ -957,9 +968,12 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         ...(sceneKey && cast.referenceKeys.length > 0 ? { sceneIsVenue: true } : {}),
         ...(venueDesign ? { venueDesign: true } : {}),
         ...(venue ? { venue } : {}),
+        ...(venueSet?.description.trim() ? { venueFixed: true } : {}),
+        ...(propKeys.length ? { propKeys } : {}),
+        ...(!scene.lipSync && cast.expression ? { expression: cast.expression } : {}),
         ...(wardrobe ? { wardrobe } : {}),
         // The outfit photos only dress the cast when the scene wears the locked looks (not its own change of clothes).
-        ...(cast.wardrobeLocked && cast.wardrobeKeys?.length ? { wardrobeKeys: cast.wardrobeKeys } : {}),
+        ...(cast.wardrobeLocked && !worn.changed && cast.wardrobeKeys?.length ? { wardrobeKeys: cast.wardrobeKeys } : {}),
         ...(scene.lipSync && cast.singing ? { singing: cast.singing } : {}),
         ...(cast.movement ? { movement: cast.movement } : {}),
         ...(cast.motionRef ? { motionRef: cast.motionRef } : {}),
@@ -1038,6 +1052,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     const [failed] = await sql<{ keyframeKey: string; outputs: Record<string, unknown> }[]>`
       SELECT keyframe_key, outputs FROM studio_takes
       WHERE scene_id = ${item.scene.id} AND status = 'FAILED' AND keyframe_key IS NOT NULL AND outputs ? 'KEYFRAME' AND spec = ${json(item.spec)}::jsonb
+        -- (A frame refused for showing somebody else is drawn again, never reused.)
+        AND coalesce(error, '') NOT LIKE ${`${FRAME_REFUSED}%`}
       ORDER BY created_at DESC LIMIT 1`;
     if (failed) savedFrames.set(item.scene.id, failed);
   }

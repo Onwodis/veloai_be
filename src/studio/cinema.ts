@@ -123,6 +123,9 @@ export const PRODUCTION_VALUE =
  * breathtaking rather than ordinary, while staying a real, physically built set (nothing fantastical
  * unless the script asks for it).
  */
+/** Riding in it, not standing beside it: a parked car must not bring passing windows and passengers into the shot. */
+const INSIDE_VEHICLE =
+  /\b(?:bus|danfo|train|plane|jet cabin|back ?seat|passenger seat|behind the wheel|steering wheel|windscreen|dashboard|driv(?:es|ing))\b|\b(?:inside|in|into|back of) (?:the |a |an |his |her |their )?(?:moving |black |white |luxury )?(?:car|taxi|jet|limousine|suv)\b/;
 const SET_BY_PLACE: { test: RegExp; set: string }[] = [
   { test: /\b(club|party|parties|lounge|bar|nightlife|dance ?floor|owambe|celebration|wedding|reception|birthday)\b/, set: 'mirrored columns and a backlit bar of glowing bottles, a canopy of warm practical bulbs, coloured beams cutting through light haze, a polished floor mirroring it all, lavish floral or gold décor' },
   { test: /\b(concert|stage|show|arena|festival|crowd|gig)\b/, set: 'a towering stage rig with LED walls and light towers, shafts of light through haze, sparks or confetti in the air, a sea of crowd silhouettes and phone lights stretching away' },
@@ -130,7 +133,7 @@ const SET_BY_PLACE: { test: RegExp; set: string }[] = [
   { test: /\b(beach|ocean|sea|lagoon|shore|island|waterfront|pool)\b/, set: 'a vast sky with sculpted clouds lit gold, glittering water, tall palm silhouettes, a styled cabana with flowing white drapes or a gleaming vintage convertible' },
   { test: /\b(garden|park|field|farm|forest|meadow|flowers?|courtyard|compound|backyard|village|countryside)\b/, set: 'lush layered foliage and blooms framing the foreground, golden backlight through the leaves, lanterns or string lights, a styled centrepiece (a flower arch, a vintage car, a long dressed table)' },
   { test: /\b(street|market|city|road|junction|bus ?stop|okada|keke|traffic|downtown|alley|estate|neighbourhood|neighborhood)\b/, set: 'neon signs and lit shopfronts stacked into the distance, rain-wet tarmac mirroring every light, a classic car parked in frame, layers of street life and steam' },
-  { test: /\b(car|bus|train|taxi|plane|danfo|jet)\b/, set: 'a luxury or classic interior with gleaming leather, chrome and paint, city lights streaking across the glass in reflections' },
+  { test: INSIDE_VEHICLE, set: 'a luxury or classic interior with gleaming leather, chrome and paint, city lights streaking across the glass in reflections' },
   { test: /\b(office|studio|salon|barber|shop|restaurant|cafe|café|canteen|kitchen)\b/, set: 'a designed interior: statement light fixtures, rich textures (velvet, brass, marble, warm wood), curated props and plants, depth through doorways and glass' },
   { test: /\b(bedroom|living ?room|parlour|parlor|apartment|flat|home|house|room|hotel|suite|balcony|window|mansion|penthouse)\b/, set: 'a designer interior: floor-to-ceiling windows or a statement lamp, rich textures (linen, velvet, marble, wood), curated art and plants, a view or depth beyond' },
 ];
@@ -160,7 +163,7 @@ export const REAL_POLISH =
  */
 export const expensiveLine = (input: Pick<PromptInput, 'look'>): string =>
   input.look === 'glossy'
-    ? 'Big-budget, glamorous music video: bold composed frame, deep layers, rich real light sculpting the people, deep blacks, gleam on metal and fabric, immaculate styling.'
+    ? 'Real camera footage of a glamorous big-budget shoot: bold composed frame, deep layers, real light on the people, deep blacks, true gleam on metal and fabric; nothing retouched.'
     : 'Big-budget music video: bold composed frame, deep layers, real light sculpting the people, crisp texture, deep blacks, rich true colour, styled well-fitted wardrobe.';
 
 /** Subtle head and body turns are where generated footage breaks: keep the anatomy solid through them. */
@@ -359,11 +362,12 @@ export function negativePrompt(
     /** The cast are given as reference photos: their written traits never add the complexion negatives (see heritageLine). */
     castPhotos?: boolean | undefined;
     scene?: string | undefined;
-    /** The glossy look asks for gels, neon and a little haze: those leave the "avoid" list. */
+    /** The glossy look asks for gels and neon: that leaves the "avoid" list. */
     look?: 'natural' | 'glossy' | undefined;
   } = {},
 ): string {
-  const artifacts = options.look === 'glossy' ? NEGATIVE_ARTIFACTS.replace(/glowing light, |neon overload, |excessive haze, |heavy bloom, /g, '') : NEGATIVE_ARTIFACTS;
+  // (Only neon: glow, haze and bloom are what make a glamorous shot read as generated, so they stay banned.)
+  const artifacts = options.look === 'glossy' ? NEGATIVE_ARTIFACTS.replace('neon overload, ', '') : NEGATIVE_ARTIFACTS;
   // Painted light (glows, haze, sparkle, saturated colour) is the point of an animated look: only live action avoids it.
   const drawn = animated(options.visual) ? artifacts.replace(/glowing light, |excessive haze, |heavy bloom, |neon overload, |oversaturated, |lens flare overload, |epic cinematic look, /g, '') : artifacts;
   const base = (animated(options.visual) ? '' : NEGATIVE_NOT_REAL) + drawn + (options.energy && options.energy !== 'natural' ? '' : NEGATIVE_TAME_CAMERA) + NEGATIVE_MOTION;
@@ -459,8 +463,14 @@ export interface PromptInput {
   flow?: { before: string | null; after: string | null } | undefined;
   /** Music videos: the venue (and time of day); every scene shot there shows the same set. */
   venue?: string | undefined;
+  /** The venue is one of the project's own (Venues & props): its description is the set, so no generic one is added. */
+  venueFixed?: boolean | undefined;
   /** Music videos: the cast's wardrobe in this scene, word for word. */
   wardrobe?: string | undefined;
+  /** Story shots: how this person's own face shows feeling, studied from their real recordings. */
+  expression?: string | undefined;
+  /** First frame, made again: what was wrong in the last attempt, said as what to show instead. */
+  corrections?: string | undefined;
   /** Lip-synced shots: how this singer really sings, studied from their own videos. */
   singing?: string | undefined;
   /** Music videos: how the cast really move at this moment of the song (their own vibe recordings). */
@@ -472,9 +482,9 @@ export interface PromptInput {
 }
 
 /** The venue held from scene to scene: the same place must look like the same place. */
-const venueLine = (venue: string | undefined): string =>
+const venueLine = (venue: string | undefined, max = 160): string =>
   venue
-    ? `Venue: ${clampText(venue, 160).replace(/\.$/, '')}, the same real place in every scene shot here: same layout, furniture, props, colours and direction of light.`
+    ? `Venue: ${clampText(venue, max).replace(/\.$/, '')}, the same real place in every scene shot here: same layout, furniture, props, colours and direction of light.`
     : '';
 
 /** The costume held from scene to scene: never left for the model to invent. */
@@ -529,8 +539,12 @@ export function performancePrompt(input: PromptInput): string {
  * still: the gloss is in the lighting, styling and art direction, not in the skin.
  */
 export const GLOSSY =
-  'Glossy high-budget look, filmed for real: luxury art direction (chrome, marble, sports cars, gold), jewel-tone key and rim light from practical sources, deep blacks, real highlights on jewellery and wet surfaces, immaculate styling; ' +
-  'the gloss is in the set, the clothes and the light only: people still move, sweat, crease and react like people, skin keeps its pores.';
+  'Realism first, glamour second: real footage of real people who happen to be somewhere luxurious (chrome, marble, sports cars, gold), jewel-tone key and rim light from practical sources, deep blacks, real highlights on jewellery, immaculate styling; ' +
+  'the gloss is in the set, the clothes and the light only: people still move, sweat, crease and react like people, skin keeps its pores, metal and glass show real reflections, dust and fingerprints.';
+
+/** The glossy first frame: said outright and never trimmed, because the video is filmed from this picture. */
+export const GLOSSY_STILL =
+  'However glamorous, this is an unretouched photograph taken on location: matte natural skin with pores, fine lines and a little sweat, real fabric creases, real reflections; never waxy, poreless, glowing, rendered or like an advertisement.';
 
 /**
  * With the glossy look, the glamour must never cost the lead their face: models "glamourise" by
@@ -540,7 +554,7 @@ export const GLAM_IDENTITY =
   'The glamour is styling, never a new face: the lead is exactly the person in the references, with the same skin tone (never lightened, evened or filtered), face shape, features, hairline and body; ' +
   'never slimmed, de-aged or retouched, the same from the first frame to the last, and always the clear centre of the frame.';
 
-export const GLAM_WITH_REFERENCES = 'Glamour is in the styling, light and set only: skin never lightened or filtered, the face never slimmed, de-aged or retouched.';
+export const GLAM_WITH_REFERENCES = 'Glamour is styling and light only: skin never lightened or retouched.';
 
 /** The learned corrections, as one line (low priority: trimmed first when the prompt is long). */
 const lessonsLine = (lessons: string[] | undefined): string => (lessons?.length ? `Learned from earlier shots of this video, do not repeat: ${lessons.map((lesson) => lesson.replace(/\.$/, '')).join('; ')}.` : '');
@@ -586,7 +600,8 @@ const LIFE_BY_PLACE: { test: RegExp; events: string }[] = [
   { test: /\b(beach|ocean|sea|lagoon|shore|island|waterfront|pool)\b/, events: 'waves rolling in and breaking, palm fronds swaying in the wind, people strolling and laughing at the water’s edge, a couple walking arm in arm' },
   { test: /\b(garden|park|field|farm|forest|meadow|flowers?|courtyard|compound|backyard|village|countryside)\b/, events: 'flowers, grass and leaves moving in the breeze, birds crossing the sky, people in the distance chatting or embracing, dappled light shifting through branches' },
   { test: /\b(street|market|city|road|junction|bus ?stop|okada|keke|traffic|downtown|alley|estate|neighbourhood|neighborhood)\b/, events: 'passers-by walking and talking, a vendor calling out, children running past, cars and motorbikes crossing, the wind moving clothes, awnings and signs' },
-  { test: /\b(car|bus|train|taxi|plane|danfo)\b/, events: 'the world streaming past the windows, light and shadow sliding across faces, other passengers moving and talking' },
+  { test: INSIDE_VEHICLE, events: 'the world streaming past the windows, light and shadow sliding across faces, the driver’s hands making small corrections' },
+  { test: /\b(car|taxi|jet|limousine|suv|convertible|motorcycle|superbike)\b/, events: 'reflections sliding along the paint as people pass, someone closing a door and walking off, leaves or dust moving on the ground' },
   { test: /\b(office|studio|salon|barber|shop|restaurant|cafe|café|canteen|kitchen)\b/, events: 'people working and talking in the background, someone laughing, a door opening, steam or smoke drifting, light changing as people pass the window' },
   { test: /\b(bedroom|living ?room|parlour|parlor|apartment|flat|home|house|room|hotel|suite|balcony|window)\b/, events: 'sheer curtains moving softly in a draught, a ceiling fan turning, steam rising from a cup, a phone or TV glowing, someone passing through a doorway behind' },
 ];
@@ -831,12 +846,15 @@ export function keyframePrompt(input: PromptInput): string {
       text: input.featuresSubject
         ? drawn
           ? 'The person in the reference photos is the subject, drawn as a character in this style yet instantly recognisable as that exact person: same face shape, eyes, nose, lips, jawline, skin tone, hairline, hair, body frame and signature features, translated into the style.'
-          : 'The person in the reference photos is the subject and must be instantly recognisable as that exact person: same face shape, eyes, nose, lips, jawline, skin tone and skin texture, hairline, hair, body frame, height and proportions. ' +
-            'Where the reference photos differ, trust the most natural, unfiltered, least retouched photo for the face and skin. Do not beautify, smooth, slim, age or idealise them; keep every real imperfection (pores, marks, moles, asymmetry, uneven tone).'
+          : 'The person in the reference photos is the subject and must be instantly recognisable as that exact person: same apparent age, face shape and fullness, eyes, nose, lips, jawline, skin tone and texture, hairline, haircut and hair height, beard and moustache, body frame and proportions. ' +
+            'Where the reference photos differ, trust the most natural, unfiltered, least retouched photo for the face and skin. Never make them younger, slimmer, smoother or more fashionable than the photos; keep every real imperfection (pores, marks, moles, asymmetry, uneven tone).'
         : '',
       keep: 0,
     },
+    // Made again: what the last attempt got wrong comes right after who they are.
+    { text: input.corrections ? `Get these right this time: ${clampText(input.corrections, 500).replace(/\.$/, '')}.` : '', keep: 0 },
     { text: input.look === 'glossy' && input.featuresSubject && !drawn ? GLAM_IDENTITY : '', keep: 0 },
+    { text: input.look === 'glossy' && !drawn ? GLOSSY_STILL : '', keep: 0 },
     { text: input.featuresSubject && !drawn && !adornmentAsked(input.scene, input.wardrobe, input.identity) ? NO_ADORNMENT : '', keep: 0 },
     // Heritage held: a "light-skinned Nigerian" stays a Black West African (never redrawn as a European).
     { text: heritageLine(input), keep: 0 },
@@ -849,7 +867,9 @@ export function keyframePrompt(input: PromptInput): string {
     { text: instrumentLine(input.scene), keep: 0 },
     // Costume and venue are set by this first frame (the video continues it): never trimmed.
     { text: wardrobeLine(input.wardrobe), keep: 0 },
-    { text: venueLine(input.venue), keep: 6 },
+    // (A venue of the project is built here, in full, for every scene shot in it.)
+    { text: venueLine(input.venue, input.venueFixed ? 320 : 160), keep: input.venueFixed ? 0 : 6 },
+    { text: input.expression && !drawn ? `Their own face when they feel something, from their real recordings: ${clampText(input.expression, 200)}` : '', keep: 7 },
     { text: input.style ? `Look and mood: ${clampText(input.style, 300)}.` : '', keep: 0 },
     // The first frame sets who is around the subject and where: the cast mix and location land here.
     { text: placeLine(input.place), keep: 5 },
@@ -873,7 +893,7 @@ export function keyframePrompt(input: PromptInput): string {
     { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene, true) : '', keep: 0 },
     { text: drawn ? '' : backgroundStill(input), keep: 5 },
     // The set is built to impress (never an ordinary room or street), and still real.
-    { text: drawn ? '' : productionDesign(input, Boolean(input.lipSync)), keep: 7 },
+    { text: drawn || input.venueFixed ? '' : productionDesign(input, Boolean(input.lipSync)), keep: 7 },
     { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
     { text: lessonsLine(input.lessons), keep: 1 },
@@ -1080,10 +1100,13 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.lipSync ? singingLine(input.singing, 160) : '', keep: 10 },
     // How these people really move to this song (measured from their own full-body recordings).
     { text: input.movement ? `Body movement: ${clampText(input.movement, input.lipSync ? 220 : 420)}` : '', keep: 8 },
+    // A story shot's feeling plays on THEIR face, the way it really moves.
+    { text: input.expression && !input.lipSync && !animated(input.visual) ? `Their own face when they feel something, from their real recordings (match it): ${clampText(input.expression, 200)}` : '', keep: 10 },
     // Same outfit and same set as the first frame and as every other shot in this place (the first
     // frame carries them in full; here a compact reminder that outlasts the boilerplate).
     { text: input.wardrobe ? `Same wardrobe all shot: ${clampText(input.wardrobe, input.lipSync ? 140 : 200).replace(/\.$/, '')}.` : '', keep: 12 },
-    { text: venueLine(input.venue), keep: 7 },
+    // (A venue of the project outlasts the general polish: its scenes must look like one place.)
+    { text: venueLine(input.venue), keep: input.venueFixed ? 11.5 : 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     // (A singing shot's lip-sync guidance already holds the face to the camera: only the continuity half.)
     // With the facing line said outright, only the continuity half of BLOCKING is needed (no repeat);
@@ -1162,7 +1185,7 @@ export function motionPrompt(input: PromptInput): string {
     // (realLife already carries it, briefly, in live action: the long form only where there is room.)
     { text: backgroundLife(input), keep: animated(input.visual) ? 9 : 2 },
     // The breathtaking set (the first frame builds it; this keeps it alive): last of the 9s to go.
-    { text: !animated(input.visual) && !input.lipSync ? productionDesign(input, true) : '', keep: 9 },
+    { text: !animated(input.visual) && !input.lipSync && !input.venueFixed ? productionDesign(input, true) : '', keep: 9 },
     // What went wrong before in this video: corrections the reviewer distilled (never more than 3).
     { text: lessonsLine(input.lessons), keep: 6 },
     { text: input.hook ? HOOK : '', keep: 0 },

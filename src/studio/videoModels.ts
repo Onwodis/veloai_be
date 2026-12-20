@@ -259,7 +259,7 @@ export function seedanceReferenceRequest(
   });
   const references = [
     '@Image1 is the opening frame: keep its framing, place, light and wardrobe.',
-    named.length ? `${named.join('; ')}; each keeps exactly that face, bone structure, skin tone and hair in every frame.` : '',
+    named.length ? `${named.join('; ')}; each keeps exactly that face, bone structure, skin tone and hair in every frame: same age, beard and fullness, never younger or slimmer.` : '',
     input.vocalUrl ? `@Audio1 is the vocal of this moment of the song: ${input.singer ?? 'the lead'} sings it on camera, lips, jaw and breath matching every word exactly in time; nobody else sings.` : '',
     !input.vocalUrl && input.grooveUrl
       ? '@Audio1 is the music playing under this shot: every step, hit, strum, key press and head nod lands exactly on its beats and accents, at its tempo; nobody sings or mouths words.'
