@@ -20,8 +20,8 @@ Horse-drawn carriage|open black carriage with brass lamps and red velvet seats, 
 Jet ski|bright personal watercraft throwing up spray, black seat|yellow, red, white
 Hot air balloon|tall striped balloon with a wicker basket, burner flame glowing inside|red and gold, sunset stripes, white`,
   INSTRUMENTS: `
-Vintage chrome microphone|1950s pill-shaped chrome microphone on a straight black stand|chrome, gold, matte black
-Gold wireless microphone|handheld wireless microphone in polished gold|gold, silver, diamond-set, black
+Vintage ribbed microphone|1950s pill-shaped chrome microphone on a straight black stand|chrome, gold, matte black
+Stage wireless microphone|handheld wireless microphone in polished gold|gold, silver, diamond-set, black
 Hanging studio microphone|large studio microphone hanging from a boom arm with a round pop shield|silver, black, vintage cream
 Grand piano|full-size concert grand with the lid raised, mirror-polished|black, white, red
 Electric guitar|solid-body electric guitar with six strings and a worn maple neck|sunburst, white, black, cherry red
@@ -46,7 +46,7 @@ Lit dance floor|square floor tiles glowing and changing colour underfoot|multico
 Champagne tower|seven-tier pyramid of crystal coupes on a mirrored table, champagne pouring down
 Bottle service parade|hostesses carrying champagne bottles with lit sparklers through a dark lounge
 Champagne on ice|open champagne bottle in a silver ice bucket with two crystal flutes, condensation running
-Gold throne|tall carved gold throne with deep red velvet and lion-head arms|gold and red, black and gold, white and gold
+Carved throne|tall carved gold throne with deep red velvet and lion-head arms|gold and red, black and gold, white and gold
 Crystal chandelier|huge tiered crystal chandelier with warm candle bulbs
 Wall of roses|floor-to-ceiling wall of fresh red roses|red, white, blush
 Rose petal floor|thousands of fresh rose petals covering a dark floor|red, white
@@ -56,7 +56,7 @@ Marble bathtub|freestanding carved marble bathtub with brass taps, steam rising|
 Velvet chesterfield sofa|deep-buttoned velvet sofa with rolled arms|emerald, burgundy, midnight, black
 Wall of mirrors|tall angled mirrors repeating the light into the distance
 Neon tube frame|large rectangle of plain glowing neon tubing with no words|red, blue, pink, white
-Falling gold confetti|fine gold foil confetti falling slowly through a spotlight|gold, silver, white
+Falling metallic confetti|fine gold foil confetti falling slowly through a spotlight|gold, silver, white
 Cold spark fountains|row of two-metre silver spark fountains along the edge of the stage
 Low ground fog|thin dry-ice fog staying below the knee across a dark floor
 Ice sculpture|clear carved ice eagle on a lit table, dripping|eagle, swan, lion
