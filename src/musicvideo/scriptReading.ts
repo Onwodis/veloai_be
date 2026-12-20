@@ -3,11 +3,12 @@
  * and a click on Generate waits for the result instead of paying for a second reading. No imports, so
  * the studio's view can use it without an import cycle.
  */
-const inFlight = new Map<string, Promise<void>>();
 /** A reading never holds a click longer than this. */
 const MAX_WAIT_MS = 90_000;
 
-export const reading = {
+const tracker = () => {
+  const inFlight = new Map<string, Promise<void>>();
+  return {
   /** Marks the scenes as being read; call the returned function when done. */
   start(sceneIds: readonly string[]): () => void {
     let finish = (): void => undefined;
@@ -28,4 +29,9 @@ export const reading = {
     await Promise.race([promise, new Promise<void>((resolve) => (timer = setTimeout(resolve, MAX_WAIT_MS)))]);
     clearTimeout(timer);
   },
+  };
 };
+
+export const reading = tracker();
+/** The same for scenes whose venue, look and costume ideas are being made (ideas.ts). */
+export const thinking = tracker();

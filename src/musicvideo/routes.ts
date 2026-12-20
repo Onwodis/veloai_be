@@ -72,6 +72,7 @@ import * as remix from './remix.js';
 import * as sceneTools from './sceneTools.js';
 import * as sets from './sets.js';
 import { setVenueScenes, venuesFromScripts } from './venuePlan.js';
+import * as ideas from './ideas.js';
 import * as preflight from './preflight.js';
 import { closeGaps, fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
@@ -1105,6 +1106,32 @@ musicVideoRouter.post('/:projectId/sync/fit', validate({ params: projectParams, 
   const { workspaceId, projectId } = p(res, projectParams);
   const body = validBody(req, fitSyncSchema);
   return fitSync(requireAuth(req), workspaceId, projectId, body.sceneId ?? null, body.fill ?? false);
+}));
+/*
+ * Recommended venues, looks and costumes on the scene cards (ideas.ts). Free; nothing is filmed.
+ *   POST /:projectId/ideas                    { again? }  for every scene, in the background (again: also scenes that have some)
+ *   POST /:projectId/ideas/use-top            the first pick of everything, on every scene not filmed yet
+ *   POST /:projectId/scenes/:sceneId/ideas      { wish? }  for one scene ("rain, old money")
+ *   POST /:projectId/scenes/:sceneId/ideas/use  { venue?, look?, costumes[], together }  the artist's picks onto the scene
+ */
+const boardIdeasBody = z.strictObject({ again: z.boolean().default(false) });
+musicVideoRouter.post('/:projectId/ideas', validate({ params: projectParams, body: boardIdeasBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { project: await ideas.boardIdeas(requireAuth(req), workspaceId, projectId, validBody(req, boardIdeasBody).again) };
+}));
+musicVideoRouter.post('/:projectId/ideas/use-top', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return ideas.useTopIdeas(requireAuth(req), workspaceId, projectId);
+}));
+const sceneIdeasBody = z.strictObject({ wish: text(400).optional() });
+musicVideoRouter.post('/:projectId/scenes/:sceneId/ideas', validate({ params: sceneParams, body: sceneIdeasBody }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await ideas.sceneIdeas(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, sceneIdeasBody).wish || undefined) };
+}));
+const useIdeasBody = z.strictObject({ venue: uuid.optional(), look: uuid.optional(), costumes: z.array(uuid).max(24).default([]), together: z.boolean().default(false) });
+musicVideoRouter.post('/:projectId/scenes/:sceneId/ideas/use', validate({ params: sceneParams, body: useIdeasBody }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return ideas.useIdeas(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, useIdeasBody));
 }));
 /* Close the gaps (covers.ts): scenes longer than their footage get unused footage next to them, or a new scene card. Free. */
 musicVideoRouter.post('/:projectId/gaps/close', validate({ params: projectParams }), send(async (req, res) => {

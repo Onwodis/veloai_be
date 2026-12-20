@@ -197,6 +197,9 @@ export interface SceneRow {
   venueId?: string | null;
   location: string | null;
   timeOfDay: string | null;
+  /** Music videos: what the picked ideas add to this scene only, and what was offered (musicvideo/ideasPlan.ts, mig 081). */
+  setting?: import('../musicvideo/ideasPlan.js').SceneSetting | null;
+  ideas?: import('../musicvideo/ideasPlan.js').SceneIdeas | null;
   lyric: string | null;
   /** MANUAL = the artist's transition; AI = chosen from the music at stitch time. */
   transitionMode: 'MANUAL' | 'AI';

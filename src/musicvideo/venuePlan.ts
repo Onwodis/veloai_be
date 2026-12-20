@@ -178,8 +178,8 @@ export async function setVenueScenes(auth: AuthContext, workspaceId: string, pro
   const [venue] = await sql`SELECT 1 FROM mv_sets WHERE id = ${venueId} AND project_id = ${projectId} AND kind = 'VENUE'`;
   if (!venue) throw AppError.notFound('Venue');
   await sql.begin(async (tx) => {
-    await tx`UPDATE studio_scenes SET venue_id = NULL, updated_at = now() WHERE project_id = ${projectId} AND venue_id = ${venueId} AND NOT (id = ANY(${[...sceneIds]}::uuid[]))`;
-    await tx`UPDATE studio_scenes SET venue_id = ${venueId}, updated_at = now() WHERE project_id = ${projectId} AND id = ANY(${[...sceneIds]}::uuid[]) AND venue_id IS DISTINCT FROM ${venueId}`;
+    await tx`UPDATE studio_scenes SET venue_id = NULL, setting = NULL, updated_at = now() WHERE project_id = ${projectId} AND venue_id = ${venueId} AND NOT (id = ANY(${[...sceneIds]}::uuid[]))`;
+    await tx`UPDATE studio_scenes SET venue_id = ${venueId}, setting = NULL, updated_at = now() WHERE project_id = ${projectId} AND id = ANY(${[...sceneIds]}::uuid[]) AND venue_id IS DISTINCT FROM ${venueId}`;
   });
   await touch(projectId);
   return view(auth, workspaceId, projectId);

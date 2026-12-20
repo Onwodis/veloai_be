@@ -20,6 +20,7 @@ import { copySceneRow, placeAfter } from './sceneTools.js';
 import { whatFits } from './scriptLoop.js';
 import { reading } from './scriptReading.js';
 import { settleScripts } from './scriptReady.js';
+import { recommendLater } from './ideas.js';
 import { autoApprove, directorContext, load, touch } from './service.js';
 import { scriptBasis } from './shotSplit.js';
 import { linesIn, songContext } from './songmap.js';
@@ -144,7 +145,7 @@ async function close(workspaceId: string, projectId: string, only?: readonly str
       approved_at: null,
     });
     // Its own picture: never the photo, the moves or the edits of the scene it follows.
-    await sql`UPDATE studio_scenes SET photo_asset_ids = '{}'::uuid[], moves = '[]'::jsonb, edits = '{}'::jsonb, split = NULL WHERE id = ${id}`;
+    await sql`UPDATE studio_scenes SET photo_asset_ids = '{}'::uuid[], moves = '[]'::jsonb, edits = '{}'::jsonb, split = NULL, ideas = NULL WHERE id = ${id}`;
     // Cutaways are cut to, not blended into; the blend the artist chose now leads out of the new card.
     if (!last.has(row.id)) {
       if (row.kind === 'OUTRO') await sql`UPDATE studio_scenes SET kind = 'STORY' WHERE id = ${row.id}`;
@@ -216,6 +217,7 @@ async function write(workspaceId: string, projectId: string, made: { id: string;
   const written = await sql<{ id: string }[]>`SELECT id FROM studio_scenes WHERE id = ANY(${ids}::uuid[]) AND prompt IS NOT NULL`.catch(() => []);
   if (written.length) {
     await settleScripts(workspaceId, projectId, written.map((row) => row.id), { ownScripts: true }).catch((error: unknown) => logger.warn({ err: error, projectId }, 'extra moments not read yet (they are read before filming)'));
+    recommendLater(workspaceId, projectId, { sceneIds: written.map((row) => row.id) });
   }
   publishProgress({ kind: 'studio', workspaceId, projectId, stage: 'STORY', status: 'DONE', progress: 100, detail: 'extra moments written' });
 }

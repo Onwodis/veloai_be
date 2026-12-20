@@ -60,6 +60,10 @@ export interface LoopScene {
   intensity?: number | null | undefined;
   /** The venue and props picked for the scene, described (kept in every part). */
   set?: string | undefined;
+  /** The looks picked for the people in it, spelled out (the wardrobe text only names them). */
+  worn?: string | undefined;
+  /** What the artist's picks add to this scene: the change made to the place, the light (ideasPlan.ts). */
+  setting?: { touch?: string; light?: string } | null | undefined;
   /** The artist chose to film this script as one shot: never split it. */
   keepWhole?: boolean | undefined;
 }
@@ -132,7 +136,9 @@ export const ROLE =
   'Where the story is poor, old or grieving (a grave, a bare ward) expensive means the frame, the light and the detail, NEVER luxury added to the place. It never costs realism, never adds a second action. Plain coverage (someone standing there, a flat shot against a wall) scores 5. ' +
   'FILMABLE: exactly one clear action, no bigger than what `fits` says for its seconds (count it out loud: a fly-through, a climb, a hug and a turn are four actions, not one; when it is too much, CUT actions in the rewrite, never reword them); a camera position that is physically possible; the number of people and who each is are plain; no time jump, flashback or second place inside the shot; no readable text, signs, numbers or screens; no fine hand work, fights or crowds doing one exact thing, no mirrors; children and animals do nothing precise; ' +
   'a lip-synced script keeps the singer\'s face to the camera, large, uncovered; the artist is absent where the story keeps them out. ' +
-  'CONTINUITY: cast, wardrobe, place, time of day, venue and props exactly as given with the script; never change, add or drop them in a rewrite. Scripts with `same_place_elsewhere` are in a place the viewer has already seen: the same set, the same kind of people busy with the same sort of things, the same weather and light, from a fresh angle; a background that contradicts it is a CONTINUITY issue.\n' +
+  'CONTINUITY: cast, wardrobe, place, time of day, venue and props exactly as given with the script; never change, add or drop them in a rewrite. Scripts with `same_place_elsewhere` are in a place the viewer has already seen: the same set, the same kind of people busy with the same sort of things, the same weather and light, from a fresh angle; a background that contradicts it is a CONTINUITY issue. ' +
+  'What is given with the script (`where`, `light`, `wardrobe`, `venue_and_props`) was decided by the artist AFTER the script was written, so wherever the prompt or the description still plays in another place, hour, light or clothes, the given version wins: ' +
+  'that is a CONTINUITY issue and scores `onStory` under 7. Rewrite both so the same story beat happens there, using what that place, that light and those clothes really have, and name them once.\n' +
   'A script holding more than one moment cannot be repaired by wording: list every moment in `moments` (it is then filmed as one scene per moment). When a script is marked one_shot_only, choose the single moment that carries the story best and write only that. ' +
   'Rewrite whenever any score is under 7, fixing every issue while keeping the artist\'s intent, people, place and story beat. Write the prompt like a camera operator describing real footage: the action, the gesture, the background life, the real light, the wardrobe in a few words, the camera move; present tense; ' +
   'no quality buzzwords; at most 600 characters when lip-synced and 800 otherwise (longer scripts get cut off by the engine). Never describe the features, skin or complexion of the cast: their photos decide that.';
@@ -188,8 +194,9 @@ function scriptBlock(context: DirectorContext, board: readonly LoopScene[], inde
     `<description>${line(scene.description, 1000)}</description>`,
     `<prompt>${line(scene.prompt, 2000) || '(none yet)'}</prompt>`,
     `<in_the_shot>${who.length ? who.join(', ') : 'nobody from the cast'}</in_the_shot>`,
-    scene.costume ? `<wardrobe>${line(scene.costume, 400)}</wardrobe>` : '',
+    scene.costume || scene.worn ? `<wardrobe>${line(scene.worn || scene.costume, 600)}</wardrobe>` : '',
     `<where>${[line(scene.location, 200), line(scene.timeOfDay, 40)].filter(Boolean).join(', ')}</where>`,
+    scene.setting?.light ? `<light>${line(scene.setting.light, 160)}</light>` : '',
     scene.set ? `<venue_and_props>${line(scene.set, 600)}</venue_and_props>` : '',
     seen ? `<same_place_elsewhere>\n${seen}\n</same_place_elsewhere>` : '',
     scene.lyric ? `<words_under_it>${line(scene.lyric, 300)}</words_under_it>` : '',

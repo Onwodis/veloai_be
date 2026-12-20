@@ -110,6 +110,7 @@ export async function continueFrom(auth: AuthContext, workspaceId: string, proje
     UPDATE studio_scenes SET
       character_ids = ${source.characterIds}::uuid[], features_subject = true, lip_sync = true, mode = 'PERFORMANCE',
       costume = ${source.costume}, location = ${source.location}, time_of_day = ${source.timeOfDay}, venue_id = ${source.venueId ?? null},
+      setting = ${source.setting ? json(source.setting) : null}, ideas = NULL,
       photo_asset_ids = ${source.photoAssetIds}::uuid[], moves = ${json(source.moves ?? [])},
       description = ${description}, prompt = ${prompt.slice(0, 2000)}, updated_at = now()
     WHERE id = ${sceneId}`;

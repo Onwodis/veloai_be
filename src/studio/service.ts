@@ -44,7 +44,8 @@ import { store } from '../accessories/service.js';
 import { dressed } from '../accessories/use.js';
 import { FRAME_REFUSED } from './frameCheck.js';
 import { currentCheck, currentProposal, readyToFilm, splitAdvice } from '../musicvideo/shotSplit.js';
-import { reading } from '../musicvideo/scriptReading.js';
+import { reading, thinking } from '../musicvideo/scriptReading.js';
+import { momentOf, settingWords, staleIdeas, venueWords } from '../musicvideo/ideasPlan.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
@@ -279,6 +280,10 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         venueId: scene.venueId ?? null,
         location: scene.location ?? null,
         timeOfDay: scene.timeOfDay ?? null,
+        // Recommended venues, looks and costumes, what was picked for this scene only, and the scenes that run on with it.
+        setting: scene.setting ?? null,
+        ideas: scene.ideas || thinking.has(scene.id) ? { thinking: thinking.has(scene.id), stale: scene.ideas ? staleIdeas(scene.ideas, scene) : false, venues: scene.ideas?.venues ?? [], looks: scene.ideas?.looks ?? [], costumes: scene.ideas?.costumes ?? [] } : null,
+        moment: project.kind === 'MUSIC_VIDEO' ? momentOf(scenes, index).map((item) => item.id) : [],
         lyric: scene.lyric ?? null,
         transitionMode: scene.transitionMode ?? 'AI',
         subtitles: scene.subtitles ?? true,
@@ -939,7 +944,10 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
     const venuePhoto = venueSet?.photoAssetId ? byId.get(venueSet.photoAssetId)?.key : undefined;
     // The same place at this scene's own hour (the venue is described without one).
     const hour = scene.timeOfDay?.trim().slice(0, 30);
-    const venueText = venueSet ? `${venueSet.name}${hour ? `, ${hour}` : ''}${venueSet.description.trim() ? `: ${venueSet.description.trim()}` : ''}`.slice(0, 320) : undefined;
+    const venueText = venueSet ? venueWords(venueSet.name, hour, venueSet.description.trim(), scene.setting) : undefined;
+    // A place that is not a venue of the video still gets the light and the changes picked for the scene.
+    const own = !venueSet && scene.setting ? settingWords(scene.setting) : '';
+    const settingLine = own ? ` ${own.charAt(0).toUpperCase()}${own.slice(1)}.` : '';
     if (cast) {
       const ownPhoto = scene.photoAssetIds.map((id) => byId.get(id)?.key).find(Boolean);
       // Borrowed only when the keyframe model composes the cast into it (otherwise it would be the frame itself).
@@ -971,7 +979,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         musicVideo: true,
         description: withoutAt(scene.description),
         // The characters' moves, woven in as human performance direction.
-        prompt: withoutAt(withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference)) + propsLine(picks.props),
+        prompt: withoutAt(withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference)) + propsLine(picks.props) + settingLine,
         shot: scene.shot,
         // Played faster than it is filmed, a shot uses up more footage than its place on the timeline.
         durationSec: footageFor(scene),
@@ -1035,7 +1043,7 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
       kind: project.kind,
       aspect: project.aspect,
       description: withoutAt(replaceMe(scene.description)),
-      prompt: withoutAt(withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference)) + propsLine(picks.props) + (venueText ? ` Location: ${venueText}.` : ''),
+      prompt: withoutAt(withReference(withMoves(replaceMe(scene.prompt ?? scene.description), scene.moves), scene.reference)) + propsLine(picks.props) + (venueText ? ` Location: ${venueText}.` : settingLine),
       shot: scene.shot,
       durationSec: scene.durationSec,
       featuresSubject,

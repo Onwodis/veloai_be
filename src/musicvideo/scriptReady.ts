@@ -27,6 +27,8 @@ import { replaceWithParts } from './sceneTools.js';
 import { directorContext, load, touch } from './service.js';
 import { setRows, setsForScene, type SetRow } from './setPick.js';
 import { linkNewScenes } from './venuePlan.js';
+import { wornWords, type IdeaPerson } from './ideasPlan.js';
+import { recommendLater } from './ideas.js';
 import { store } from '../accessories/service.js';
 import type { Accessory } from '../accessories/types.js';
 import { checkBasis, currentCheck, readyToFilm, scriptBasis, type CheckedScene, type ScriptCheck, type ScriptIssue, type SplitState } from './shotSplit.js';
@@ -34,9 +36,11 @@ import { checkBasis, currentCheck, readyToFilm, scriptBasis, type CheckedScene, 
 const hasOverlay = (scene: SceneRow): boolean => Boolean((scene.edits as { overlay?: unknown } | null)?.overlay);
 
 /** A saved scene as the loop reads it. */
-function toLoop(scene: SceneRow, sets: readonly SetRow[], things: readonly Accessory[]): LoopScene {
+function toLoop(scene: SceneRow, sets: readonly SetRow[], things: readonly Accessory[], people: readonly IdeaPerson[]): LoopScene {
   const picks = setsForScene(scene, sets, things);
-  const set = [picks.venue ? `${picks.venue.name}: ${picks.venue.description}` : '', picks.props.length ? `props: ${picks.props.map((prop) => `${prop.name} (${prop.description})`).join('; ')}` : ''].filter(Boolean).join('; ');
+  const touched = scene.setting?.touch ? `in this scene: ${scene.setting.touch}` : '';
+  const worn = wornWords(scene, people);
+  const set = [touched, picks.venue ? `${picks.venue.name}: ${picks.venue.description}` : '', picks.props.length ? `props: ${picks.props.map((prop) => `${prop.name} (${prop.description})`).join('; ')}` : ''].filter(Boolean).join('; ');
   return {
     kind: scene.kind ?? 'STORY',
     title: scene.title ?? '',
@@ -56,6 +60,8 @@ function toLoop(scene: SceneRow, sets: readonly SetRow[], things: readonly Acces
     emotion: scene.emotion ?? null,
     intensity: scene.intensity ?? null,
     ...(set ? { set } : {}),
+    ...(worn ? { worn } : {}),
+    ...(scene.setting ? { setting: scene.setting } : {}),
     // Kept as one shot by the artist, shown over another scene, or re-creating a clip: never split.
     keepWhole: scene.split?.kept === scriptBasis(scene) || hasOverlay(scene) || Boolean(scene.reference),
   };
@@ -120,7 +126,7 @@ export async function settleScripts(workspaceId: string, projectId: string, scen
   await fillImpliedCast(projectId, only.map((index) => rows[index]!));
   const done = reading.start(only.map((index) => rows[index]!.id));
   try {
-    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things)), {
+    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things, context.characters)), {
       only,
       room: Math.max(0, settings.limits.maxScenes - rows.length),
       ...(options.rounds ? { rounds: options.rounds } : {}),
@@ -183,7 +189,9 @@ export function settleLater(workspaceId: string, projectId: string, sceneIds: re
   if (!sceneIds.length) return;
   void settleScripts(workspaceId, projectId, sceneIds, options)
     .catch((error: unknown) => logger.warn({ err: error, projectId }, 'script loop after writing failed (the scripts are read before filming instead)'))
-    .finally(() => publishProgress({ kind: 'studio', workspaceId, projectId, stage: 'STORY', status: 'DONE', progress: 100, detail: 'scripts read' }));
+    .finally(() => publishProgress({ kind: 'studio', workspaceId, projectId, stage: 'STORY', status: 'DONE', progress: 100, detail: 'scripts read' }))
+    // A scene just planned gets its venue, look and costume ideas too (ideas.ts; once, for exactly these scenes).
+    .then(() => (options.ownScripts ? recommendLater(workspaceId, projectId, { sceneIds }) : undefined));
 }
 
 /* ------------------------------------------------------------------ one scene, nothing changed on it */
@@ -210,7 +218,7 @@ export async function readScript(workspaceId: string, projectId: string, sceneId
   const done = reading.start([sceneId]);
   try {
     const [context, sets, things] = await Promise.all([directorContext(project, mv), setRows(projectId).catch(() => [] as SetRow[]), store(project.createdById)]);
-    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things)), { only: [index], room: 0 });
+    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things, context.characters)), { only: [index], room: 0 });
     const item = items.find((entry) => entry.from === index)!;
     if (item.result.verdict === 'UNREAD') return { scene, ready: false, unavailable: true, check: null, cached: false };
     const passed = item.result.verdict === 'READY';

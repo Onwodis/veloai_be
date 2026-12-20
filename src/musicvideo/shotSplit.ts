@@ -118,12 +118,18 @@ export interface CheckedScene {
   characterIds: readonly string[];
   costume?: string | null | undefined;
   location?: string | null | undefined;
+  timeOfDay?: string | null | undefined;
+  /** What the artist's picks add to this scene (ideasPlan.ts). */
+  setting?: { touch?: string; light?: string } | null | undefined;
   split?: SplitState | null | undefined;
 }
 
 /** What a check was made for: the words and everything the director judged them with (not the length: trimming a scene keeps its check). */
 export function checkBasis(scene: CheckedScene): string {
-  const text = [(scene.prompt ?? '').trim(), scene.description.trim(), scene.lipSync ? 'sings' : '', [...scene.characterIds].sort().join(','), (scene.costume ?? '').trim(), (scene.location ?? '').trim()].join('\u0000');
+  const text = [(scene.prompt ?? '').trim(), scene.description.trim(), scene.lipSync ? 'sings' : '', [...scene.characterIds].sort().join(','), (scene.costume ?? '').trim(), (scene.location ?? '').trim()]
+    // (Only when there is one, so scenes without picks keep the check they have.)
+    .concat(scene.setting?.touch || scene.setting?.light ? [scene.setting.touch ?? '', scene.setting.light ?? '', (scene.timeOfDay ?? '').trim()] : [])
+    .join('\u0000');
   let hash = 5381;
   for (let index = 0; index < text.length; index += 1) hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
   // The letter is the version of what a script is judged on: a new one means every script is read again (d: premium).

@@ -60,6 +60,9 @@ import { fitSceneSync } from './fitSync.js';
 import { fillGaps, writeLongScenes } from './covers.js';
 import { setViews } from './sets.js';
 import { setRows, venueForPlace } from './setPick.js';
+import { hasPickedLook, settingWords, wornWords, type IdeaPerson } from './ideasPlan.js';
+import { recommendLater } from './ideas.js';
+import { linkNewScenes } from './venuePlan.js';
 import { mine } from '../accessories/service.js';
 import { CATALOG } from '../accessories/catalog.js';
 
@@ -494,6 +497,8 @@ function runStoryJob(auth: AuthContext, workspaceId: string, projectId: string, 
       const result = await buildStoryboard(auth, workspaceId, projectId, sceneCount, (step, fraction) => save({ step, progress: Math.max(job.progress, Math.min(0.97, fraction)) }), job.free === true);
       const scenes = result.scenes.length;
       await save({ status: 'DONE', step: `${env.BOT_NAME} wrote ${scenes} scenes, each on its own part of the song.`, progress: 1, scenes, finishedAt: new Date().toISOString() });
+      // Every card gets its venue, look and costume ideas: after each place has been made a venue, so they build on it.
+      void linkNewScenes(workspaceId, projectId).then(() => recommendLater(workspaceId, projectId));
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 400);
       logger.error({ err: error, projectId }, 'writing the scenes failed');
@@ -603,10 +608,12 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
     await saveStoryJob(workspaceId, projectId, job).catch(() => undefined);
   };
   await save({});
+  let people: readonly IdeaPerson[] = [];
   void (async () => {
     try {
       const plans = await charged(auth, workspaceId, projectId, 'MV_STORYBOARD', free ? 0 : costs.mvStoryboard, `Music video · ${project.title.slice(0, 50)}: scripts rewritten`, async () => {
         const context = await directorContext(project, mv);
+        people = context.characters;
         return rewriteScenes(context, targets, (done, total) => save({ step: `Rewrote ${done} of ${total} scripts…`, progress: 0.1 + 0.55 * (done / total) }));
       });
       await save({ step: 'Saving the new scripts…', progress: 0.68 });
@@ -632,6 +639,7 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
             ...(plan.mode ? { mode: plan.mode as MvSceneInput['mode'] } : {}),
             ...(plan.emotion !== undefined ? { emotion: plan.emotion as MvSceneInput['emotion'] } : {}),
             ...(plan.intensity !== undefined ? { intensity: intensityLevel(plan.intensity) ?? 2 } : {}),
+            ...decided(scene, people).keep,
           },
           false,
         );
@@ -658,6 +666,7 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
         scenes: plans.size,
         finishedAt: new Date().toISOString(),
       });
+      recommendLater(workspaceId, projectId, { sceneIds: [...plans.keys()].flatMap((index) => (scenes[index] ? [scenes[index].id] : [])), all: true });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)).slice(0, 400);
       logger.error({ err: error, projectId }, 'regenerating scripts failed');
@@ -1437,6 +1446,18 @@ const slowMotionNote = (speed: string | undefined, lipSync: boolean): string =>
     ? ` Filmed in real slow motion on a high-speed camera (${speed === 'dramatic-slow' ? '120' : '96'} frames a second): one short action stretched smoothly over the whole shot, hair, fabric and water moving with real weight.`
     : '';
 
+/**
+ * What the artist picked for a scene (its place and light, people's looks) outlives a rewrite of its script:
+ * `keep` goes over the new plan, `notes` tells the writer, and the script loop makes the words agree.
+ */
+function decided(scene: SceneRow, people: readonly IdeaPerson[]): { keep: MvSceneInput; notes: string } {
+  const place = Boolean(scene.setting?.touch || scene.setting?.light);
+  const dressed = hasPickedLook(scene, people);
+  const keep: MvSceneInput = { ...(place ? { location: scene.location ?? '', timeOfDay: scene.timeOfDay ?? '', venueId: scene.venueId ?? null } : {}), ...(dressed ? { costume: scene.costume ?? '' } : {}) };
+  const notes = [place ? `Place: ${[scene.location, scene.timeOfDay, settingWords(scene.setting)].filter(Boolean).join(', ')}.` : '', dressed ? `Wardrobe: ${wornWords(scene, people)}.` : ''].filter(Boolean).join(' ');
+  return { keep, notes: notes ? `Already decided by the artist, write the scene for exactly this. ${notes}` : '' };
+}
+
 async function writeScene(projectId: string, sceneId: string, input: MvSceneInput, approved: boolean): Promise<void> {
   const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
   if (!scene) throw AppError.notFound('Scene');
@@ -1448,6 +1469,9 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
   // A rewritten place moves the scene out of a venue it no longer describes (and into the one it names).
   const moved = input.venueId === undefined && input.location !== undefined && input.location !== scene.location;
   const venueId = input.venueId !== undefined ? input.venueId : moved ? venueForPlace(input.location!, scene.venueId ?? null, await setRows(projectId).catch(() => [])) : (scene.venueId ?? null);
+  // What was picked for the old place or hour does not follow the scene to another one (ideasPlan.ts).
+  const sameTime = input.timeOfDay === undefined || input.timeOfDay.trim() === (scene.timeOfDay ?? '').trim();
+  const setting = !scene.setting || moved || venueId !== (scene.venueId ?? null) ? null : sameTime ? scene.setting : scene.setting.touch ? { touch: scene.setting.touch } : null;
   const lipSync = (input.mode ? input.mode === 'PERFORMANCE' : (input.lipSync ?? scene.lipSync)) && cast.length > 0;
   const mode = lipSync ? 'PERFORMANCE' : input.mode && input.mode !== 'PERFORMANCE' ? input.mode : scene.mode === 'PERFORMANCE' || !scene.mode ? (cast.length ? 'NARRATIVE' : 'BROLL') : scene.mode;
   await sql`
@@ -1457,7 +1481,7 @@ async function writeScene(projectId: string, sceneId: string, input: MvSceneInpu
       time_of_day = ${input.timeOfDay ?? scene.timeOfDay}, lyric = ${input.lyric ?? scene.lyric},
       emotion = ${input.emotion !== undefined ? input.emotion : (scene.emotion ?? null)}, intensity = ${intensityLevel(input.intensity ?? scene.intensity)},
       transition_mode = ${input.transitionMode ?? (input.transition ? 'MANUAL' : (scene.transitionMode ?? 'AI'))},
-      venue_id = ${venueId},
+      venue_id = ${venueId}, setting = ${setting ? json(setting) : null},
       approved_at = ${approved ? scene.approvedAt : null}, updated_at = now()
     WHERE id = ${sceneId}`;
 }
@@ -1585,8 +1609,9 @@ export async function expand(
   if (!scene) throw AppError.notFound('Scene');
   const context = await directorContext(project, mv);
   const { costs } = await getStudioSettings();
+  const picked = decided(scene, context.characters);
   const plan = await charged(auth, workspaceId, projectId, 'MV_SCENE', costs.mvScene, `Music video · ${project.title.slice(0, 50)}: scene ${scene.position + 1} plan`, () =>
-    expandScene(context, { kind: scene.kind, description: scene.description, notes }),
+    expandScene(context, { kind: scene.kind, description: scene.description, notes: [picked.notes, notes].filter(Boolean).join('\n') || undefined }),
   );
   await writeScene(
     projectId,
@@ -1608,6 +1633,7 @@ export async function expand(
       mode: plan.lipSync ? 'PERFORMANCE' : plan.mode === 'PERFORMANCE' ? 'NARRATIVE' : plan.mode,
       emotion: plan.lipSync ? plan.emotion : null,
       intensity: plan.intensity,
+      ...picked.keep,
     },
     false,
   );
