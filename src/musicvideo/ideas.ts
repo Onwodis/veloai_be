@@ -217,6 +217,8 @@ async function recommend(workspaceId: string, projectId: string, wanted: (scene:
     if (!result.made && lastError) throw lastError;
   } finally {
     done();
+    // The page polls for changes: the cards stop showing "designing" also when nothing more was saved.
+    await touch(projectId).catch(() => undefined);
   }
   logger.info({ projectId, ...result }, 'scene ideas made');
   return result;
@@ -388,7 +390,7 @@ export async function useTopIdeas(auth: AuthContext, workspaceId: string, projec
     picks.set(scene.id, {
       // What the artist already picked by hand here stays.
       // (A scene that has its venue keeps it: the pick is then what is done to that place.)
-      venue: scene.setting?.touch ? undefined : (venues.find((item) => item.venueId && item.venueId === scene.venueId) ?? venues[0]),
+      venue: scene.setting?.touch ? undefined : scene.venueId ? venues.find((item) => item.venueId === scene.venueId) : venues[0],
       look: scene.setting?.light ? undefined : looks[0],
       costumes: mine ? scene.characterIds.flatMap((id) => costumes.find((item) => item.characterId === id) ?? []) : [],
     });

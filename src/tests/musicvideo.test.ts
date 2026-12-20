@@ -10,6 +10,7 @@ import { feelingText } from '../musicvideo/cast.js';
 import { setsForScene, venueForPlace, type SetRow } from '../musicvideo/setPick.js';
 import { mergePlan } from '../musicvideo/venuePlan.js';
 import { planCover, type CoverScene } from '../musicvideo/coverPlan.js';
+import { cleanIdeas, holdTogether, momentOf, staleIdeas, venueWords, wear, wornWords, type IdeaScene, type RawIdeas, type SceneIdeas } from '../musicvideo/ideasPlan.js';
 import { gapsText } from '../musicvideo/covers.js';
 import { footageFor } from '../studio/service.js';
 import { conformImage } from '../studio/files.js';
@@ -560,5 +561,69 @@ describe('the first frame has the film\'s shape, with the head in it', () => {
       assert.match(productionDesign({ scene: 'They dance in the club.', look: 'glossy' }, short), /rich but real/);
       assert.match(productionDesign({ scene: 'They dance in the club.', look: 'natural' }, short), /^The set: the real place/);
     }
+  });
+});
+
+describe('venue, look and costume ideas', () => {
+  const card = (id: string, extra: Partial<IdeaScene> = {}): IdeaScene => ({ id, description: `scene ${id}`, location: 'Family compound', timeOfDay: 'dusk', venueId: 'v1', characterIds: ['A'], costume: null, ...extra });
+  const yard = { id: 'v1', name: 'Family compound', description: 'red earth yard, cracked cream walls, one mango tree' };
+  const tolu = { id: 'A', name: 'Tolu', costumes: [{ id: 'c1', name: 'White agbada', description: 'ivory aso oke agbada' }] };
+  const said = { why: 'the words', hook: 'the picture' };
+  const raw = (venue: string, look: string, costume: string, existing = -1): RawIdeas => ({
+    venues: [{ existing, name: venue, description: 'a place described at some length', touch: 'plastic chairs stacked by the wall', ...said }],
+    looks: [{ name: look, timeOfDay: 'dusk', light: 'one bulb over the door', grade: 'natural', ...said }],
+    costumes: [{ characterIndex: 0, look: '', name: costume, description: 'a plain brown shirt', palette: '', accessories: 'None', footwear: '', ...said }],
+  });
+
+  it('takes only real venues and people, and their own looks by name', () => {
+    const answer = raw('x', 'One bulb', 'white AGBADA', 0);
+    answer.venues.push({ existing: 7, name: '@Roof', description: 'short', touch: '', ...said }, { existing: -1, name: 'family compound', description: 'made again', touch: 'rain on the zinc', ...said });
+    answer.costumes.push({ ...answer.costumes[0]!, characterIndex: 4 }, { ...answer.costumes[0]!, name: 'Ada: brown; shirt' });
+    const ideas = cleanIdeas(answer, card('a'), [yard], [tolu]);
+    // (A new place without a description is dropped; the venue named again is the same venue, changed another way.)
+    assert.deepEqual(ideas.venues.map((item) => [item.venueId, item.description, item.touch]), [['v1', yard.description, 'plastic chairs stacked by the wall'], ['v1', yard.description, 'rain on the zinc']]);
+    assert.deepEqual(ideas.costumes.map((item) => [item.name, item.owned, item.description]), [['White agbada', true, 'ivory aso oke agbada'], ['Ada brown shirt', false, 'a plain brown shirt']]);
+    assert.equal(ideas.costumes[1]!.accessories, undefined);
+    assert.equal(ideas.looks[0]!.grade, null);
+  });
+
+  it('keeps one moment in one place, light and outfit, and lets a new place be new', () => {
+    const scenes = [card('a'), card('b'), card('c', { timeOfDay: 'night' }), card('d', { venueId: 'v2', location: 'Market' })];
+    const ideas = new Map<string, SceneIdeas>(scenes.map((scene, index) => [scene.id, cleanIdeas(raw(`Place ${index}`, `Look ${index}`, `Outfit ${index}`), scene, [yard], [tolu])]));
+    holdTogether(scenes, ideas);
+    const first = (id: string) => { const item = ideas.get(id)!; return [item.venues[0]!.name, item.looks[0]!.name, item.costumes[0]!.name]; };
+    assert.deepEqual(['a', 'b', 'c', 'd'].map(first), [['Place 0', 'Look 0', 'Outfit 0'], ['Place 0', 'Look 0', 'Outfit 0'], ['Place 0', 'Look 2', 'Outfit 0'], ['Place 3', 'Look 3', 'Outfit 3']]);
+    const ids = [...ideas.values()].flatMap((item) => [...item.venues, ...item.looks, ...item.costumes].map((one) => one.id));
+    assert.equal(new Set(ids).size, ids.length);
+  });
+
+  it('a pick reaches the scenes that run on in the same place, never a locked one', () => {
+    const scenes = [card('a'), card('b', { shotApprovedAt: new Date() }), card('c'), card('d', { venueId: null, location: 'the family compound' }), card('e', { venueId: 'v2' }), card('f')];
+    assert.deepEqual(momentOf(scenes, 2).map((scene) => scene.id), ['a', 'd']);
+    assert.deepEqual(momentOf(scenes, 5), []);
+  });
+
+  it('dresses one person and leaves everybody else and the @ pieces alone', () => {
+    const ada = { name: 'Ada', costumes: [{ id: 'x', name: 'Red gele', description: 'r' }] };
+    assert.equal(wear('Ada: Red gele; Tolu: White agbada; Tolu: @Cuban link chain', tolu, 'Brown shirt', false), 'Tolu: Brown shirt; Ada: Red gele; Tolu: @Cuban link chain');
+    assert.equal(wear('worn grey hoodie, jeans', tolu, 'White agbada', true), 'Tolu: White agbada');
+    assert.equal(wear(null, ada, 'Red gele', true), 'Ada: Red gele');
+    assert.match(wornWords({ costume: 'Tolu: White agbada', characterIds: ['A'] }, [tolu]), /Tolu wears ivory aso oke agbada/);
+  });
+
+  it('the venue stays the venue: the change for one scene is added to it, never cut off', () => {
+    const text = venueWords('Family compound', 'dusk', `${yard.description} ${'and more of it '.repeat(40)}`, { touch: 'rain on the zinc roof', light: 'one bulb over the door' });
+    assert.ok(text.length <= 320);
+    assert.match(text, /^Family compound, dusk: red earth yard, cracked cream walls/);
+    assert.match(text, /in this scene: rain on the zinc roof; light: one bulb over the door$/);
+    assert.equal(venueWords('Roof', undefined, 'low walls', null), 'Roof: low walls');
+  });
+
+  it('a pick sends the script back to the reader; a scene without picks keeps its check', () => {
+    const base = { prompt: 'p', description: 'd', lipSync: false, characterIds: ['A'], costume: 'c', location: 'l', timeOfDay: 'dusk' };
+    assert.equal(checkBasis(base), checkBasis({ ...base, timeOfDay: 'night', setting: null }));
+    assert.notEqual(checkBasis(base), checkBasis({ ...base, setting: { light: 'one bulb' } }));
+    assert.equal(staleIdeas({ about: 'Tolu kneels at the grave and sets down the plaque' }, { description: 'Tolu kneels by the grave, sets the plaque down slowly' }), false);
+    assert.equal(staleIdeas({ about: 'Tolu kneels at the grave and sets down the plaque' }, { description: 'A crowded market wakes before sunrise' }), true);
   });
 });
