@@ -69,7 +69,7 @@ export const DEFAULT_ECONOMICS: StudioEconomicsSettings = {
   usdToMinor: 155_000,
   targetMarginPercent: 60,
   providerUsd: {
-    keyframe: 0.04,
+    keyframe: 0.15,
     videoPerSecond: 0.28,
     lipSyncPerSecond: 0.05,
     upscalePerSecond: 0.08,

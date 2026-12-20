@@ -131,7 +131,8 @@ export type StudioSettings = z.infer<typeof studioSettingsSchema>;
 
 export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   models: {
-    keyframe: { endpoint: 'fal-ai/nano-banana/edit', durations: [], extra: { num_images: 1, output_format: 'png' }, enabled: true },
+    // The pro model holds a real face better; 2K costs the same as 1K.
+    keyframe: { endpoint: 'fal-ai/nano-banana-pro/edit', durations: [], extra: { num_images: 1, output_format: 'png', resolution: '2K' }, enabled: true },
     imageToVideo: { endpoint: 'fal-ai/kling-video/v2.1/master/image-to-video', durations: ['5', '10'], extra: { cfg_scale: 0.5 }, enabled: true },
     textToVideo: { endpoint: 'fal-ai/kling-video/v2.1/master/text-to-video', durations: ['5', '10'], extra: { cfg_scale: 0.5 }, enabled: true },
     // Kling O1: start frame as @Image1 + one @Element per character (frontal + 1-3 references), 7 images max.
