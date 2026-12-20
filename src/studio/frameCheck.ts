@@ -27,7 +27,7 @@ export const FRAME_REFUSED = 'The first frame does not look like';
 
 const score = z.number().describe('0-10. 8 = right, 6 = small differences, 3 = clearly wrong.');
 export const FrameSchema = z.object({
-  person: score.describe('0-10: would their own family say this is them? Judge face shape and fullness, age, nose, lips, eyes, skin tone, hairline, haircut and hair height, beard. With several people, the WORST match. When the script itself keeps the face out (hands, a back, a silhouette, a far figure), judge only what shows: build, skin tone, hair; never mark it down for the hidden face. 10 when nobody from the cast is in the photos.'),
+  person: score.describe('0-10: would their own family say this is them? Judge face shape and fullness, age, nose, lips, eyes, skin tone, hairline, haircut and hair height, beard. With several people, the WORST match. When the script itself keeps the face out (hands, a back, a silhouette, a far figure), judge only what shows: build, skin tone, hair; never mark it down for the hidden face. But when the script shows the person and their head or face is cut off by the edge of the picture, or missing: 0. 10 when nobody from the cast is in the photos.'),
   wardrobe: score.describe('0-10: garments, colours, materials and accessories as written, nothing missing, nothing added (earrings, earpieces, hats). 10 when no wardrobe is written.'),
   real: score.describe('0-10: passes for a photograph of real people in a real place: skin with pores, correct hands and limbs, physically possible objects and light. 3 = looks generated, waxy or rendered.'),
   scene: score.describe('0-10: shows the place, the people and the start of the action in the script; the right number of people; nothing important missing or invented.'),
@@ -46,7 +46,7 @@ export const frameHolds = (verdict: FrameVerdict, drawn = false): boolean => ver
 /** Pure: how good a frame is against another of the same shot (the face counts most). */
 export const frameRank = (verdict: FrameVerdict): number => verdict.person * 3 + verdict.wardrobe * 2 + verdict.real * 2 + verdict.scene;
 /** Pure: plainly somebody else. */
-export const strangerInFrame = (verdict: FrameVerdict): boolean => verdict.person <= 3;
+export const strangerInFrame = (verdict: FrameVerdict): boolean => verdict.person <= 4;
 
 /** Looks at one frame. Null when the AI does not answer (the take then goes on as before). */
 export async function checkFrame(file: string, spec: TakeSpec, people: { name: string; keys: string[] }[]): Promise<FrameVerdict | null> {

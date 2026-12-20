@@ -25,8 +25,9 @@ import { AppError } from '../utils/AppError.js';
 import { logger } from '../utils/logger.js';
 import { ENGINE_NAME, hideEngine } from '../utils/engineName.js';
 import { sceneStarts } from './assemble.js';
-import { clampText, grooveKind, lipSafeShot, LOOKS, SHOTS } from './cinema.js';
+import { ASPECTS, clampText, grooveKind, lipSafeShot, LOOKS, SHOTS } from './cinema.js';
 import { overlayOf, parseEdits, type ClipEdits } from './clipEdits.js';
+import { wrongShape } from './pictureShape.js';
 import { analyzeIdentity as runIdentity, planScenes } from './director.js';
 import * as fal from './fal.js';
 import { assemblyRunning, enqueueAssembly, enqueueTake, pauseInterruptedAssembly } from './queue.js';
@@ -751,6 +752,10 @@ export async function direct(auth: AuthContext, workspaceId: string, projectId: 
 
 /* ------------------------------------------------------------------ takes */
 
+/** The seconds to film for a scene: all of it, and more when it plays faster than it was filmed (never for singing, which plays at 1×). */
+export const footageFor = (scene: Pick<SceneRow, 'durationSec' | 'lipSync' | 'edits'>): number =>
+  scene.lipSync ? scene.durationSec : Math.min(Math.max(10, scene.durationSec), Math.round(scene.durationSec * Math.max(1, parseEdits(scene.edits).speed) * 100) / 100);
+
 /** The script loop's verdict for the card: passed, needs the artist, being read now, or never read. */
 function scriptCheckView(scene: SceneRow) {
   const check = currentCheck(scene);
@@ -968,7 +973,8 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         // The characters' moves, woven in as human performance direction.
         prompt: withoutAt(withReference(withMoves(scene.prompt ?? scene.description, scene.moves), scene.reference)) + propsLine(picks.props),
         shot: scene.shot,
-        durationSec: scene.durationSec,
+        // Played faster than it is filmed, a shot uses up more footage than its place on the timeline.
+        durationSec: footageFor(scene),
         featuresSubject: cast.referenceKeys.length > 0,
         lipSync: scene.lipSync && cast.referenceKeys.length > 0,
         style: cast.style ?? project.brief.style,
@@ -1067,7 +1073,15 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
         -- (A frame refused for showing somebody else is drawn again, never reused.)
         AND coalesce(error, '') NOT LIKE ${`${FRAME_REFUSED}%`}
       ORDER BY created_at DESC LIMIT 1`;
-    if (failed) savedFrames.set(item.scene.id, failed);
+    if (failed && !wrongShape(failed.outputs['KEYFRAME'], ASPECTS[project.aspect].model)) savedFrames.set(item.scene.id, failed);
+  }
+
+  // Slow motion the director asked for is filmed slow now: scenes planned to have normal footage slowed
+  // down (14 pictures a second: it stutters and drags) play at their real speed from this take on.
+  if (project.kind === 'MUSIC_VIDEO') {
+    await sql`
+      UPDATE studio_scenes SET edits = jsonb_set(edits, '{speed}', '1'::jsonb)
+      WHERE id = ANY(${specs.map((item) => item.scene.id)}::uuid[]) AND prompt LIKE '%Shot to be played in slow motion%' AND (edits ->> 'speed')::float IN (0.5, 0.6)`;
   }
 
   const { reservation } = await reserveTokens(auth, workspaceId, 'STUDIO_TAKES', total, { projectId, scenes: specs.length, takesPerScene });

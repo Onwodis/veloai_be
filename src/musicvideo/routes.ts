@@ -73,7 +73,7 @@ import * as sceneTools from './sceneTools.js';
 import * as sets from './sets.js';
 import { setVenueScenes, venuesFromScripts } from './venuePlan.js';
 import * as preflight from './preflight.js';
-import { fitSync } from './fitSync.js';
+import { closeGaps, fitSync } from './fitSync.js';
 import * as textCard from './textCard.js';
 import * as versions from './versions.js';
 import * as intake from './intake.js';
@@ -224,7 +224,7 @@ const sceneSchema = z.strictObject({
   prompt: text(2000).optional(),
   shot: z.enum(SHOT_IDS).optional(),
   transition: z.enum(TRANSITION_IDS).optional(),
-  durationSec: z.number().min(2).max(10).optional(),
+  durationSec: z.number().min(1).max(10).optional(),
   characterIds: z.array(uuid).max(8).optional(),
   costume: text(500).optional(),
   location: text(200).optional(),
@@ -1100,10 +1100,16 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/split/keep', validate({ param
   return { project: await sceneTools.keepOneShot(requireAuth(req), workspaceId, projectId, sceneId) };
 }));
 /* Fit to sync (fitSync.ts): lip-synced footage back on its words after scenes were trimmed or moved (one scene, or all). */
-const fitSyncSchema = z.strictObject({ sceneId: uuid.optional() });
+const fitSyncSchema = z.strictObject({ sceneId: uuid.optional(), fill: z.boolean().optional() });
 musicVideoRouter.post('/:projectId/sync/fit', validate({ params: projectParams, body: fitSyncSchema }), send(async (req, res) => {
   const { workspaceId, projectId } = p(res, projectParams);
-  return fitSync(requireAuth(req), workspaceId, projectId, validBody(req, fitSyncSchema).sceneId ?? null);
+  const body = validBody(req, fitSyncSchema);
+  return fitSync(requireAuth(req), workspaceId, projectId, body.sceneId ?? null, body.fill ?? false);
+}));
+/* Close the gaps (covers.ts): scenes longer than their footage get unused footage next to them, or a new scene card. Free. */
+musicVideoRouter.post('/:projectId/gaps/close', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return closeGaps(requireAuth(req), workspaceId, projectId);
 }));
 const tweakSchema = z.strictObject({
   instruction: text(600).min(4, { error: 'Describe what should change (an expression, a motion…)' }),

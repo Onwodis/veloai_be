@@ -107,7 +107,7 @@ export const REALISM =
 
 /** REALISM in brief, for singing shots (their lip-sync guidance takes most of the prompt). */
 export const REALISM_SINGING =
-  'Real live-action footage of real people, groomed for camera: skin with pores and small imperfections under professional make-up, moist eyes with real catchlights, flyaway hairs, real fabric; never smoothed, retouched or AI-looking.';
+  'Real live-action footage of real people: skin with pores, marks and a little sweat, moist eyes with real catchlights, flyaway hairs, real fabric that creases; never smoothed, retouched or AI-looking.';
 
 /**
  * Production value: what separates a premium music video from a phone clip, at every camera energy
@@ -115,8 +115,8 @@ export const REALISM_SINGING =
  * "AI cinematic" look, just a crew that knows its job.
  */
 export const PRODUCTION_VALUE =
-  'High-budget music-video production: cinema camera and primes, tack-sharp eyes, deep blacks, motivated light (a key that sculpts the face, a rim that separates it), ' +
-  'a composed frame with depth, a styling team’s polish (immaculate wardrobe, camera-ready hair and make-up, polished jewellery) and a rich, expensive grade.';
+  'High-budget music-video production: cinema camera and primes, sharp eyes, light from real sources that shapes the face and falls off naturally, a composed frame with depth, true colour; ' +
+  'the wardrobe is well chosen and worn, not pressed for a catalogue; hair and skin look as they do on a real night out. Never a beauty or fashion advert.';
 
 /**
  * Production design per place: what a top production designer builds there, so the background is
@@ -139,13 +139,26 @@ const SET_BY_PLACE: { test: RegExp; set: string }[] = [
 ];
 const DEFAULT_SET = 'a striking set with depth: foreground elements framing the people, a hero set piece in the midground, practical lights and rich textures receding into the background';
 
-/** The breathtaking (yet real) set for the place; `short`: the compact form for a crowded prompt. */
-export function productionDesign(input: Pick<PromptInput, 'scene' | 'place' | 'venue'>, short = false): string {
+/** Places and moments luxury has no business in, whatever the look. */
+const NO_LUXURY = /\b(?:grave\w*|cemetery|burial|funeral|mourn\w*|hospital|clinic|ward|maternity|slum|ghetto|prison|cell|mortuary|morgue|village|compound|poor|poverty|broke|bus ?(?:park|stop)|okada|keke|danfo|market|orphan\w*|accident)\b/;
+
+/**
+ * The set for the place; `short`: the compact form for a crowded prompt. The place is filmed as it is: what makes
+ * it look expensive is the frame, the depth and the light. Only the glossy look builds a rich set, and never where
+ * the story is poor, sick or grieving. (Every scene used to get one: flower arches and vintage cars in a village
+ * graveyard, marble and floor-to-ceiling windows in a family parlour. It looked like an advert, not a life.)
+ */
+export function productionDesign(input: Pick<PromptInput, 'scene' | 'place' | 'venue' | 'look'>, short = false): string {
   const text = `${input.venue ?? ''} ${input.place ?? ''} ${input.scene}`.toLowerCase();
+  if (input.look !== 'glossy' || NO_LUXURY.test(text)) {
+    return short
+      ? 'The set: the real place as people use it, worn surfaces and everyday things where they belong; something close in the foreground, life far behind.'
+      : 'The set: the real place as people use it, worn surfaces, everyday things where they belong, nothing dressed for a photo; a close foreground element, the people, and life going on far behind them.';
+  }
   const set = SET_BY_PLACE.find((item) => item.test.test(text))?.set ?? DEFAULT_SET;
   return short
-    ? `Production design: breathtaking yet real, ${set.split(', ').slice(0, 3).join(', ')}; nothing ordinary or cheap-looking.`
-    : `Production design: breathtaking yet real and physically built, ${set}; every prop high-end and art-directed, nothing ordinary or cheap-looking.`;
+    ? `A rich but real place: ${set.split(', ').slice(0, 2).join(', ')}; used by real people, never a showroom.`
+    : `A rich but real, physically built place: ${set}; it is lived in (glasses left on tables, scuffed floors, people passing), never a showroom.`;
 }
 
 /**
@@ -153,8 +166,8 @@ export function productionDesign(input: Pick<PromptInput, 'scene' | 'place' | 'v
  * when the prompt is long): real people and real skin, polished by a top crew and a styling team.
  */
 export const REAL_POLISH =
-  'Live-action footage by a top crew: cinema primes, tack-sharp eyes, deep blacks, motivated key and rim light, a rich grade; people groomed by a styling team (camera-ready hair and make-up, immaculate fitted wardrobe) ' +
-  'over real skin with pores and flyaway hairs, never airbrushed; a real location with depth.';
+  'Live-action footage by a top crew: cinema primes, sharp eyes, light from real sources with natural falloff, true colour with real blacks; people look like themselves on a good day: well dressed, ' +
+  'skin with pores, marks and shine, flyaway hairs, creased fabric, never airbrushed; a real, used location with depth.';
 
 /**
  * What makes a shot look expensive, in one line that is never trimmed. Measured on 22 real shots: the longer
@@ -163,8 +176,8 @@ export const REAL_POLISH =
  */
 export const expensiveLine = (input: Pick<PromptInput, 'look'>): string =>
   input.look === 'glossy'
-    ? 'Real camera footage of a glamorous big-budget shoot: bold composed frame, deep layers, real light on the people, deep blacks, true gleam on metal and fabric; nothing retouched.'
-    : 'Big-budget music video: bold composed frame, deep layers, real light sculpting the people, crisp texture, deep blacks, rich true colour, styled well-fitted wardrobe.';
+    ? 'Real camera footage of a big-budget shoot: bold composed frame, deep layers, real light with natural falloff, true colour; rich clothes as worn, nothing shining or posed.'
+    : 'Real camera footage from a big-budget shoot: bold composed frame, deep layers, real light shaping the people, true colour, clothes well chosen and worn; nothing glowing or posed.';
 
 /** Subtle head and body turns are where generated footage breaks: keep the anatomy solid through them. */
 export const STABILITY =
@@ -173,7 +186,7 @@ export const STABILITY =
 
 /** Live action only: everything that would make it look drawn, rendered or retouched. */
 const NEGATIVE_NOT_REAL =
-  'cgi, 3d render, video game, cartoon, anime, illustration, painting, plastic skin, waxy skin, airbrushed, over-smoothed, beauty filter, porcelain skin, perfect symmetrical face, glamour retouch, uncanny, ';
+  'cgi, 3d render, video game, cartoon, anime, illustration, painting, plastic skin, waxy skin, airbrushed, over-smoothed, beauty filter, porcelain skin, perfect symmetrical face, glamour retouch, beauty commercial, fashion advert, uncanny, ';
 /** Every look: the failure modes of generated video. */
 const NEGATIVE_ARTIFACTS =
   'distorted face, asymmetrical eyes, extra fingers, fused fingers, deformed hands, extra limbs, morphing, warping, melting, face smearing during head turn, warped profile, ' +
@@ -539,8 +552,8 @@ export function performancePrompt(input: PromptInput): string {
  * still: the gloss is in the lighting, styling and art direction, not in the skin.
  */
 export const GLOSSY =
-  'Realism first, glamour second: real footage of real people who happen to be somewhere luxurious (chrome, marble, sports cars, gold), jewel-tone key and rim light from practical sources, deep blacks, real highlights on jewellery, immaculate styling; ' +
-  'the gloss is in the set, the clothes and the light only: people still move, sweat, crease and react like people, skin keeps its pores, metal and glass show real reflections, dust and fingerprints.';
+  'Realism first, glamour second: real footage of real people who happen to be somewhere expensive. One or two luxurious things in the frame at most (the car, the watch, the marble), in the light that is really there, with fingerprints, dust and wear; ' +
+  'rich fabric and cut, but worn, creased and moving; people sweat, squint, fidget and react like people, skin keeps its pores; no posing, nothing gleaming for its own sake, no advert look.';
 
 /** The glossy first frame: said outright and never trimmed, because the video is filmed from this picture. */
 export const GLOSSY_STILL =
@@ -892,16 +905,19 @@ export function keyframePrompt(input: PromptInput): string {
     // The video keeps the first frame's orientation: faces toward the camera from the start.
     { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene, true) : '', keep: 0 },
     { text: drawn ? '' : backgroundStill(input), keep: 5 },
-    // The set is built to impress (never an ordinary room or street), and still real.
+    // The real place, used by real people (a rich one only with the glossy look).
     { text: drawn || input.venueFixed ? '' : productionDesign(input, Boolean(input.lipSync)), keep: 7 },
-    { text: `Frame for a ${input.aspect} aspect ratio.`, keep: 0 },
+    {
+      text: `Frame for a ${input.aspect} aspect ratio.${input.featuresSubject && input.shot !== 'extreme-close-up' ? ' The heads of the people the scene shows are whole inside the frame, with a little room above the hair.' : ''}`,
+      keep: 0,
+    },
     { text: input.look === 'glossy' && !drawn ? GLOSSY : '', keep: 2 },
     { text: lessonsLine(input.lessons), keep: 1 },
     {
       text: drawn
         ? 'The whole frame in that one consistent animated style (characters, sets and light alike), clean and polished, no text or logos.'
-        : 'A frame from a high-budget music video shot on location by a top crew: shaped, flattering key light with a rim, a rich cinematic grade with deep blacks, styled to perfection (camera-ready hair and make-up, pressed, fitted wardrobe, polished jewellery); tack-sharp eyes, real skin texture and flyaway hairs; no plastic retouching, no glow, no text or logos.',
-      // The glamour and polish of the whole frame: kept over the scenery when the prompt is long.
+        : 'A frame straight from a cinema camera on a real location, shot by a top crew: light from sources in the place with natural falloff, true colour, real lens depth; well-dressed people in clothes that crease and move; sharp eyes, skin with pores, marks and a little shine, flyaway hairs; not retouched, no glow, no advert or rendered look, no text or logos.',
+      // The camera and the light of the whole frame: kept over the scenery when the prompt is long.
       keep: drawn ? 0 : 6,
     },
   ]);

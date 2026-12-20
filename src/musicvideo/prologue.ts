@@ -36,6 +36,7 @@ import { animationRequest } from '../studio/videoModels.js';
 import { parse } from '../studio/director.js';
 import * as fal from '../studio/fal.js';
 import { conformImage, downloadUrl, thumbnail } from '../studio/files.js';
+import { HEADS, shapeFields } from '../studio/pictureShape.js';
 import { getStudioSettings, pickDuration } from '../studio/settings.js';
 import { json, sql } from '../studio/sql.js';
 import type { AssetRow } from '../studio/types.js';
@@ -956,12 +957,12 @@ async function runPrologue(
           await shotState(shot.id, { clip: 'frame' });
           await setProgress(projectId, `${label}: first frame (the cast locked to their photos)`, at(0.15));
           const references = people.flatMap((person) => person.referenceKeys.slice(0, people.length > 1 ? 2 : 4)).slice(0, 5);
-          const result = await run(models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt(input), image_urls: await Promise.all(references.map((key) => readUrl(key))) });
+          const result = await run(models.keyframe.endpoint, { ...models.keyframe.extra, prompt: keyframePrompt(input), image_urls: await Promise.all(references.map((key) => readUrl(key))), ...shapeFields(models.keyframe.endpoint, size.model) });
           await spend(costs.keyframe);
           const raw = join(dir, `frame-${index}-raw`);
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
           const framed = join(dir, `frame-${index}.png`);
-          await conformImage(raw, framed, size.width, size.height);
+          await conformImage(raw, framed, size.width, size.height, HEADS);
           // Only the engine reads it: removed as soon as the shot's video exists.
           frameKey = `${folder}/frames/${shot.id}-${randomUUID().slice(0, 6)}.png`;
           await uploadFile(frameKey, framed, 'image/png');

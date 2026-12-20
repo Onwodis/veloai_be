@@ -27,6 +27,7 @@ import { releaseSystem, reserveTokens, settleSystem } from '../services/token.se
 import { requireMembership } from '../services/workspace.service.js';
 import * as studio from '../studio/service.js';
 import { getStudioSettings } from '../studio/settings.js';
+import { parseEdits } from '../studio/clipEdits.js';
 import { json, sql } from '../studio/sql.js';
 import type { PerformanceEmotion } from '../studio/cinema.js';
 import type { AssetRow, ProjectRow, SceneRow, TakeReview, TakeRow } from '../studio/types.js';
@@ -56,6 +57,7 @@ import { lessonsForDirector } from '../studio/lessons.js';
 import { lyricsEdited, lyricVideoLook, lyricVideoStatus, videoLyrics } from './lyricVideo.js';
 import { queueLightCopy } from './lightSong.js';
 import { fitSceneSync } from './fitSync.js';
+import { fillGaps, writeLongScenes } from './covers.js';
 import { setViews } from './sets.js';
 import { setRows, venueForPlace } from './setPick.js';
 import { mine } from '../accessories/service.js';
@@ -1348,7 +1350,7 @@ export const SCENE_STAGES: Stage[] = ['SCENES', 'STORYBOARD', 'SHOOT'];
 const APPROVAL_STAGES: Stage[] = ['SCENES', 'DISCUSSION', 'STORYBOARD', 'SHOOT'];
 
 /** With auto-approve on, every scene that has a plan (prompt) is approved. */
-async function autoApprove(projectId: string): Promise<void> {
+export async function autoApprove(projectId: string): Promise<void> {
   await sql`
     UPDATE studio_scenes s SET approved_at = now()
     FROM mv_projects m
@@ -1410,8 +1412,12 @@ export async function addScene(auth: AuthContext, workspaceId: string, projectId
   return view(auth, workspaceId, projectId);
 }
 
-/** Playback speed in the edit for the director's speed choice (lip-synced shots always play at 1×). */
-const SPEED_OF: Record<string, number> = { normal: 1, 'slow-motion': 0.6, 'dramatic-slow': 0.5, fast: 1.25 };
+/**
+ * Playback speed in the edit for the director's speed choice (lip-synced shots always play at 1×). Slow
+ * motion is FILMED slow (slowMotionNote), never made by slowing normal footage down: at 0.6× a 24 fps shot
+ * shows 14 new pictures a second, which stutters and drags instead of looking like a high-speed camera.
+ */
+const SPEED_OF: Record<string, number> = { normal: 1, 'slow-motion': 1, 'dramatic-slow': 1, fast: 1.25 };
 
 /**
  * The director's speed effect: the scene plays at that speed in the edit (clip edits), unless the
@@ -1425,9 +1431,11 @@ async function applySpeedEffect(sceneId: string, speed: string | undefined, lipS
     WHERE id = ${sceneId} AND coalesce((edits ->> 'speed')::float, 1) IN (1, 0.6, 0.5, 1.25)`;
 }
 
-/** The prompt sentence that makes footage hold up when slowed. */
+/** The prompt sentence that has the shot filmed in slow motion. */
 const slowMotionNote = (speed: string | undefined, lipSync: boolean): string =>
-  !lipSync && (speed === 'slow-motion' || speed === 'dramatic-slow') ? ' Shot to be played in slow motion: smooth, continuous, unhurried motion, hair and fabric flowing, no sudden cuts within the shot.' : '';
+  !lipSync && (speed === 'slow-motion' || speed === 'dramatic-slow')
+    ? ` Filmed in real slow motion on a high-speed camera (${speed === 'dramatic-slow' ? '120' : '96'} frames a second): one short action stretched smoothly over the whole shot, hair, fabric and water moving with real weight.`
+    : '';
 
 async function writeScene(projectId: string, sceneId: string, input: MvSceneInput, approved: boolean): Promise<void> {
   const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
@@ -1861,15 +1869,20 @@ export async function buildStoryboard(
     board.scenes = read.map((item) => item.scene);
     for (const item of read) verdicts.set(item.scene, item.result);
     await onProgress?.(`Placing ${board.scenes.length} scenes on the song and saving them…`, 0.95);
-    if (songSeconds > 0) fitToSong(board.scenes, songSeconds, settings.limits.maxScenes);
+    const extra = songSeconds > 0 ? fitToSong(board.scenes, songSeconds, settings.limits.maxScenes) : new Set<object>();
     if (board.scenes.length < 2) throw new AppError(502, 'INTERNAL_ERROR', 'The director returned an incomplete storyboard. Try again.');
     // Lock to the song: cuts on bar lines, real words under each scene, lip sync only where someone sings.
     const song = await songContext(projectId).catch(() => null);
     const sang = board.scenes.map((scene) => scene.lipSync);
     if (song && (song.lines.length || song.analysis)) lockToSong(board.scenes, song);
     holdContinuity(board.scenes);
+    // The rest of a scene too long for one shot: a new moment each, never the same script carried on.
+    if (extra.size) {
+      await onProgress?.(`Writing ${extra.size} extra moment${extra.size === 1 ? '' : 's'} where a scene was longer than one shot…`, 0.955);
+      await writeLongScenes(context, board.scenes, extra);
+    }
     // Nobody sings there after all: the script written for a singer is corrected for a scene without one.
-    const changed = board.scenes.flatMap((scene, index) => (scene.lipSync !== sang[index] ? [index] : []));
+    const changed = board.scenes.flatMap((scene, index) => (scene.lipSync !== sang[index] || extra.has(scene) ? [index] : []));
     if (changed.length) {
       await onProgress?.(`Matching ${changed.length} script${changed.length === 1 ? '' : 's'} to the words really sung there…`, 0.96);
       const again = await runScriptLoop(context, board.scenes as (LoopScene & (typeof board.scenes)[number])[], { room: 0, only: changed, ownScripts: true, rounds: 2 });
@@ -1928,10 +1941,10 @@ function holdContinuity(scenes: { location: string; costume: string; characterId
 
 /**
  * Makes the storyboard cover the song, in step with it. Scene lengths are scaled to the song, then
- * every scene longer than one shot is split into consecutive parts of about 8 s: each part is the
- * same moment moving forward (same place, wardrobe and cast), and the song lock that follows gives
- * each part the words sung under it. Nothing is ever copied or marked "rework": if scenes still fall
- * short of the song (the scene cap), the longest story scenes are lengthened (filmed as extended shots).
+ * every scene longer than one shot keeps its script for its first part, and each further part of about
+ * 8 s is a scene of its own in the same place, wardrobe and cast: returned, so a new moment is written
+ * for each (covers.ts writeLongScenes). If scenes still fall short of the song (the scene cap), the
+ * shortest story scenes are lengthened (filmed as extended shots).
  */
 function fitToSong(
   scenes: {
@@ -1951,12 +1964,13 @@ function fitToSong(
   }[],
   songSeconds: number,
   maxScenes: number,
-): void {
-  if (scenes.length === 0) return;
+): Set<object> {
+  const extra = new Set<object>();
+  if (scenes.length === 0) return extra;
   const IDEAL = 8;
-  // Only a scene too long for one extended shot (> 30 s) is split; anything shorter stays one scene
-  // (filmed as an extended shot), so the board never shows look-alike "parts".
-  const SHOT_MAX = 30;
+  // One shot films up to 10 s. Anything longer used to be filmed as one script stretched over several
+  // clips, and the action repeated itself.
+  const SHOT_MAX = 10.5;
   const half = (value: number): number => Math.round(value * 2) / 2;
   // 1. Scale to the song (keeps the director's proportions).
   const total = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
@@ -1977,6 +1991,8 @@ function fitToSong(
       kind: part === 0 ? scene.kind : scene.kind === 'OUTRO' ? 'OUTRO' : 'STORY',
       durationSec: part === parts - 1 ? half(scene.durationSec - each * (parts - 1)) : each,
       characterIds: [...scene.characterIds],
+      // The written singer's script is for its first part; what follows is a cutaway nobody sings in.
+      lipSync: part === 0 && scene.lipSync,
       title: part === 0 ? scene.title : `${scene.title.slice(0, 70)} · ${part + 1}/${parts}`,
       description: part === 0 ? scene.description : `${scene.description} The moment moves on (part ${part + 1} of ${parts}): what happens follows the words heard here.`,
       prompt:
@@ -1988,6 +2004,7 @@ function fitToSong(
     if (scene.kind === 'OUTRO') pieces.forEach((piece, at) => (piece.kind = at === parts - 1 ? 'OUTRO' : 'STORY'));
     if (scene.kind === 'INTRO') pieces.forEach((piece, at) => (piece.kind = at === 0 ? 'INTRO' : 'STORY'));
     scenes.splice(index, 1, ...pieces);
+    for (const piece of pieces.slice(1)) extra.add(piece);
     index += parts - 1;
   }
 
@@ -2006,6 +2023,7 @@ function fitToSong(
     const longest = [...scenes].filter((scene) => scene.kind === 'STORY').sort((a, b) => b.durationSec - a.durationSec)[0];
     if (longest) longest.durationSec = Math.max(3, half(longest.durationSec - over));
   }
+  return extra;
 }
 
 /* ------------------------------------------------------------------ stage approval */
@@ -2789,6 +2807,16 @@ export async function onTakeFinished(takeId: string): Promise<void> {
     // A lip-synced take starts on its own words, wherever the scene sits now (an old trim-in from an
     // earlier take or a drag would otherwise put the new footage off its words).
     if (picked.length && take.spec.lipSync) await fitSceneSync(take.projectId, [take.sceneId]);
+    // A story scene filmed again was filmed for its whole length: the trim-in of the video it replaces would
+    // skip paid footage at its start and run out at its end, so only the footage to spare is left trimmed.
+    else if (picked.length && take.durationSec && take.spec.musicVideo) {
+      const [row] = await sql<{ durationSec: number; edits: unknown }[]>`SELECT duration_sec, edits FROM studio_scenes WHERE id = ${take.sceneId}`;
+      const edits = parseEdits(row?.edits);
+      const spare = Math.max(0, +(Number(take.durationSec) - Number(row?.durationSec ?? 0) * edits.speed - 0.04).toFixed(3));
+      if (row && edits.trimIn > spare) await sql`UPDATE studio_scenes SET edits = ${json({ ...edits, trimIn: spare })}, updated_at = now() WHERE id = ${take.sceneId}`;
+    }
+    // Footage that ends before its scene: closed with real footage or a new card, never looped or frozen.
+    if (picked.length && take.spec.musicVideo) await fillGaps(take.workspaceId, take.projectId, [take.sceneId]);
   }
   await advanceSequence(take.projectId, take).catch((error: unknown) => logger.error({ err: error, takeId }, 'generate-all step failed'));
   const [mv] = await sql<MvRow[]>`SELECT * FROM mv_projects WHERE project_id = ${take.projectId}`;

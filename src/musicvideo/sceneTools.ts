@@ -58,7 +58,7 @@ async function sceneOf(projectId: string, sceneId: string) {
 }
 
 /** Copies the scene row; returns the new id. `overrides` set columns on the copy. */
-async function copySceneRow(sceneId: string, overrides: Record<string, unknown> = {}): Promise<string> {
+export async function copySceneRow(sceneId: string, overrides: Record<string, unknown> = {}): Promise<string> {
   const list = await columns('studio_scenes', SKIP_SCENE);
   const kept = list.filter((name) => !(name in overrides));
   const [row] = await sql<{ id: string }[]>`
@@ -91,7 +91,7 @@ async function copyTake(workspaceId: string, projectId: string, takeId: string, 
   return newId;
 }
 
-async function placeAfter(projectId: string, newId: string, afterId: string): Promise<void> {
+export async function placeAfter(projectId: string, newId: string, afterId: string): Promise<void> {
   const order = (await sql<{ id: string }[]>`SELECT id FROM studio_scenes WHERE project_id = ${projectId} AND id <> ${newId} ORDER BY position`).map((row) => row.id);
   const at = order.indexOf(afterId);
   order.splice(at < 0 ? order.length : at + 1, 0, newId);

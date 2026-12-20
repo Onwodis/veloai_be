@@ -26,6 +26,7 @@ import { directPrompt } from '../studio/director.js';
 import * as fal from '../studio/fal.js';
 import { runResumable, type SavedFal } from '../studio/falRun.js';
 import { conformImage, downloadUrl, thumbnail } from '../studio/files.js';
+import { HEADS, shapeFields } from '../studio/pictureShape.js';
 import { getStudioSettings, pickDuration } from '../studio/settings.js';
 import { animationRequest } from '../studio/videoModels.js';
 import { json, sql, withSqlRetry } from '../studio/sql.js';
@@ -134,6 +135,7 @@ export async function runCreation(id: string): Promise<void> {
             ...models.imageEdit.extra,
             prompt: `Create a new photograph of the person shown in the reference images. Keep their exact face, skin tone, hairline, body frame, height and proportions; do not beautify, slim or age them. ${prompt} ${STILL_REALISM}`,
             image_urls: refs,
+            ...shapeFields(models.imageEdit.endpoint, ASPECTS[row.aspect].model),
           });
           await downloadUrl(fal.outputUrl(result, 'image'), raw);
         } else {
@@ -143,7 +145,7 @@ export async function runCreation(id: string): Promise<void> {
       }
       charge += costs.image;
       still = join(workDir, 'still.png');
-      if (row.mode === 'VIDEO') await conformImage(raw, still, ASPECTS[row.aspect].width, ASPECTS[row.aspect].height);
+      if (row.mode === 'VIDEO') await conformImage(raw, still, ASPECTS[row.aspect].width, ASPECTS[row.aspect].height, HEADS);
       else still = raw;
 
       if (row.mode !== 'VIDEO' && row.options.upscale && models.imageUpscale.enabled) {

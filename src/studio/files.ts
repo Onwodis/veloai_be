@@ -32,9 +32,12 @@ export async function downloadUrl(url: string, filePath: string): Promise<void> 
   });
 }
 
-/** Scales an image to cover width×height and centre-crops it (lanczos), as PNG. */
-export async function conformImage(input: string, output: string, width: number, height: number): Promise<void> {
-  await ffmpeg(['-i', input, '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height},setsar=1`, '-frames:v', '1', output]);
+/**
+ * Scales an image to cover width×height and crops it (lanczos), as PNG. `from`: where the crop sits in a picture
+ * that is too tall, 0 = its top, 0.5 = its middle (pictureShape.ts HEADS when people are in it).
+ */
+export async function conformImage(input: string, output: string, width: number, height: number, from = 0.5): Promise<void> {
+  await ffmpeg(['-i', input, '-vf', `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos,crop=${width}:${height}:(iw-ow)/2:(ih-oh)*${from},setsar=1`, '-frames:v', '1', output]);
 }
 
 /** JPEG poster from ~1 s into a clip (or the first frame of shorter clips). */

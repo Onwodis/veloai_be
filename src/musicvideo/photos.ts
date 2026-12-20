@@ -24,6 +24,7 @@ import { logger } from '../utils/logger.js';
 import { ASPECTS, keyframePrompt, type Shot } from '../studio/cinema.js';
 import * as fal from '../studio/fal.js';
 import { conformImage, downloadUrl } from '../studio/files.js';
+import { HEADS, shapeFields } from '../studio/pictureShape.js';
 import { getStudioSettings } from '../studio/settings.js';
 import { json, sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
@@ -154,13 +155,13 @@ async function runShoot(job: { ids: string[]; reservationId: string; workspaceId
       try {
         await sql`UPDATE mv_character_photos SET status = 'RUNNING' WHERE id = ${id}`;
         // A different seed per still, so a shoot gives real options.
-        const handle = await fal.submit(model.endpoint, { ...model.extra, prompt: job.prompt, image_urls: urls, seed: Math.floor(Math.random() * 2 ** 31) + index });
+        const handle = await fal.submit(model.endpoint, { ...model.extra, prompt: job.prompt, image_urls: urls, ...shapeFields(model.endpoint, size.model), seed: Math.floor(Math.random() * 2 ** 31) + index });
         const result = await fal.wait(handle);
         await sql`UPDATE mv_character_photos SET fal_result = ${json(result)} WHERE id = ${id}`;
         const raw = join(workDir, `${id}-raw`);
         const framed = join(workDir, `${id}.png`);
         await downloadUrl(fal.outputUrl(result, 'image'), raw);
-        await conformImage(raw, framed, size.width, size.height);
+        await conformImage(raw, framed, size.width, size.height, HEADS);
         const key = `${keys.studio(job.workspaceId, job.projectId)}/characters/photos/${id}-${randomUUID().slice(0, 8)}.png`;
         await uploadFile(key, framed, 'image/png');
         await sql`UPDATE mv_character_photos SET status = 'READY', image_key = ${key}, finished_at = now() WHERE id = ${id}`;

@@ -30,6 +30,7 @@ import * as fal from './fal.js';
 import { bestFrame, checkFrame, FRAME_REFUSED, strangerInFrame } from './frameCheck.js';
 import { frameReferences, frameRoom } from './frameReferences.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
+import { HEADS, shapeFields, wrongShape } from './pictureShape.js';
 import { isReactLipSync, lipSyncInput, muxMaster, REACT_MAX_SECONDS, vocalSlice, vocalStem } from './lipsync.js';
 import { getStudioSettings, pickDuration, type StudioModel, type StudioSettings } from './settings.js';
 import { json, sql, withSqlRetry } from './sql.js';
@@ -385,6 +386,12 @@ export async function runTake(takeId: string): Promise<void> {
   try {
     /* KEYFRAME ---------------------------------------------------------- */
     let frameKey = take.keyframeKey;
+    // A first frame saved in the wrong shape (its head cut off to fit the film) is made again, never filmed.
+    if (!spec.edit && wrongShape(take.outputs?.['KEYFRAME'], size.model) && !take.outputs?.['ANIMATING'] && !take.outputs?.['PERFORMANCE']) {
+      take.outputs = Object.fromEntries(Object.entries(take.outputs ?? {}).filter(([stage]) => !stage.startsWith('KEYFRAME')));
+      await set({ outputs: json(take.outputs), keyframeKey: null });
+      frameKey = null;
+    }
     // A first frame made by the keyframe model on an earlier (failed, never charged) attempt is
     // reused, not made again: it is charged once, when this take finishes.
     let usedKeyframeModel = Boolean(frameKey && take.outputs?.['KEYFRAME']);
@@ -392,7 +399,9 @@ export async function runTake(takeId: string): Promise<void> {
       const useIdentity = spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
       if (useIdentity || spec.sceneKey) {
         await enter('KEYFRAME');
-        let raw = join(workDir, 'frame-raw');
+        const raw = join(workDir, 'frame-raw');
+        /** The finished picture, already in the film's shape. */
+        let made: string | null = null;
         let refused: string | null = null;
         if (useIdentity && spec.likeness && !spec.sceneKey && models.likenessImage.enabled) {
           // The creator's trained identity model renders them exactly; conformed to the aspect below.
@@ -418,9 +427,12 @@ export async function runTake(takeId: string): Promise<void> {
                 ...models.keyframe.extra,
                 prompt: keyframePrompt({ ...promptInput, referenceGuide: references.guide, corrections }),
                 image_urls: urls,
+                ...shapeFields(models.keyframe.endpoint, size.model),
               });
-              const file = `${raw}-${attempt}`;
-              await downloadUrl(fal.outputUrl(result, 'image'), file);
+              await downloadUrl(fal.outputUrl(result, 'image'), `${raw}-${attempt}`);
+              // Fitted to the film first: what is checked is exactly what is filmed.
+              const file = join(workDir, `frame-${attempt}.png`);
+              await conformImage(`${raw}-${attempt}`, file, size.width, size.height, HEADS);
               return file;
             },
             look: async (file) => {
@@ -430,7 +442,7 @@ export async function runTake(takeId: string): Promise<void> {
             drawn: Boolean(spec.visual && spec.visual !== 'human'),
             stopped: (error) => error instanceof Canceled,
           });
-          raw = frame.file;
+          made = frame.file;
           if (frame.verdict) {
             engines.push(`first frame checked: face ${frame.verdict.person}/10, outfit ${frame.verdict.wardrobe}/10, real ${frame.verdict.real}/10${frame.made > 1 ? ` (best of ${frame.made})` : ''}`);
             // Everything after this frame costs the whole take: somebody else's face is never filmed on the artist's tokens.
@@ -440,8 +452,9 @@ export async function runTake(takeId: string): Promise<void> {
         } else {
           await downloadToFile(spec.sceneKey!, raw);
         }
-        const framed = join(workDir, 'frame.png');
-        await conformImage(raw, framed, size.width, size.height);
+        const framed = made ?? join(workDir, 'frame.png');
+        // (A photo the artist gave for a scene with people in it keeps their heads too.)
+        if (!made) await conformImage(raw, framed, size.width, size.height, spec.featuresSubject ? HEADS : 0.5);
         frameKey = keys.studioTake(take.workspaceId, take.projectId, takeId, usedKeyframeModel ? 'keyframe.png' : 'frame.png');
         await uploadFile(frameKey, framed, 'image/png');
         await set({ keyframeKey: frameKey });
@@ -644,7 +657,7 @@ export async function runTake(takeId: string): Promise<void> {
         const locked = extendModel === models.referenceVideo && Boolean(spec.identityElements?.length);
         if (locked) engines.push('continuations identity-locked (the same reference photos in every part)');
         const continuation =
-          ' This shot continues from the given frame with no cut: the same people in the same clothes, the same place and light, the camera keeps moving the same way; the action carries on naturally.';
+          ' This shot continues from the given frame with no cut: the same people in the same clothes, the same place and light, the camera keeps moving the same way. The action described above has ALREADY happened: show only what follows from it, never the same gesture or move again.';
         const negative = negativePrompt(promptInput.lipSync ?? false, { energy: spec.energy, visual: spec.visual, subject: promptInput.featuresSubject, scene: promptInput.scene, look: spec.look, asked: `${promptInput.wardrobe ?? ''} ${promptInput.identity ?? ''}`, castPhotos: promptInput.castPhotos });
         for (let index = 1; index < plan.length && spec.durationSec - covered > 1; index += 1) {
           const lastFrame = join(workDir, `last-${index}.png`);

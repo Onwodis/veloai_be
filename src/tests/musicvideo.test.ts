@@ -9,19 +9,24 @@ import { accessoriesIn, dressed, inFinish, spellOut } from '../accessories/use.j
 import { feelingText } from '../musicvideo/cast.js';
 import { setsForScene, venueForPlace, type SetRow } from '../musicvideo/setPick.js';
 import { mergePlan } from '../musicvideo/venuePlan.js';
+import { planCover, type CoverScene } from '../musicvideo/coverPlan.js';
+import { gapsText } from '../musicvideo/covers.js';
+import { footageFor } from '../studio/service.js';
+import { conformImage } from '../studio/files.js';
+import { HEADS, shapeFields, wrongShape } from '../studio/pictureShape.js';
 import { bestFrame, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
 import { lightKeyOf, lightState } from '../studio/lightTakes.js';
 import { frameReferences } from '../studio/frameReferences.js';
 import { GLOSSY_STILL } from '../studio/cinema.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { absentCast, artistAbsent, impliedCast } from '../musicvideo/impliedCast.js';
 import { mentioned, withoutAt } from '../musicvideo/setPick.js';
 import { sceneStarts } from '../studio/assemble.js';
-import { expensiveLine, adornmentAsked, GLOSSY, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, realLife, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
+import { expensiveLine, adornmentAsked, GLOSSY, productionDesign, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, realLife, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
 import { partsThatFit, passes, runScriptLoop, samePlace, shareSeconds, whatFits, type LoopScene, type Review } from '../musicvideo/scriptLoop.js';
 import { checkBasis, currentCheck, readyToFilm, splitAdvice, type ScriptCheck } from '../musicvideo/shotSplit.js';
 import type { DirectorContext } from '../musicvideo/director.js';
@@ -101,12 +106,12 @@ describe('prompts fit and keep what matters', () => {
   it('first frame: within budget, identity, wardrobe, polish and set kept', () => {
     const text = keyframePrompt(base);
     assert.ok(text.length <= PROMPT_BUDGET, `${text.length} chars`);
-    for (const must of [/Fixed traits/, /Wardrobe, exactly as written/, /top crew/, /Production design/]) assert.match(text, must);
+    for (const must of [/Fixed traits/, /Wardrobe, exactly as written/, /top crew/, /The set: the real place/]) assert.match(text, must);
   });
   it('motion: within budget, wardrobe, movement and polish kept', () => {
     const text = motionPrompt(base);
     assert.ok(text.length <= PROMPT_BUDGET, `${text.length} chars`);
-    for (const must of [/Same wardrobe/, /A real person caught on camera, at real-time speed/, /styling team/]) assert.match(text, must);
+    for (const must of [/Same wardrobe/, /A real person caught on camera, at real-time speed/, /look like themselves/]) assert.match(text, must);
   });
 });
 
@@ -363,7 +368,7 @@ describe('glamour never costs realism', () => {
     for (const write of [keyframePrompt, motionPrompt]) {
       const text = write({ ...base, venue, venueFixed: true });
       assert.match(text, /red earth yard/);
-      assert.doesNotMatch(text, /Production design:/);
+      assert.doesNotMatch(text, /The set:|rich but real/);
     }
   });
   it('a story shot carries the person’s own way of feeling, without mouth shapes', () => {
@@ -450,5 +455,110 @@ describe('light playback copies', () => {
     assert.equal(lightState(key, lightKeyOf('other.mp4')).pending, true);
     assert.deepEqual(lightState(key, `${key}.light.failed`), { key: null, pending: false });
     assert.deepEqual(lightState(null, null), { key: null, pending: false });
+  });
+});
+
+describe('scenes longer than their footage (coverPlan)', () => {
+  const scene = (id: string, lengthSec: number, takeSec: number | null, extra: Partial<CoverScene> = {}): CoverScene => ({ id, lengthSec, takeSec, trimIn: 0, speed: 1, sung: false, locked: false, ...extra });
+  /** The whole video's length after the plan: the song never moves. */
+  const total = (input: CoverScene[], plan: ReturnType<typeof planCover>): number =>
+    +(input.reduce((sum, item) => sum + (plan.changes.find((change) => change.id === item.id)?.lengthSec ?? item.lengthSec), 0) + plan.covers.reduce((sum, cover) => sum + cover.seconds, 0)).toFixed(2);
+
+  it('leaves scenes with enough footage alone, and a last frame held for a moment', () => {
+    const plan = planCover([scene('a', 5, 5.5), scene('b', 5, 4.9), scene('c', 6, null)]);
+    assert.deepEqual([plan.changes, plan.covers, plan.short], [[], [], []]);
+  });
+  it('brings the next shot in earlier when it has unused footage, and keeps a singer on the words', () => {
+    const input = [scene('a', 6.7, 4), scene('b', 4, 8, { trimIn: 3, sung: true })];
+    const plan = planCover(input);
+    assert.equal(plan.covers.length, 0);
+    const b = plan.changes.find((change) => change.id === 'b')!;
+    // The footage starts as much earlier as the scene does: every word stays where it was.
+    assert.ok(Math.abs(3 - b.trimIn - (b.lengthSec - 4)) < 0.011);
+    assert.equal(total(input, plan), 10.7);
+  });
+  it('never takes the end of a sung shot: it would leave its words', () => {
+    const plan = planCover([scene('a', 6.7, 4), scene('b', 4, 10, { sung: true })]);
+    assert.equal(plan.covers.length, 1);
+  });
+  it('cuts to a new card on a beat, and the song does not move', () => {
+    const input = [scene('a', 5, 5.5), scene('b', 6.9, 7, { trimIn: 2.661, sung: true }), scene('c', 6, 6.1, { sung: true })];
+    const plan = planCover(input, [5, 7, 9, 11]);
+    assert.deepEqual(plan.covers.map((cover) => [cover.afterId, cover.at]), [['b', 9]]);
+    assert.equal(total(input, plan), 17.9);
+  });
+  it('real board: the four scenes that looped are all solved without stretching anything', () => {
+    const input = [scene('8', 6.7, 4), scene('9', 6.9, 7.04, { sung: true }), scene('10', 2.1, 5, { trimIn: 0.3 }), scene('11', 3.4, 4.04, { trimIn: 2.661, sung: true }), scene('12', 6.9, 10), scene('13', 3.5, 4, { sung: true }), scene('14', 3.4, 4.04, { trimIn: 2.661, sung: true }), scene('15', 6.9, 7, { trimIn: 2.661, sung: true }), scene('16', 3.4, null)];
+    const plan = planCover(input);
+    assert.deepEqual(plan.short.map((item) => [item.id, item.by]), [['8', 'cover'], ['11', 'borrow'], ['14', 'borrow'], ['15', 'cover']]);
+    assert.equal(total(input, plan), +input.reduce((sum, item) => sum + item.lengthSec, 0).toFixed(2));
+    const after = input.map((item) => ({ ...item, ...plan.changes.find((change) => change.id === item.id) }));
+    assert.equal(planCover(after).short.length, 0);
+  });
+  it('a shot with nothing usable left is filmed again, and an approved one is never changed for a neighbour', () => {
+    assert.deepEqual(planCover([scene('a', 3, 4, { trimIn: 3.8, sung: true })]).short.map((item) => item.by), ['refilm']);
+    const plan = planCover([scene('a', 6, 4), scene('b', 4, 9, { trimIn: 3, locked: true })]);
+    assert.ok(!plan.changes.some((change) => change.id === 'b'));
+    assert.equal(plan.covers.length, 1);
+  });
+  it('a long gap becomes several moments', () => {
+    const plan = planCover([scene('a', 24, 6)]);
+    assert.equal(plan.covers.length, 3);
+    assert.ok(plan.covers.every((cover) => cover.seconds <= 8 && cover.seconds >= 1.5));
+  });
+  it('films enough for a shot that plays fast, and says what happened', () => {
+    assert.equal(footageFor({ durationSec: 4, lipSync: false, edits: { speed: 1.5 } }), 6);
+    assert.equal(footageFor({ durationSec: 4, lipSync: true, edits: { speed: 1.5 } }), 4);
+    assert.equal(footageFor({ durationSec: 4, lipSync: false, edits: { speed: 0.5 } }), 4);
+    assert.match(gapsText({ borrowed: [], grown: [], covered: [8], cards: 1, refilm: [], full: [] }), /^1 new scene card after scene 8/);
+    assert.equal(gapsText({ borrowed: [], grown: [], covered: [], cards: 0, refilm: [], full: [] }), '');
+  });
+});
+
+describe('the first frame has the film\'s shape, with the head in it', () => {
+  it('asks every family of image models for the shape, in its own words', () => {
+    assert.deepEqual(shapeFields('fal-ai/nano-banana/edit', '16:9'), { aspect_ratio: '16:9' });
+    assert.deepEqual(shapeFields('fal-ai/nano-banana-pro/edit', '9:16'), { aspect_ratio: '9:16' });
+    assert.deepEqual(shapeFields('fal-ai/bytedance/seedream/v4/edit', '16:9'), { image_size: 'landscape_16_9' });
+    assert.deepEqual(shapeFields('fal-ai/gpt-image-1.5/edit', '1:1'), { image_size: '1024x1024' });
+    assert.deepEqual(shapeFields('someone/unknown', '16:9'), {});
+  });
+  it('never films a saved frame of another shape', () => {
+    const result = (width: number, height: number) => ({ images: [{ width, height }] });
+    assert.equal(wrongShape(result(768, 1344), '16:9'), true);
+    assert.equal(wrongShape(result(992, 1056), '16:9'), true);
+    assert.equal(wrongShape(result(1344, 768), '16:9'), false);
+    assert.equal(wrongShape(result(768, 1344), '9:16'), false);
+    assert.equal(wrongShape({ images: [{ url: 'x' }] }, '16:9'), false);
+    assert.equal(wrongShape(undefined, '16:9'), false);
+  });
+  it('a tall picture that still comes back keeps its top (the heads), not its middle', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'shape-'));
+    try {
+      const tall = join(dir, 'tall.png');
+      // Red from 8% to 22% of the height: where the head is in a full-length picture.
+      await ffmpeg(['-y', '-f', 'lavfi', '-i', 'color=c=blue:s=768x1344', '-vf', 'drawbox=x=0:y=108:w=768:h=188:color=red:t=fill', '-frames:v', '1', tall]);
+      const red = async (from: number): Promise<number> => {
+        const out = join(dir, `${from}.png`);
+        await conformImage(tall, out, 1920, 1080, from);
+        const raw = join(dir, `${from}.rgb`);
+        await ffmpeg(['-y', '-i', out, '-vf', 'scale=1:108', '-f', 'rawvideo', '-pix_fmt', 'rgb24', raw]);
+        const bytes = await readFile(raw);
+        return Array.from({ length: 108 }, (_, row) => bytes[row * 3]!).filter((value) => value > 128).length;
+      };
+      assert.ok((await red(HEADS)) >= 40);
+      assert.equal(await red(0.5), 0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('asks for whole heads, and puts no luxury into a poor or grieving place', () => {
+    const base = { aspect: '16:9', shot: 'medium', scene: 'He stands at the grave in the village cemetery.', featuresSubject: true, look: 'glossy' } as unknown as PromptInput;
+    assert.match(keyframePrompt(base), /heads of the people the scene shows are whole inside the frame/);
+    for (const short of [true, false]) {
+      assert.match(productionDesign({ scene: base.scene, look: 'glossy' }, short), /^The set: the real place/);
+      assert.match(productionDesign({ scene: 'They dance in the club.', look: 'glossy' }, short), /rich but real/);
+      assert.match(productionDesign({ scene: 'They dance in the club.', look: 'natural' }, short), /^The set: the real place/);
+    }
   });
 });

@@ -137,7 +137,7 @@ export function contextText(context: DirectorContext): string {
       : '',
     ATTENTION,
     context.look === 'glossy'
-      ? `<look>Realism first, glamour second: every frame must pass for real camera footage of a real shoot; when the two pull apart, drop the glamour. Within that, glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, swagger in every performance. Extreme realism still comes first: the gloss is in the art direction, lighting and styling only; people move, gesture and react like real people caught on camera (weight, breath, small unplanned gestures, real-time speed), never posing like mannequins, gliding or in slow motion unless the artist asks, and the background is full of real people busy with their own lives. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
+      ? `<look>Realism first, glamour second: every frame must pass for real camera footage of a real shoot; when the two pull apart, drop the glamour. Within that, a high-budget hip-hop / R&B video about people who have money: where the story has room for it, a rich place and one or two luxurious things in a frame (a car, a watch, a marble wall), never a pile of them, filmed plainly in the light that is there. Most scenes are ordinary life, filmed beautifully; scenes of grief, illness, poverty or childhood hold no luxury at all. The gloss is in the place, the clothes and the light only; people move, gesture and react like real people caught on camera (weight, breath, small unplanned gestures, real-time speed), never posing like mannequins, gliding or in slow motion unless the artist asks, and the background is full of real people busy with their own lives. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, dressed up only by wardrobe; sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
       : '',
     context.place
       ? `<cast_and_place>${context.place}. Every scene is set here and its supporting cast, extras and crowd follow this mix; characters cast from photos keep their own looks. Write locations, extras and wardrobe that are true to this place.</cast_and_place>`
@@ -533,6 +533,80 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
 }
 
 const clampDuration = (value: number): number => Math.min(10, Math.max(3, Math.round(value * 2) / 2));
+
+/* ------------------------------------------------------------------ extra moments (cutaways) */
+
+/** A hole on the timeline between two shots, as the writer sees it. */
+export interface CoverSlot {
+  seconds: number;
+  /** What one shot of that length can hold (scriptLoop.ts whatFits). */
+  fits: string;
+  /** The words sung under it. */
+  words: string;
+  before: { description: string; prompt: string | null; shot: string };
+  after: { description: string; shot: string } | null;
+  location: string;
+  timeOfDay: string;
+  costume: string;
+  /** The people of the scene before it. */
+  characterIds: string[];
+}
+
+const CoverSchema = z.object({
+  moments: z.array(
+    z.object({
+      index: z.number().int().describe('The H number of the hole'),
+      title: z.string().describe('2-4 words'),
+      subtitle: z.string().describe('A few words'),
+      description: z.string().describe('What we see, 1-2 plain sentences'),
+      prompt: z.string().describe('The shot, as a camera operator describes real footage: the action, the gesture, the background life, the light, the camera move. Present tense, at most 700 characters.'),
+      shot: z.enum(SHOT_IDS),
+      mode: z.enum(['NARRATIVE', 'BROLL']),
+      characterIndexes: z.array(z.number().int()).describe('C numbers of the people seen; empty for a detail, a place or a crowd'),
+    }),
+  ),
+});
+export type CoverMoment = Omit<z.infer<typeof CoverSchema>['moments'][number], 'characterIndexes'> & { characterIds: string[] };
+
+/**
+ * The shots an editor cuts to when a take ends before its part of the song does: one new moment per hole,
+ * never the shot before it again. Nobody sings in them (the lips on screen always have real footage).
+ */
+export async function writeCovers(context: DirectorContext, board: readonly string[], slots: readonly CoverSlot[]): Promise<(CoverMoment | null)[]> {
+  const nameOf = (id: string): string => {
+    const index = context.characters.findIndex((character) => character.id === id);
+    return index < 0 ? '' : `C${index} ${context.characters[index]!.name}`;
+  };
+  const holes = slots
+    .map(
+      (slot, index) =>
+        `<hole n="H${index}" seconds="${slot.seconds}" holds="${slot.fits}">\n<shot_before shot="${slot.before.shot}">${slot.before.description.slice(0, 300)} ${(slot.before.prompt ?? '').slice(0, 500)}</shot_before>\n` +
+        `<shot_after>${slot.after ? `${slot.after.shot}: ${slot.after.description.slice(0, 300)}` : 'the video ends'}</shot_after>\n<words_under_it>${slot.words.slice(0, 300) || '(music only)'}</words_under_it>\n` +
+        `<place>${[slot.location, slot.timeOfDay].filter(Boolean).join(', ')}</place>\n<wardrobe>${slot.costume.slice(0, 400)}</wardrobe>\n<people_there>${slot.characterIds.map(nameOf).filter(Boolean).join(', ') || 'nobody from the cast'}</people_there>\n</hole>`,
+    )
+    .join('\n');
+  const { data } = await parse(
+    'music-video',
+    CoverSchema,
+    'You are the editor and director of a music video. Some shots end before their part of the song does. You never repeat a shot, slow it down or hold its last frame: you cut away to a NEW moment that was clearly planned from the start. ' +
+      'Write one such moment for every hole.\n' +
+      'It lives in the same place, hour, light and wardrobe as the shot before it and adds something the viewer has not seen: what the words under it are really about, a telling detail, a reaction, someone else in the place, what happens just outside the frame. ' +
+      'It must not look like the shot before it, the shot after it, or any scene on the board: another subject, size and angle. ' +
+      'Nobody sings or mouths words in it. When the lead is in it they are doing something, seen from the side, from behind or from a distance, or only their hands or the thing they touch. Under 3 seconds choose a detail, a place or a reaction rather than the lead\'s face. ' +
+      'One action, already under way in the first frame, no bigger than what `holds` says. It looks like real footage from an expensive shoot: real weight, real light, a background with its own life. Never add a place, person or prop the story does not have. ' +
+      `${RULES} ${shotGuide}`,
+    [{ type: 'text', text: `${contextText({ ...context, scenes: [] })}\n\n<board>\n${board.join('\n')}\n</board>\n\n${holes}` }],
+    { cache: true },
+  );
+  return slots.map((slot, index) => {
+    const moment = data.moments.find((item) => item.index === index);
+    if (!moment?.prompt.trim() || !moment.description.trim()) return null;
+    const { characterIndexes, ...rest } = moment;
+    const there = new Set(slot.characterIds);
+    // Only people of the scene it belongs to: a cutaway never brings someone new into the place.
+    return { ...rest, prompt: realFootage(rest.prompt), characterIds: idsFor(characterIndexes, context).filter((id) => there.has(id)) };
+  });
+}
 
 /* ------------------------------------------------------------------ the director's room */
 
