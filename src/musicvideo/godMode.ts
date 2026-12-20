@@ -242,7 +242,7 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
         projectId,
         'Auto Director: you are directing this end to end. Review the storyboard like a top music-video director: is the first scene a hook that stops a viewer scrolling within a second? Does every cut change the shot size, angle or move? Are the biggest camera moves on the drops and chorus hits, and are the lip-synced performances face-safe and strong? Propose the fixes as concrete scene changes.',
       );
-      await applyAllProposals(auth, workspaceId, projectId).catch((error: unknown) => logger.warn({ err: error, projectId }, 'Auto Director: no proposals applied'));
+      await applyAllProposals(auth, workspaceId, projectId, false).catch((error: unknown) => logger.warn({ err: error, projectId }, 'Auto Director: no proposals applied'));
       await done('director');
       }
 
@@ -280,7 +280,8 @@ export async function startGodMode(auth: AuthContext, workspaceId: string, proje
       await sql`
         UPDATE mv_projects SET approvals = approvals || ${json({ DISCUSSION: new Date().toISOString(), STORYBOARD: new Date().toISOString() })}, stage = 'SHOOT', updated_at = now()
         WHERE project_id = ${projectId}`;
-      await autoShoot(auth, workspaceId, projectId, false);
+      // The proposals above changed scripts: every one is read (corrected, split) before it is filmed.
+      await autoShoot(auth, workspaceId, projectId, false, { wait: true });
       // From here the take worker drives it; resolveGod() reads how it ends.
     } catch (error) {
       if (error instanceof Stopped) return;

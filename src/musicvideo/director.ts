@@ -130,7 +130,7 @@ export function contextText(context: DirectorContext): string {
       : '',
     ATTENTION,
     context.look === 'glossy'
-      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, slow-motion beauty moments and swagger in every performance. Still real people in real places: the gloss is in the art direction, lighting and styling, never in plastic skin. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
+      ? `<look>Glossy glam: a high-budget, glamorous hip-hop / R&B video. Luxury sets and props (penthouses, pools, chrome, marble, supercars, champagne, jewellery), immaculate camera-ready styling and wardrobe for everyone, jewel-tone and neon practical light with deep blacks, swagger in every performance. Extreme realism still comes first: the gloss is in the art direction, lighting and styling only; people move, gesture and react like real people caught on camera (weight, breath, small unplanned gestures, real-time speed), never posing like mannequins, gliding or in slow motion unless the artist asks, and the background is full of real people busy with their own lives. The lead artist stays the star and stays themselves: the same face, skin tone and body in every scene, glammed up only by wardrobe, make-up, hair and light; luxury sets, cars and extras frame the lead, never replace them, and the lead is in most scenes.</look>`
       : '',
     context.place
       ? `<cast_and_place>${context.place}. Every scene is set here and its supporting cast, extras and crowd follow this mix; characters cast from photos keep their own looks. Write locations, extras and wardrobe that are true to this place.</cast_and_place>`
@@ -451,6 +451,10 @@ export interface SceneToSplit {
   lipSync: boolean;
   /** The venue and props picked for the scene (every part keeps them where they belong). */
   set?: string | null;
+  /** The most parts there is room for (the board's scene cap). */
+  maxParts?: number | undefined;
+  /** What one part has time for (scriptLoop.ts whatFits). */
+  fits?: string | undefined;
 }
 
 export interface SplitResult {
@@ -480,7 +484,7 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
     `<wardrobe>${scene.costume ?? ''}</wardrobe>\n<place>${scene.location ?? ''}</place>\n<time_of_day>${scene.timeOfDay ?? ''}</time_of_day>\n${scene.set ? `<venue_and_props>${scene.set} (keep this venue, its background and these props in every part they belong to)</venue_and_props>\n` : ''}<lyric>${scene.lyric ?? ''}</lyric>\n</scene>`;
   const ask = async (feedback?: string) =>
     parse('music-video', SplitSchema, `${SPLIT_ROLE} ${RULES} ${shotGuide}`, [
-      { type: 'text', text: `${contextText(context)}\n\n${block}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
+      { type: 'text', text: `${contextText(context)}\n\n${block}${scene.maxParts ? `\nThere is room for at most ${scene.maxParts} parts: when the script holds more moments, join the closest ones into one continuous action, or let the weaker one go.` : ''}${scene.fits ? `\nThe parts share the scene's ${scene.durationSec} seconds, so each part holds only: ${scene.fits}.` : ''}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
     ], { cache: true });
   let { data, engine } = await ask();
   const lost = (result: typeof data): number[] => {
@@ -488,7 +492,8 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
     return result.beats.map((_, index) => index).filter((index) => !shown.has(index));
   };
   // One repair pass when the split drops a moment (the whole point is that nothing is lost).
-  if (data.verdict === 'SPLIT' && data.parts.length >= 2 && lost(data).length) {
+  // Not when there are more moments than room: cramming them back in is what makes a shot unfilmable.
+  if (data.verdict === 'SPLIT' && data.parts.length >= 2 && lost(data).length && data.beats.length <= (scene.maxParts ?? 6)) {
     const missing = lost(data);
     logger.info({ missing: missing.length }, 'scene split: a moment was dropped, asking again');
     const second = await ask(`Your split left out ${missing.map((index) => `B${index} "${data.beats[index]}"`).join(', ')}. Every moment must be shown by a part, in order.`).catch(() => null);
@@ -497,7 +502,7 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
   const allowed = new Set(scene.characterIds);
   const parts =
     data.verdict === 'SPLIT'
-      ? data.parts.slice(0, 6).map(({ characterIndexes, beats, ...part }) => {
+      ? data.parts.slice(0, Math.min(6, scene.maxParts ?? 6)).map(({ characterIndexes, beats, ...part }) => {
           // Only the scene's own cast (a part may focus on fewer of them); an atmosphere scene stays without people.
           const ids = idsFor(characterIndexes, context).filter((id) => allowed.has(id));
           return {

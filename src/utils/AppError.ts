@@ -30,6 +30,8 @@ export type ErrorCode =
   | 'STORAGE_FULL'
   /** Pushing or sharing a project that is not backed up to the cloud (backup/service.ts). */
   | 'BACKUP_REQUIRED'
+  /** The director's script loop holds this scene back (musicvideo/scriptReady.ts): nothing filmed or charged. */
+  | 'SCRIPT_NOT_READY'
   | 'PAYMENT_FAILED'
   | 'DATABASE_UNAVAILABLE'
   | 'INTERNAL_ERROR';

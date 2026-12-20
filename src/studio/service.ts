@@ -38,7 +38,8 @@ import { settleBatch, takeCost } from './takes.js';
 import { fillImpliedCast, sceneCasts, WARDROBE_CHANGE, type SceneCast } from '../musicvideo/cast.js';
 import { artistAbsent } from '../musicvideo/impliedCast.js';
 import { setRows, setsForScene, withoutAt, type SetRow } from '../musicvideo/setPick.js';
-import { currentProposal, splitAdvice } from '../musicvideo/shotSplit.js';
+import { currentCheck, currentProposal, readyToFilm, splitAdvice } from '../musicvideo/shotSplit.js';
+import { reading } from '../musicvideo/scriptReading.js';
 import { ANALYSIS_VERSION } from '../musicvideo/analysis.js';
 import { parseDirection, placeText, songContext } from '../musicvideo/songmap.js';
 import { cutToRange, syncPlan } from '../musicvideo/sync.js';
@@ -269,7 +270,7 @@ async function fullView(project: ProjectRow, preloaded: { assets?: AssetRow[] } 
         lyricLook: parseLook(scene.lyricLook),
         lyricPlace: parsePlace(scene.lyricPlace),
         // One scene = one shot: the free advice and the director's split, while they fit the script.
-        split: { advice: splitAdvice(scene), proposal: currentProposal(scene) },
+        split: { advice: splitAdvice(scene), proposal: currentProposal(scene), check: scriptCheckView(scene) },
         edits: parseEdits(scene.edits),
         mode: scene.mode ?? null,
         emotion: scene.emotion ?? null,
@@ -735,6 +736,14 @@ export async function direct(auth: AuthContext, workspaceId: string, projectId: 
 
 /* ------------------------------------------------------------------ takes */
 
+/** The script loop's verdict for the card: passed, needs the artist, being read now, or never read. */
+function scriptCheckView(scene: SceneRow) {
+  const check = currentCheck(scene);
+  const busy = reading.has(scene.id);
+  if (!check) return busy ? { reading: true, verdict: null, issues: [], moments: [], scores: null, rounds: 0, restorable: false } : null;
+  return { reading: busy, verdict: check.verdict, issues: check.issues, moments: check.moments, scores: check.scores, rounds: check.rounds, restorable: Boolean(check.was) };
+}
+
 export async function generate(auth: AuthContext, workspaceId: string, projectId: string, sceneIds: string[], takesPerScene: number, dryRun: boolean) {
   await access(auth, workspaceId, true);
   const project = await loadProject(workspaceId, projectId);
@@ -747,6 +756,14 @@ export async function generate(auth: AuthContext, workspaceId: string, projectId
   const all = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`;
   const wanted = all.filter((scene) => sceneIds.includes(scene.id));
   if (wanted.length === 0) throw AppError.badRequest('Choose at least one scene.');
+  // The last door before video tokens are spent: a music video script that never came out of the director's
+  // loop (musicvideo/scriptReady.ts) is not filmed, whichever button or route asked for it.
+  if (project.kind === 'MUSIC_VIDEO' && !dryRun) {
+    const unread = wanted.filter((scene) => !readyToFilm(scene));
+    if (unread.length) {
+      throw new AppError(409, 'SCRIPT_NOT_READY', `Scene ${unread.map((scene) => all.indexOf(scene) + 1).join(', ')}: the script has not been checked yet, so nothing was filmed and no video tokens were used. Press Generate on the scene to check it.`, { sceneId: unread[0]!.id, unavailable: false });
+    }
+  }
 
   const assets = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE project_id = ${projectId} AND status = 'READY'`;
   const byId = new Map(assets.map((asset) => [asset.id, asset]));

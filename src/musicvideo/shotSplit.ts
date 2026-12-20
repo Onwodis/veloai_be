@@ -50,7 +50,43 @@ export interface SplitProposal {
   parts: SplitPart[];
 }
 
+/** One thing the script loop found (scriptLoop.ts). */
+export interface ScriptIssue {
+  area: 'REALISM' | 'STORY' | 'ATTENTION' | 'FILMABLE' | 'CONTINUITY';
+  problem: string;
+  why: string;
+  fix: string;
+}
+/** 0-10 each; 7 passes. */
+export interface ScriptScores {
+  realism: number;
+  onStory: number;
+  attention: number;
+  filmable: number;
+}
+/**
+ * How a scene's script did in the director's loop, kept for exactly that script (`basis`): only a READY
+ * script, or one the artist chose to film as written, is ever sent to the video engine.
+ */
+export interface ScriptCheck {
+  basis: string;
+  at: string;
+  verdict: 'READY' | 'FIX' | 'AS_WRITTEN';
+  scores: ScriptScores | null;
+  /** FIX: what is still wrong. READY: what was found and corrected. */
+  issues: ScriptIssue[];
+  /** Two or more: the script holds several moments (one scene each). */
+  moments: string[];
+  rounds: number;
+  /** FIX: the corrected version, read again by the loop; null when there is none to offer. */
+  suggestion?: { description: string; prompt: string; passed: boolean } | null;
+  /** The artist's words before the director corrected them ("Put my words back"). */
+  was?: { description: string; prompt: string | null } | null;
+}
+
 export interface SplitState {
+  /** The script loop's verdict on this script. */
+  check?: ScriptCheck | null;
   /** From the director's plan: how many shots the idea needs. */
   hint?: { shots: number; beats: string[]; basis: string } | null;
   proposal?: SplitProposal | null;
@@ -73,6 +109,36 @@ export function scriptBasis(scene: Pick<SplitScene, 'prompt' | 'description' | '
   return hash.toString(36);
 }
 
+export interface CheckedScene {
+  prompt: string | null;
+  description: string;
+  lipSync: boolean;
+  characterIds: readonly string[];
+  costume?: string | null | undefined;
+  location?: string | null | undefined;
+  split?: SplitState | null | undefined;
+}
+
+/** What a check was made for: the words and everything the director judged them with (not the length: trimming a scene keeps its check). */
+export function checkBasis(scene: CheckedScene): string {
+  const text = [(scene.prompt ?? '').trim(), scene.description.trim(), scene.lipSync ? 'sings' : '', [...scene.characterIds].sort().join(','), (scene.costume ?? '').trim(), (scene.location ?? '').trim()].join('\u0000');
+  let hash = 5381;
+  for (let index = 0; index < text.length; index += 1) hash = ((hash << 5) + hash + text.charCodeAt(index)) >>> 0;
+  return `c${hash.toString(36)}${text.length.toString(36)}`;
+}
+
+/** The check, while it is still for the scene as it is now. */
+export function currentCheck(scene: CheckedScene): ScriptCheck | null {
+  const check = scene.split?.check;
+  return check && check.basis === checkBasis(scene) ? check : null;
+}
+
+/** May this script be filmed? (Passed the loop, or the artist said: film my words.) */
+export const readyToFilm = (scene: CheckedScene): boolean => {
+  const verdict = currentCheck(scene)?.verdict;
+  return verdict === 'READY' || verdict === 'AS_WRITTEN';
+};
+
 /** Words that move a script on to its next moment. */
 const SEQUENCE = /\b(?:then|after that|afterwards|moments later|later|finally|meanwhile|cut to|cuts to|followed by|back (?:at|in) the|the next (?:morning|day|night|scene))\b/gi;
 /** Leaving one place for another: a new place is a new shot. */
@@ -85,9 +151,19 @@ export interface SplitAdvice {
 }
 
 /** Free advice: how many shots this script looks like it needs (null = one shot is right). */
-export function splitAdvice(scene: SplitScene): SplitAdvice | null {
+export function splitAdvice(scene: SplitScene & Partial<CheckedScene>): SplitAdvice | null {
   const basis = scriptBasis(scene);
   if (scene.split?.kept === basis) return null;
+  // The script loop read it closely: its count of moments beats the word patterns below.
+  const check = scene.characterIds && scene.lipSync !== undefined ? currentCheck(scene as CheckedScene) : null;
+  if (check?.verdict === 'AS_WRITTEN' || (check?.verdict === 'READY' && scene.durationSec <= SHOT_SECONDS)) return null;
+  if (check && check.moments.length >= 2) {
+    return {
+      parts: Math.min(MAX_PARTS, check.moments.length),
+      reason: `The director counted ${check.moments.length} moments in this script (${check.moments.slice(0, 4).join('; ')}). One shot can only show one, so the video model would squeeze the rest.`,
+      source: 'director',
+    };
+  }
   const text = scene.prompt?.trim() || scene.description;
   if (!text.trim()) return null;
   const hint = scene.split?.hint?.basis === basis ? scene.split.hint : null;

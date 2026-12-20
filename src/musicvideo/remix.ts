@@ -269,7 +269,7 @@ async function runRemix(auth: AuthContext, workspaceId: string, projectId: strin
     await setStage(projectId, 'STORYBOARD', ['SCENES', 'DISCUSSION']);
     if (remix.options.shootNow) {
       await setStatus(projectId, { step: 'Filming the scenes', progress: 0.85 });
-      await startSequence(auth, workspaceId, projectId);
+      await startSequence(auth, workspaceId, projectId, { wait: true });
     }
   } else {
     await setStatus(projectId, { step: 'Refining the footage', progress: 0.65 });

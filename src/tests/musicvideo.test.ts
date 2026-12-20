@@ -8,7 +8,10 @@ import { describe, it } from 'node:test';
 import { absentCast, artistAbsent, impliedCast } from '../musicvideo/impliedCast.js';
 import { mentioned, withoutAt } from '../musicvideo/setPick.js';
 import { sceneStarts } from '../studio/assemble.js';
-import { adornmentAsked, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
+import { adornmentAsked, GLOSSY, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, realLife, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
+import { partsThatFit, passes, runScriptLoop, shareSeconds, whatFits, type LoopScene, type Review } from '../musicvideo/scriptLoop.js';
+import { checkBasis, currentCheck, readyToFilm, splitAdvice, type ScriptCheck } from '../musicvideo/shotSplit.js';
+import type { DirectorContext } from '../musicvideo/director.js';
 import { clipEditsSchema, overlayOf, parseEdits, type OverlayStyle } from '../studio/clipEdits.js';
 import { overlayBox, overlayGraph, withOverlayTexts, type OverlayClip } from '../studio/overlays.js';
 import { ffmpeg } from '../media/ffmpeg.js';
@@ -90,7 +93,117 @@ describe('prompts fit and keep what matters', () => {
   it('motion: within budget, wardrobe, movement and polish kept', () => {
     const text = motionPrompt(base);
     assert.ok(text.length <= PROMPT_BUDGET, `${text.length} chars`);
-    for (const must of [/Same wardrobe/, /Movement at real-time/, /styling team/]) assert.match(text, must);
+    for (const must of [/Same wardrobe/, /A real person caught on camera, at real-time speed/, /styling team/]) assert.match(text, must);
+  });
+});
+
+describe('realism always reaches the video model', () => {
+  const long = 'Streamz stands at the edge of the crowded compound at dusk, one hand on the rusted gate, and watches his uncles laugh over a table of drinks while a generator hums and a child drags a plastic chair past him; he breathes out, pulls his collar straight and takes one step in. '.repeat(3);
+  const shot = (patch: Partial<PromptInput>): PromptInput =>
+    ({
+      aspect: '16:9', shot: 'dolly-in', scene: long, featuresSubject: true, lipSync: false, musicVideo: true, energy: 'wild', visual: 'human', hook: true,
+      wardrobe: 'Streamz: oversized cream-and-black leather jacket, dark trousers, gold chain, wristwatch', venue: 'The family compound, dusk', place: 'Lagos, Nigeria; Nigerian cast',
+      style: 'a song about the pain his extended family put him through after his father died', references: 'Take @Image1 as the start frame: same framing, place, light and wardrobe. @Element1 is Streamz; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame.',
+      rhythm: { bpm: 102, section: 'CHORUS', energy: 0.8 }, flow: { before: 'a slow push in', after: 'a whip pan' }, lyric: 'family no dey, na only God dey', lessons: ['hands had six fingers'], castPhotos: true,
+      ...patch,
+    }) as unknown as PromptInput;
+  for (const look of ['natural', 'glossy'] as const)
+    for (const lipSync of [false, true])
+      it(`${look}, ${lipSync ? 'singing' : 'story'}: people, background and wardrobe are never cut, however long the script`, () => {
+        const input = shot({ look, lipSync });
+        const text = motionPrompt(input);
+        assert.ok(text.length <= PROMPT_BUDGET, `${text.length} chars`);
+        assert.ok(text.includes(realLife(input)), 'the real-life line was cut');
+        assert.match(text, /nobody frozen, repeated or staring into the lens/);
+      });
+  it('a script of the length the loop asks for is sent whole, with its wardrobe', () => {
+    for (const lipSync of [false, true]) {
+      const scene = long.slice(0, lipSync ? 560 : 700).trim();
+      const text = motionPrompt(shot({ look: 'glossy', lipSync, hook: false, scene }));
+      assert.ok(text.includes(scene), `${lipSync ? 'singing' : 'story'} script shortened`);
+      assert.match(text, /Same wardrobe/);
+    }
+  });
+  it('adds nobody to a scene written for someone alone, and Glossy asks for no slow motion or haze', () => {
+    assert.doesNotMatch(realLife({ scene: 'He sits alone in the living room.', shot: 'medium', featuresSubject: true }), /people|someone/);
+    assert.doesNotMatch(GLOSSY, /slow-motion|haze/);
+    assert.doesNotMatch(realLife({ scene: 'She turns in slow motion.', shot: 'medium', featuresSubject: true }), /real-time|slow motion/);
+  });
+});
+
+describe('the script loop', () => {
+  const context = { title: 'Enemies', artist: 'Streamz', genre: 'Afrobeats', vision: 'v', mood: '', leadAct: 'SOLO', aspect: '16:9', songSeconds: 60, lyrics: null, characters: [{ id: 'A', name: 'Streamz', role: 'LEAD', isArtist: true, profile: null, prompt: null, costumes: [] }], scenes: [] } as unknown as DirectorContext;
+  const script = (description: string, patch: Partial<LoopScene> = {}): LoopScene => ({
+    kind: 'STORY', title: 't', subtitle: '', description, prompt: `${description} prompt`, shot: 'medium', transition: 'cut', durationSec: 9, characterIds: ['A'], costume: 'cream leather jacket', location: 'compound', timeOfDay: 'dusk', lyric: '', lipSync: false, mode: 'NARRATIVE', set: 'The old compound', ...patch,
+  });
+  const review = (index: number, score: number, patch: Partial<Review> = {}): Review => ({ index, moments: ['one'], realism: score, onStory: score, attention: score, filmable: score, issues: score < 7 ? [{ area: 'REALISM', problem: 'p', why: 'w', fix: 'f' }] : [], description: '', prompt: '', ...patch });
+  const noSplit = async () => [];
+  /** Answers each call from a queue and records the scripts it was given. */
+  const reader = (answers: ((scripts: string) => Review[])[]) => {
+    const asked: string[] = [];
+    return { asked, read: async (_video: string, scripts: string) => { asked.push(scripts); return answers[Math.min(asked.length, answers.length) - 1]!(scripts); } };
+  };
+
+  it('reads a correction again before trusting it', async () => {
+    const ai = reader([() => [review(0, 4, { description: 'better', prompt: 'better prompt' })], () => [review(0, 8)]]);
+    const [item] = await runScriptLoop(context, [script('weak')], { room: 5, ai: { read: ai.read, split: noSplit } });
+    assert.equal(ai.asked.length, 2);
+    assert.match(ai.asked[1]!, /better prompt/);
+    assert.deepEqual([item!.result.verdict, item!.result.rewritten, item!.scene.description, item!.result.found.length], ['READY', true, 'better', 1]);
+  });
+  it('says what is wrong when it cannot be put right, and never passes a script nobody read', async () => {
+    const bad = reader([() => [review(0, 3, { prompt: 'x', description: 'x' })]]);
+    const [item] = await runScriptLoop(context, [script('bad')], { room: 5, ai: { read: bad.read, split: noSplit } });
+    assert.equal(item!.result.verdict, 'FIX');
+    assert.equal(item!.result.left.length, 1);
+    const down = { read: async () => { throw new Error('down'); }, split: noSplit };
+    const [silent] = await runScriptLoop(context, [script('any')], { room: 5, ai: down });
+    assert.equal(silent!.result.verdict, 'UNREAD');
+    const dies = reader([() => [review(0, 4, { prompt: 'new', description: 'new' })], () => { throw new Error('down'); }]);
+    const [half] = await runScriptLoop(context, [script('any')], { room: 5, ai: { read: dies.read, split: noSplit } });
+    assert.equal(half!.result.verdict, 'UNREAD');
+  });
+  it('makes one scene per moment, in place, with the same wardrobe, place, venue and time', async () => {
+    const ai = reader([() => [review(0, 9), review(1, 5, { moments: ['he leaves', 'he drives', 'he arrives'] }), review(2, 9)], () => [review(1, 8), review(2, 8), review(3, 8)]]);
+    const split = async <T extends LoopScene>(_: DirectorContext, scene: T, max: number): Promise<T[]> => {
+      assert.equal(max, 3);
+      return [1, 2, 3].map((n) => ({ ...scene, description: `part ${n}`, prompt: `part ${n}`, durationSec: 3 }));
+    };
+    const items = await runScriptLoop(context, [script('a'), script('b'), script('c')], { room: 10, ai: { read: ai.read, split } });
+    assert.deepEqual(items.map((item) => item.scene.description), ['a', 'part 1', 'part 2', 'part 3', 'c']);
+    assert.deepEqual(items.map((item) => item.from), [0, 1, 1, 1, 2]);
+    assert.ok(items.every((item) => item.result.verdict === 'READY'));
+    for (const item of items) assert.deepEqual([item.scene.costume, item.scene.location, item.scene.timeOfDay, item.scene.set], ['cream leather jacket', 'compound', 'dusk', 'The old compound']);
+  });
+  it('never splits past the scene cap: an artist’s script is reported, the director’s own keeps one moment', async () => {
+    const two = { moments: ['a', 'b'] };
+    const mine = await runScriptLoop(context, [script('x')], { room: 0, ai: { read: reader([() => [review(0, 8, two)]]).read, split: noSplit } });
+    assert.deepEqual([mine.length, mine[0]!.result.verdict, mine[0]!.result.moments.length], [1, 'FIX', 2]);
+    const ai = reader([() => [review(0, 8, two)], (scripts) => { assert.match(scripts, /one_shot_only/); return [review(0, 5, { prompt: 'only a', description: 'only a' })]; }, () => [review(0, 8)]]);
+    const own = await runScriptLoop(context, [script('x')], { room: 0, ownScripts: true, ai: { read: ai.read, split: noSplit } });
+    assert.deepEqual([own.length, own[0]!.result.verdict, own[0]!.scene.prompt], [1, 'READY', 'only a']);
+  });
+  it('keeps the scene’s time when it is shared between parts', () => {
+    assert.deepEqual([3.5, 6.97, 9, 9.8, 12].map(partsThatFit), [2, 2, 3, 3, 4]);
+    assert.match(whatFits(3.5), /one small physical action/);
+    const shares = shareSeconds(10, [5, 5, 5]);
+    assert.equal(+shares.reduce((a, b) => a + b, 0).toFixed(2), 10);
+    assert.ok(shares.every((value) => value >= 3));
+    assert.equal(+shareSeconds(5, [4, 4]).reduce((a, b) => a + b, 0).toFixed(2), 6);
+  });
+  it('is strict first and takes "good" only after the last correction', () => {
+    const six = { realism: 6, onStory: 6, attention: 6, filmable: 6 };
+    assert.deepEqual([passes(six), passes(six, true), passes({ ...six, filmable: 5 }, true)], [false, true, false]);
+  });
+  it('a verdict belongs to one script: any change means it is read again before filming', () => {
+    const base = { prompt: 'p', description: 'd', lipSync: false, characterIds: ['A'], costume: 'c', location: 'l', durationSec: 8 };
+    const check = { basis: checkBasis(base), at: '', verdict: 'READY', scores: null, issues: [], moments: [], rounds: 1 } as ScriptCheck;
+    assert.equal(readyToFilm({ ...base, split: { check } }), true);
+    assert.equal(readyToFilm(base), false);
+    for (const change of [{ prompt: 'q' }, { description: 'e' }, { lipSync: true }, { characterIds: ['B'] }, { costume: 'x' }]) assert.equal(readyToFilm({ ...base, ...change, split: { check } }), false);
+    assert.equal(readyToFilm({ ...base, split: { check: { ...check, verdict: 'FIX' } } }), false);
+    assert.equal(splitAdvice({ ...base, split: { check: { ...check, verdict: 'FIX', moments: ['a', 'b'] } } })?.parts, 2);
+    assert.equal(currentCheck({ ...base, split: { check } })?.verdict, 'READY');
   });
 });
 

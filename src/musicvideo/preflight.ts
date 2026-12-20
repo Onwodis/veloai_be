@@ -1,127 +1,77 @@
 /**
  * Before a scene is filmed, and continuing a performance.
  *
- *   preflightScene   the director reads the scene against the storyline (cast, venue, props, wardrobe, the
- *                    lyric, the scenes either side, the vision) for what is likely to make the video engine
- *                    film something else: two actions in one shot, people it can't tell apart, the artist in a
- *                    scene that keeps them out, signs and text, impossible moves… It answers with the issues,
- *                    the fix for each and a rewrite. Free (a text answer), cached per scene text, so filming
- *                    the same scene again asks nothing.
- *   applyPreflight   writes the rewrite onto the scene (approval kept), ready to film.
+ *   preflightScene   the director's script loop on one scene (scriptLoop.ts): realism of the movement, the
+ *                    gestures and the background, the story, the hook, one filmable moment. It answers with
+ *                    what is wrong and a corrected version it has read again. Free. Filming asks for this
+ *                    verdict on the server, so no button can skip it.
+ *   applyPreflight   writes the corrected version onto the scene (approval kept), ready to film.
+ *   filmAsWritten    the artist films their own words; restoreScript puts them back after a correction.
  *   continueFrom     this scene continues the performance of another: the same singer(s), outfit, venue and
  *                    props, lip-synced to its own part of the song, picking up where that scene left off.
  *                    The moves stay editable.
  */
-import { createHash } from 'node:crypto';
-import { z } from 'zod';
 import type { AuthContext } from '../middleware/authenticate.js';
-import { parse } from '../studio/director.js';
 import { json, sql } from '../studio/sql.js';
 import type { SceneRow } from '../studio/types.js';
 import { AppError } from '../utils/AppError.js';
-import { logger } from '../utils/logger.js';
+import { applyText, keepAsWritten, putBack, readScript } from './scriptReady.js';
 import { access, assertStage, load, SCENE_STAGES, touch, view } from './service.js';
-import { setRows, setsForScene } from './setPick.js';
-import { MAX_PARTS, scriptBasis, type SplitState } from './shotSplit.js';
+import type { ScriptIssue, ScriptScores } from './shotSplit.js';
 
-const CheckSchema = z.object({
-  risk: z.enum(['clear', 'minor', 'likely-wrong']).describe('clear: films as written; minor: small risks; likely-wrong: the engine will probably film something else.'),
-  issues: z
-    .array(
-      z.object({
-        problem: z.string().describe('What in the scene is likely to confuse the video engine, quoting the words.'),
-        why: z.string().describe('What the engine would probably film instead.'),
-        fix: z.string().describe('The concrete change that removes the confusion.'),
-      }),
-    )
-    .max(6),
-  description: z.string().describe("The scene's description rewritten with every fix (same intent, same story beat)."),
-  prompt: z.string().describe('The shot prompt rewritten with every fix: one clear action, who is in frame and how they look, where, the camera; 50-110 words.'),
-  moments: z
-    .array(z.string())
-    .max(6)
-    .describe('Every separate moment the scene asks for, in order, a few words each (a new action, place, time or story beat that one continuous shot cannot show). Exactly one item when one shot can film it.'),
-});
-export type Preflight = z.infer<typeof CheckSchema>;
-
-const SYSTEM =
-  'You are the first assistant director checking a music-video shot before it is filmed by an AI video engine (one continuous 5-10 s shot, no cuts). ' +
-  'Find what in the scene is likely to make the engine film something OTHER than intended, and only that (not taste). Typical traps: more than one action or a story that changes inside one shot; ' +
-  'a time jump, a flashback or two places in one shot; people it cannot tell apart, or a number of people left vague; the artist written into a scene the story keeps them out of (or missing from one they lead); ' +
-  'readable text, signs, logos, numbers or screens; complex hand work, fights, choreography or crowds doing one exact thing; reflections and mirrors; animals and children doing precise actions; ' +
-  'a singing (lip-synced) shot where the face is turned away, covered or tiny; wardrobe, venue or props that contradict the cast, venue and props given; a moment that does not follow from the scenes either side. ' +
-  'A scene holding more than one moment ("she gives birth, then years later sings on stage") cannot be fixed by rewording: list each moment in `moments` so it can be split into one scene per moment. ' +
-  'For each real issue give the fix. Then rewrite the description and the shot prompt with every fix, keeping the intent and the story beat. If nothing is likely to go wrong, risk "clear", no issues, and the text unchanged.';
-
-const cache = new Map<string, { at: number; result: Preflight }>();
-const CACHE_MS = 60 * 60_000;
-
-async function context(projectId: string, sceneId: string) {
-  const [scenes, characters, sets] = await Promise.all([
-    sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE project_id = ${projectId} ORDER BY position`,
-    sql<{ id: string; name: string; role: string; isArtist: boolean; costumes: { name: string; description: string }[] }[]>`SELECT id, name, role, is_artist, costumes FROM mv_characters WHERE project_id = ${projectId} ORDER BY position`,
-    setRows(projectId),
-  ]);
-  const at = scenes.findIndex((scene) => scene.id === sceneId);
-  const scene = scenes[at];
-  if (!scene) throw AppError.notFound('Scene');
-  return { scene, before: scenes[at - 1], after: scenes[at + 1], characters, sets, number: at + 1 };
-}
-
-export async function preflightScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string): Promise<Preflight & { cached: boolean }> {
-  await access(auth, workspaceId, false);
-  const { mv } = await load(workspaceId, projectId);
-  const { scene, before, after, characters, sets, number } = await context(projectId, sceneId);
-  const picks = setsForScene(scene, sets);
-  const cast = characters.filter((character) => scene.characterIds.includes(character.id));
-  const text = [
-    `The video: ${mv.genre ? `${mv.genre}. ` : ''}${mv.vision.trim().slice(0, 700)}`,
-    `Scene ${number} (${scene.durationSec} s, ${scene.lipSync ? 'lip-synced: the cast sings to camera' : 'no singing on screen'}, shot: ${scene.shot}).`,
-    `Description: ${scene.description}`,
-    `Shot prompt: ${scene.prompt ?? '(none yet)'}`,
-    `In the shot (ticked cast): ${cast.length ? cast.map((character) => `${character.name} (${character.role.toLowerCase()}${character.isArtist ? ', the artist' : ''})`).join(', ') : 'nobody ticked'}.`,
-    `The whole cast: ${characters.map((character) => `${character.name}${character.isArtist ? ' (the artist)' : ''}`).join(', ') || 'none'}.`,
-    scene.costume ? `Wardrobe: ${scene.costume}` : '',
-    picks.venue ? `Venue: ${picks.venue.name}: ${picks.venue.description}` : scene.location ? `Location: ${scene.location}${scene.timeOfDay ? `, ${scene.timeOfDay}` : ''}` : '',
-    picks.props.length ? `Props: ${picks.props.map((prop) => `${prop.name}: ${prop.description}`).join('; ')}` : '',
-    scene.lyric ? `Lyric heard under it: "${scene.lyric}"` : '',
-    before ? `The scene before: ${before.description}` : 'It opens the video.',
-    after ? `The scene after: ${after.description}` : 'It ends the video.',
-  ]
-    .filter(Boolean)
-    .join('\n');
-  const key = createHash('sha256').update(text).digest('hex');
-  const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < CACHE_MS) {
-    await adviseSplit(scene, hit.result.moments);
-    return { ...hit.result, cached: true };
-  }
-  try {
-    const { data } = await parse('music-video', CheckSchema, SYSTEM, [{ type: 'text', text }], { effort: 'low' });
-    const result: Preflight = { ...data, description: data.description.trim().slice(0, 1000) || scene.description, prompt: data.prompt.trim().slice(0, 2000) || scene.prompt || scene.description };
-    cache.set(key, { at: Date.now(), result });
-    await adviseSplit(scene, result.moments);
-    if (cache.size > 500) for (const [entry, value] of cache) if (Date.now() - value.at > CACHE_MS) cache.delete(entry);
-    return { ...result, cached: false };
-  } catch (error) {
-    // The check never blocks filming: unavailable, the scene goes as written.
-    logger.warn({ err: error, sceneId }, 'scene preflight unavailable');
-    return { risk: 'clear', issues: [], description: scene.description, prompt: scene.prompt ?? scene.description, moments: [], cached: false };
-  }
+export interface Preflight {
+  /** clear: films as it is; minor / likely-wrong: see the issues. */
+  risk: 'clear' | 'minor' | 'likely-wrong';
+  issues: ScriptIssue[];
+  /** The corrected version, read again by the director (the scene's own text when nothing had to change). */
+  description: string;
+  prompt: string;
+  /** Every separate moment the script asks for (2+: one scene each). */
+  moments: string[];
+  scores: ScriptScores | null;
+  /** How many times the director read it. */
+  rounds: number;
+  /** The corrected version passed the director's last reading. */
+  passed: boolean;
+  /** The AI did not answer: nothing is known about this script, and it is not filmed until the artist decides. */
+  unavailable: boolean;
 }
 
 /**
- * Several moments in one scene: the director's count goes on the scene as split advice (shotSplit.ts
- * hint), so the storyboard card, the scene editor and the check itself offer "Split into moment scenes".
- * Not when the artist already chose to keep this script as one shot.
+ * The director's loop on one scene (scriptLoop.ts): read, corrected, read again. Nothing on the scene
+ * changes; the verdict is kept with it, and filming asks for it (scriptReady.ts).
  */
-async function adviseSplit(scene: SceneRow, moments: readonly string[]): Promise<void> {
-  const beats = moments.map((moment) => moment.trim().slice(0, 120)).filter(Boolean);
-  if (beats.length < 2) return;
-  const basis = scriptBasis(scene);
-  if (scene.split?.kept === basis || (scene.split?.hint?.basis === basis && scene.split.hint.shots === beats.length)) return;
-  const state: SplitState = { ...(scene.split ?? {}), hint: { shots: Math.min(MAX_PARTS, beats.length), beats, basis } };
-  await sql`UPDATE studio_scenes SET split = ${json(state)} WHERE id = ${scene.id}`.catch((error: unknown) => logger.warn({ err: error, sceneId: scene.id }, 'split advice not saved'));
+export async function preflightScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string): Promise<Preflight & { cached: boolean }> {
+  await access(auth, workspaceId, false);
+  const { scene, ready, unavailable, check, cached } = await readScript(workspaceId, projectId, sceneId);
+  const worst = check?.scores ? Math.min(check.scores.filmable, check.scores.onStory) : 10;
+  return {
+    risk: ready ? 'clear' : (check?.moments.length ?? 0) >= 2 || worst < 6 || !check?.suggestion?.passed ? 'likely-wrong' : 'minor',
+    issues: ready ? [] : (check?.issues ?? []),
+    description: check?.suggestion?.description || scene.description,
+    prompt: check?.suggestion?.prompt || scene.prompt || scene.description,
+    moments: ready ? [] : (check?.moments ?? []),
+    scores: check?.scores ?? null,
+    rounds: check?.rounds ?? 0,
+    passed: ready || Boolean(check?.suggestion?.passed),
+    unavailable,
+    cached,
+  };
+}
+
+/** "Generate as written": these exact words are filmed (the artist's call). */
+export async function filmAsWritten(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string) {
+  await access(auth, workspaceId, true);
+  await keepAsWritten(projectId, sceneId);
+  return view(auth, workspaceId, projectId);
+}
+
+/** "Put my words back": undoes the director's correction of this script. */
+export async function restoreScript(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string) {
+  await access(auth, workspaceId, true);
+  await putBack(projectId, sceneId);
+  await touch(projectId);
+  return view(auth, workspaceId, projectId);
 }
 
 /** Writes the checked rewrite onto the scene (approval kept). */
@@ -129,10 +79,7 @@ export async function applyPreflight(auth: AuthContext, workspaceId: string, pro
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, ...SCENE_STAGES);
-  const updated = await sql`
-    UPDATE studio_scenes SET description = ${input.description.slice(0, 1000)}, prompt = ${input.prompt.slice(0, 2000)}, updated_at = now()
-    WHERE id = ${sceneId} AND project_id = ${projectId} RETURNING id`;
-  if (!updated.length) throw AppError.notFound('Scene');
+  await applyText(projectId, sceneId, input);
   await touch(projectId);
   return view(auth, workspaceId, projectId);
 }

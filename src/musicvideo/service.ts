@@ -44,7 +44,9 @@ import type { ProjectCategory } from '../config/categories.js';
 import { aiMaster } from './mastering.js';
 import { ANALYSIS_VERSION, analyseAudio, type AudioAnalysis } from './analysis.js';
 import { directorLook, parseLook, parsePlace, type LyricLook, type LyricPlace, type LyricStyle } from './lyricStyles.js';
-import { scriptBasis } from './shotSplit.js';
+import { currentCheck, readyToFilm, scriptBasis } from './shotSplit.js';
+import { runScriptLoop, type LoopResult, type LoopScene } from './scriptLoop.js';
+import { applyText, assertReady, checkFor, readScript, settledText, settleLater, settleScripts, type Settled } from './scriptReady.js';
 import { directionSchema, lockToSong, parseDirection, placeText, songContext, songMapText, type Direction } from './songmap.js';
 import { parseTitles, titlesSchema, type Titles } from './titles.js';
 import { TEXT_TEMPLATES } from '../media/textfx.js';
@@ -442,6 +444,8 @@ export interface StoryJob {
   by: { userId: string; role: string } | null;
   /** Rewriting a board of copies (old bug): not charged. */
   free?: boolean;
+  /** CHECK: reading the scripts before filming (default: writing the scenes). */
+  kind?: 'WRITE' | 'CHECK';
 }
 
 /** How many scenes repeat an earlier scene's script (same opening words). */
@@ -598,9 +602,9 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
     try {
       const plans = await charged(auth, workspaceId, projectId, 'MV_STORYBOARD', free ? 0 : costs.mvStoryboard, `Music video · ${project.title.slice(0, 50)}: scripts rewritten`, async () => {
         const context = await directorContext(project, mv);
-        return rewriteScenes(context, targets, (done, total) => save({ step: `Rewrote ${done} of ${total} scripts…`, progress: 0.1 + 0.8 * (done / total) }));
+        return rewriteScenes(context, targets, (done, total) => save({ step: `Rewrote ${done} of ${total} scripts…`, progress: 0.1 + 0.55 * (done / total) }));
       });
-      await save({ step: 'Saving the new scripts…', progress: 0.95 });
+      await save({ step: 'Saving the new scripts…', progress: 0.68 });
       for (const [index, plan] of plans) {
         const scene = scenes[index];
         if (!scene) continue;
@@ -628,6 +632,13 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
         );
         await applySpeedEffect(scene.id, plan.speed, plan.lipSync);
       }
+      // Each new script goes through the loop: corrected, and split where it holds several moments.
+      const settled = await settleScripts(
+        workspaceId,
+        projectId,
+        [...plans.keys()].flatMap((index) => (scenes[index] ? [scenes[index].id] : [])),
+        { ownScripts: true, onProgress: (step, fraction) => save({ step, progress: 0.7 + 0.27 * fraction }) },
+      );
       await autoApprove(projectId);
       await touch(projectId);
       const left = copiedSceneIndexes(await loadScenes(projectId)).length;
@@ -636,7 +647,8 @@ export async function startScriptRegeneration(auth: AuthContext, workspaceId: st
         step:
           `${env.BOT_NAME} rewrote ${plans.size} of ${targets.length} script${targets.length === 1 ? '' : 's'}${free ? ' (free)' : ''}.` +
           (plans.size < targets.length ? ` ${targets.length - plans.size} could not be rewritten this time (the AI did not answer for them).` : '') +
-          (left ? ` ${left} still look alike: press Regenerate scripts again.` : ' Every scene is now its own moment.'),
+          (left ? ` ${left} still look alike: press Regenerate scripts again.` : ' Every scene is now its own moment.') +
+          ` ${settledText(settled)}`,
         progress: 1,
         scenes: plans.size,
         finishedAt: new Date().toISOString(),
@@ -1544,7 +1556,7 @@ export async function expand(
   sceneId: string,
   notes?: string,
   /** A fix: keepTiming holds the scene's length (every later scene stays on its words); keepScript keeps the artist's script. */
-  options: { keepTiming?: boolean; keepScript?: boolean } = {},
+  options: { keepTiming?: boolean; keepScript?: boolean; settle?: boolean } = {},
 ) {
   await access(auth, workspaceId, true);
   const { project, mv } = await load(workspaceId, projectId);
@@ -1587,6 +1599,8 @@ export async function expand(
     await sql`UPDATE studio_scenes SET split = ${json({ hint, proposal: null, kept: null })} WHERE id = ${sceneId}`;
   }
   await autoApprove(projectId);
+  // Read, corrected and split into one scene per moment right after it is written (the cards update when it is done).
+  if (options.settle !== false) settleLater(workspaceId, projectId, [sceneId], { ownScripts: true });
   // The director says what it did and why (shown on the scene card).
   return { project: await view(auth, workspaceId, projectId), why: plan.why.slice(0, 1200) };
 }
@@ -1751,21 +1765,29 @@ export async function lockScenesToSong(auth: AuthContext, workspaceId: string, p
 }
 
 /** "Go with the director's plan": applies every proposal not applied yet, oldest first. */
-export async function applyAllProposals(auth: AuthContext, workspaceId: string, projectId: string) {
+export async function applyAllProposals(
+  auth: AuthContext,
+  workspaceId: string,
+  projectId: string,
+  /** Read the changed scripts in the background afterwards (Auto Director reads them itself before filming). */
+  settle = true,
+) {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, 'DISCUSSION');
   const messages = await sql<MessageRow[]>`SELECT * FROM mv_messages WHERE project_id = ${projectId} AND author = 'DIRECTOR' ORDER BY created_at`;
   for (const message of messages) {
     for (const proposal of message.proposals.filter((item) => !item.applied)) {
-      await applyProposal(auth, workspaceId, projectId, message.id, proposal.id);
+      await applyProposal(auth, workspaceId, projectId, message.id, proposal.id, false);
     }
   }
+  const changed = messages.flatMap((message) => message.proposals.flatMap((item) => (!item.applied && item.sceneId ? [item.sceneId] : [])));
+  if (settle) settleLater(workspaceId, projectId, [...new Set(changed)]);
   return view(auth, workspaceId, projectId);
 }
 
 /** Applies one of the director's proposals to the scene list (the artist's call). */
-export async function applyProposal(auth: AuthContext, workspaceId: string, projectId: string, messageId: string, proposalId: string) {
+export async function applyProposal(auth: AuthContext, workspaceId: string, projectId: string, messageId: string, proposalId: string, settle = true) {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, 'DISCUSSION');
@@ -1775,6 +1797,7 @@ export async function applyProposal(auth: AuthContext, workspaceId: string, proj
   if (proposal.applied) throw AppError.conflict('Already applied.');
   if (proposal.sceneId) {
     await writeScene(projectId, proposal.sceneId, proposal.change, false);
+    if (settle) settleLater(workspaceId, projectId, [proposal.sceneId]);
   } else {
     const scenes = await loadScenes(projectId);
     await sql`INSERT INTO studio_scenes (project_id, position, kind, description, location, costume, duration_sec, features_subject)
@@ -1817,14 +1840,34 @@ export async function buildStoryboard(
   const wanted = sceneCount ?? (songSeconds ? Math.min(settings.limits.maxScenes, Math.max(4, Math.ceil(songSeconds / 6))) : undefined);
   // Charged only once the new scenes are saved: a failure anywhere (the AI, fitting, saving) releases the hold.
   const { board, oldTakes } = await charged(auth, workspaceId, projectId, 'MV_STORYBOARD', free ? 0 : settings.costs.mvStoryboard, `Music video · ${project.title.slice(0, 50)}: storyboard`, async () => {
-    const board = await storyboard(context, discussion, wanted, onProgress);
+    const board = await storyboard(context, discussion, wanted, (step, fraction) => onProgress?.(step, fraction * 0.55));
+    // The script loop, before anything is saved: every script read, corrected and read again, and a script
+    // with several moments becomes one scene per moment (same cast, wardrobe, place and light).
+    const verdicts = new Map<object, LoopResult>();
+    const room = Math.max(0, Math.min(settings.limits.maxScenes, songSeconds > 0 ? Math.floor(songSeconds / 3.5) : settings.limits.maxScenes) - board.scenes.length);
+    const read = await runScriptLoop(context, board.scenes as (LoopScene & (typeof board.scenes)[number])[], { room, ownScripts: true, onProgress: (step, fraction) => onProgress?.(step, 0.55 + fraction * 0.35) });
+    board.scenes = read.map((item) => item.scene);
+    for (const item of read) verdicts.set(item.scene, item.result);
     await onProgress?.(`Placing ${board.scenes.length} scenes on the song and saving them…`, 0.95);
     if (songSeconds > 0) fitToSong(board.scenes, songSeconds, settings.limits.maxScenes);
     if (board.scenes.length < 2) throw new AppError(502, 'INTERNAL_ERROR', 'The director returned an incomplete storyboard. Try again.');
     // Lock to the song: cuts on bar lines, real words under each scene, lip sync only where someone sings.
     const song = await songContext(projectId).catch(() => null);
+    const sang = board.scenes.map((scene) => scene.lipSync);
     if (song && (song.lines.length || song.analysis)) lockToSong(board.scenes, song);
     holdContinuity(board.scenes);
+    // Nobody sings there after all: the script written for a singer is corrected for a scene without one.
+    const changed = board.scenes.flatMap((scene, index) => (scene.lipSync !== sang[index] ? [index] : []));
+    if (changed.length) {
+      await onProgress?.(`Matching ${changed.length} script${changed.length === 1 ? '' : 's'} to the words really sung there…`, 0.96);
+      const again = await runScriptLoop(context, board.scenes as (LoopScene & (typeof board.scenes)[number])[], { room: 0, only: changed, ownScripts: true, rounds: 2 });
+      for (const index of changed) {
+        const item = again.find((entry) => entry.from === index)!;
+        board.scenes[index]!.prompt = item.scene.prompt;
+        board.scenes[index]!.description = item.scene.description;
+        verdicts.set(board.scenes[index]!, item.result);
+      }
+    }
     // Every old scene is replaced: their finished takes' files leave the bucket after the swap.
     const oldTakes = await studio.finishedTakeIds(projectId);
     await sql.begin(async (tx) => {
@@ -1835,13 +1878,15 @@ export async function buildStoryboard(
         const lipSynced = scene.lipSync && scene.characterIds.length > 0;
         // The director's speed effect plays in the edit (lip-synced shots stay at 1×).
         const speed = lipSynced ? 1 : (SPEED_OF[scene.speed ?? 'normal'] ?? 1);
+        const text = { description: scene.description.slice(0, 1000), prompt: `${scene.prompt}${slowMotionNote(scene.speed, lipSynced)}`.slice(0, 2000), costume: scene.costume.slice(0, 500), location: scene.location.slice(0, 200) };
+        const check = checkFor(verdicts.get(scene), { ...text, lipSync: lipSynced, characterIds: scene.characterIds });
         await tx`
-          INSERT INTO studio_scenes (project_id, position, kind, title, subtitle, description, prompt, shot, transition, duration_sec, features_subject, lip_sync, character_ids, costume, location, time_of_day, lyric, mode, emotion, intensity, edits)
-          VALUES (${projectId}, ${position}, ${scene.kind}, ${scene.title.slice(0, 80)}, ${scene.subtitle.slice(0, 120)}, ${scene.description.slice(0, 1000)}, ${`${scene.prompt}${slowMotionNote(scene.speed, lipSynced)}`.slice(0, 2000)}, ${scene.shot}, ${scene.transition}, ${scene.durationSec},
-            ${scene.characterIds.length > 0}, ${scene.lipSync && scene.characterIds.length > 0}, ${scene.characterIds}::uuid[], ${scene.costume.slice(0, 500)},
-            ${scene.location.slice(0, 200)}, ${scene.timeOfDay.slice(0, 24)}, ${scene.lyric.slice(0, 300)},
+          INSERT INTO studio_scenes (project_id, position, kind, title, subtitle, description, prompt, shot, transition, duration_sec, features_subject, lip_sync, character_ids, costume, location, time_of_day, lyric, mode, emotion, intensity, edits, split)
+          VALUES (${projectId}, ${position}, ${scene.kind}, ${scene.title.slice(0, 80)}, ${scene.subtitle.slice(0, 120)}, ${text.description}, ${text.prompt}, ${scene.shot}, ${scene.transition}, ${scene.durationSec},
+            ${scene.characterIds.length > 0}, ${scene.lipSync && scene.characterIds.length > 0}, ${scene.characterIds}::uuid[], ${text.costume},
+            ${text.location}, ${scene.timeOfDay.slice(0, 24)}, ${scene.lyric.slice(0, 300)},
             ${scene.lipSync && scene.characterIds.length > 0 ? 'PERFORMANCE' : scene.mode === 'PERFORMANCE' ? 'NARRATIVE' : (scene.mode ?? null)},
-            ${scene.lipSync ? (scene.emotion ?? null) : null}, ${intensityLevel(scene.intensity)}, ${json(speed === 1 ? {} : { speed })})`;
+            ${scene.lipSync ? (scene.emotion ?? null) : null}, ${intensityLevel(scene.intensity)}, ${json(speed === 1 ? {} : { speed })}, ${check ? json({ check }) : null})`;
       }
     });
     return { board, oldTakes };
@@ -2099,6 +2144,8 @@ export async function shoot(auth: AuthContext, workspaceId: string, projectId: s
   assertStage(mv, 'SHOOT', 'STORYBOARD');
   const [scene] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId} AND project_id = ${projectId}`;
   if (!scene) throw AppError.notFound('Scene');
+  // No tokens on a script that would be filmed wrong: it must have come out of the director's loop (or be kept as written).
+  if (!dryRun) await assertReady(workspaceId, projectId, sceneId);
   // Asking for a scene's video is the approval: no separate click, and no waiting on the scenes before it.
   if (!scene.approvedAt && !dryRun) await sql`UPDATE studio_scenes SET approved_at = now() WHERE id = ${sceneId}`;
   // One generation per scene at a time (a second click is refused, not charged).
@@ -2122,12 +2169,89 @@ export async function approveShot(auth: AuthContext, workspaceId: string, projec
   return view(auth, workspaceId, projectId);
 }
 
+/* ------------------------------------------------------------------ the script loop before filming */
+
+/** Scenes whose script was never read (or changed since): they may not be filmed yet. */
+const notReady = (scenes: readonly SceneRow[]): SceneRow[] => scenes.filter((scene) => !readyToFilm(scene));
+
+/**
+ * Reads (corrects, splits) these scripts in the background with progress on the page, then carries on with
+ * `then`. It carries on only when nothing was split and nothing is left to decide: new scenes are shown to
+ * the artist before they are paid for.
+ */
+async function runScriptCheck(auth: AuthContext, workspaceId: string, projectId: string, sceneIds: string[], then?: (settled: Settled) => Promise<string>): Promise<void> {
+  const { mv } = await load(workspaceId, projectId);
+  const current = storyJobView(mv.storyJob);
+  if (current && (current.status === 'RUNNING' || current.status === 'WAITING_LYRICS')) throw AppError.conflict(`${env.BOT_NAME} is already working on the scripts: follow the progress on this page.`);
+  let job: StoryJob = {
+    kind: 'CHECK',
+    status: 'RUNNING',
+    step: `${env.BOT_NAME} is reading ${sceneIds.length} script${sceneIds.length === 1 ? '' : 's'} before anything is filmed…`,
+    progress: 0.03,
+    error: null,
+    scenes: null,
+    sceneCount: null,
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    by: { userId: auth.userId, role: auth.role },
+  };
+  const save = async (patch: Partial<StoryJob>): Promise<void> => {
+    job = { ...job, ...patch };
+    await saveStoryJob(workspaceId, projectId, job).catch(() => undefined);
+  };
+  await save({});
+  void (async () => {
+    try {
+      const settled = await settleScripts(workspaceId, projectId, sceneIds, { onProgress: (step, fraction) => save({ step, progress: 0.05 + 0.9 * fraction }) });
+      const text = settledText(settled);
+      const next = then ? await then(settled) : '';
+      await save({ status: 'DONE', step: `${text}${next ? ` ${next}` : ''}`, progress: 1, scenes: settled.read, finishedAt: new Date().toISOString() });
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).slice(0, 400);
+      logger.error({ err: error, projectId }, 'script check failed');
+      await save({ status: 'FAILED', step: 'Reading the scripts stopped. Nothing was filmed.', error: message, finishedAt: new Date().toISOString() });
+    }
+  })();
+}
+
+/** "Check the scripts": every scene still without a video (or just `sceneId`), read, corrected and split into its moments. Free. */
+export async function checkScripts(auth: AuthContext, workspaceId: string, projectId: string, sceneId?: string) {
+  await access(auth, workspaceId, true);
+  const { mv } = await load(workspaceId, projectId);
+  assertStage(mv, ...SCENE_STAGES);
+  if (sceneId) {
+    await studio.assertScenesIdle(projectId, [sceneId]);
+    await runScriptCheck(auth, workspaceId, projectId, [sceneId]);
+    return view(auth, workspaceId, projectId);
+  }
+  const filmed = new Set((await sql<{ sceneId: string }[]>`SELECT DISTINCT scene_id FROM studio_takes WHERE project_id = ${projectId} AND status IN ('READY', 'QUEUED', 'KEYFRAME', 'ANIMATING', 'LIPSYNC', 'STORING')`).map((row) => row.sceneId));
+  const scenes = (await loadScenes(projectId)).filter((scene) => !filmed.has(scene.id) && scene.prompt?.trim());
+  if (!scenes.length) throw AppError.badRequest('Every scene with a script already has a video: there is nothing left to check before filming.');
+  const unread = scenes.filter((scene) => !currentCheck(scene));
+  if (!unread.length) throw AppError.badRequest('Every script still to be filmed has been read. Open the ones marked “Needs you” to finish them.');
+  await runScriptCheck(auth, workspaceId, projectId, unread.map((scene) => scene.id));
+  return view(auth, workspaceId, projectId);
+}
+
+/** Words for a run that did not start filming. */
+const heldBack = (settled: Settled): string =>
+  settled.split.length
+    ? 'Nothing was filmed yet: look at the new scenes, then press Generate again.'
+    : 'Nothing was filmed yet: finish those scenes, then press Generate again.';
+
 /**
  * "I trust your judgement": one take for every scene not yet approved; as each
  * finishes it is picked and approved (see onTakeFinished), and when the last
  * one lands the film is cut and mastered automatically.
  */
-export async function autoShoot(auth: AuthContext, workspaceId: string, projectId: string, dryRun: boolean) {
+export async function autoShoot(
+  auth: AuthContext,
+  workspaceId: string,
+  projectId: string,
+  dryRun: boolean,
+  /** wait: read the scripts now and film straight after (Auto Director); checked: they were just read. */
+  options: { wait?: boolean; checked?: boolean } = {},
+): Promise<{ estimate: Awaited<ReturnType<typeof studio.generate>>['estimate']; project: Awaited<ReturnType<typeof view>> | null }> {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, 'STORYBOARD', 'SHOOT');
@@ -2146,6 +2270,22 @@ export async function autoShoot(auth: AuthContext, workspaceId: string, projectI
   );
   if (!dryRun && mv.autoMode && running.size) throw AppError.conflict('Already generating every scene. Press Stop to halt it.');
   const toShoot = remaining.filter((scene) => !picked.some((row) => row.id === scene.id) && !running.has(scene.id));
+  // Scripts first: nothing is filmed before every one of them came out of the director's loop.
+  const unread = dryRun ? [] : notReady(toShoot);
+  if (unread.length) {
+    const ids = unread.map((scene) => scene.id);
+    if (options.wait) {
+      await settleScripts(workspaceId, projectId, ids);
+      return autoShoot(auth, workspaceId, projectId, false, { checked: true });
+    }
+    if (options.checked) throw AppError.badRequest(`Scene ${unread.map((scene) => scene.position + 1).join(', ')} ${unread.length === 1 ? 'is' : 'are'} not ready to film: open ${unread.length === 1 ? 'it' : 'them'} and press Generate to see why. Nothing was filmed.`);
+    await runScriptCheck(auth, workspaceId, projectId, ids, async (settled) => {
+      if (settled.split.length || settled.needs.length || settled.unread.length) return heldBack(settled);
+      await autoShoot(auth, workspaceId, projectId, false, { checked: true });
+      return 'Filming started.';
+    });
+    return { estimate: { takes: 0, tokens: 0, bytes: 0, perScene: [] }, project: await view(auth, workspaceId, projectId) };
+  }
   const result = toShoot.length
     ? await studio.generate(
         auth,
@@ -2199,7 +2339,12 @@ const batchSize = (sizes: number[], round: number): number => Math.max(1, sizes[
  * character, and every later batch is generated with that fix. With
  * `pauseBetween`, it stops after each batch for review (Continue resumes).
  */
-export async function startSequence(auth: AuthContext, workspaceId: string, projectId: string, options: { sizes?: number[] | undefined; pauseBetween?: boolean | undefined } = {}) {
+export async function startSequence(
+  auth: AuthContext,
+  workspaceId: string,
+  projectId: string,
+  options: { sizes?: number[] | undefined; pauseBetween?: boolean | undefined; wait?: boolean; checked?: boolean } = {},
+): Promise<Awaited<ReturnType<typeof view>>> {
   await access(auth, workspaceId, true);
   const { mv } = await load(workspaceId, projectId);
   assertStage(mv, 'STORYBOARD', 'SHOOT');
@@ -2214,7 +2359,26 @@ export async function startSequence(auth: AuthContext, workspaceId: string, proj
       (row) => row.sceneId,
     ),
   );
-  const queue = scenes.filter((scene) => scene.approvedAt && !withVideo.has(scene.id) && scene.prompt).map((scene) => scene.id);
+  const wanted = scenes.filter((scene) => scene.approvedAt && !withVideo.has(scene.id) && scene.prompt);
+  // Scripts first: the ones never read (or changed since) go through the director's loop, then filming starts.
+  const unread = notReady(wanted);
+  if (unread.length && !options.checked) {
+    const ids = unread.map((scene) => scene.id);
+    const next = { sizes: options.sizes, pauseBetween: options.pauseBetween, checked: true };
+    if (options.wait) {
+      await settleScripts(workspaceId, projectId, ids);
+      return startSequence(auth, workspaceId, projectId, next);
+    }
+    await runScriptCheck(auth, workspaceId, projectId, ids, async (settled) => {
+      if (settled.split.length || settled.needs.length + settled.unread.length >= wanted.length) return heldBack(settled);
+      await startSequence(auth, workspaceId, projectId, next);
+      return settled.needs.length || settled.unread.length ? 'Filming started with the scenes that are ready.' : 'Filming started.';
+    });
+    return view(auth, workspaceId, projectId);
+  }
+  // Only ready scripts are filmed; the ones that still need the artist wait (their cards say why).
+  const queue = wanted.filter((scene) => readyToFilm(scene)).map((scene) => scene.id);
+  if (queue.length === 0 && wanted.length) throw AppError.badRequest(`Scene ${wanted.map((scene) => scene.position + 1).join(', ')} ${wanted.length === 1 ? 'is' : 'are'} not ready to film: open ${wanted.length === 1 ? 'it' : 'them'} and press Generate to see why. Nothing was filmed.`);
   if (queue.length === 0) {
     const unapproved = scenes.filter((scene) => !scene.approvedAt).length;
     throw AppError.badRequest(
@@ -2381,6 +2545,12 @@ async function advanceSequence(projectId: string, take: TakeRow): Promise<void> 
     return;
   }
   try {
+    // A script edited while the batch before it filmed is read again first; a split or an open question pauses here.
+    const settled = await settleScripts(mv.workspaceId, projectId, next);
+    if (settled.split.length || settled.needs.length || settled.unread.length) {
+      await save({ active: false, paused: true, queue, current: null, batch: [], round, error: `${settledText(settled)} ${settled.split.length ? 'Look at the new scenes' : 'Finish them'}, then press Continue. Nothing more was filmed.`.slice(0, 500) });
+      return;
+    }
     // Read at start time: edits made while the previous batch was filming are used.
     await studio.generate(auth, mv.workspaceId, projectId, next, 1, false);
     await save({ queue: queue.slice(size), current: next[0]!, batch: next, round: round + 1 });
@@ -2753,8 +2923,11 @@ export async function fixScene(auth: AuthContext, workspaceId: string, projectId
     ]
       .filter(Boolean)
       .join(' ');
-    await expand(auth, workspaceId, projectId, sceneId, notes.slice(0, 1500), { keepTiming: true, keepScript: stalePlan || !review });
+    await expand(auth, workspaceId, projectId, sceneId, notes.slice(0, 1500), { keepTiming: true, keepScript: stalePlan || !review, settle: false });
   }
+  // The fixed script goes through the loop too; its corrected version is used straight away (this is the fix).
+  const script = await readScript(workspaceId, projectId, sceneId);
+  if (!script.ready && script.check?.suggestion?.passed) await applyText(projectId, sceneId, script.check.suggestion);
   if (softer) await sql`UPDATE studio_scenes SET intensity = 1, updated_at = now() WHERE id = ${sceneId}`;
   const startedAt = new Date();
   const result = await shoot(auth, workspaceId, projectId, sceneId, 1, false);

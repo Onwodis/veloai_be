@@ -326,7 +326,35 @@ export async function applySplit(auth: AuthContext, workspaceId: string, project
   const room = limits.maxScenes - count + 1;
   if (proposal.parts.length > room) throw AppError.badRequest(`A project holds up to ${limits.maxScenes} scenes: delete ${proposal.parts.length - room} first, or keep this one as one shot.`);
 
-  const columnsOf = (part: SplitPart) => ({
+  await replaceWithParts(projectId, scene, proposal.parts);
+  await touch(projectId);
+  return view(auth, workspaceId, projectId);
+}
+
+/** One part of a split scene: its own script, shot, length and lyric. */
+export interface ScenePart {
+  title: string;
+  subtitle: string;
+  description: string;
+  prompt: string;
+  shot: string;
+  transition: string;
+  durationSec: number;
+  lyric: string;
+  mode: string | null;
+  lipSync: boolean;
+  emotion?: string | null | undefined;
+  intensity?: number | null | undefined;
+  characterIds: string[];
+}
+
+/**
+ * The scene becomes its first part (same id, takes, photos and settings) and the others are inserted right
+ * after it as copies of it: wardrobe, place, time of day, venue, venue photos, lyric settings and approval
+ * all carry over. `states`: what the script loop said about each part.
+ */
+export async function replaceWithParts(projectId: string, scene: SceneRow, parts: readonly ScenePart[], states: readonly (SplitState | null)[] = []): Promise<string[]> {
+  const columnsOf = (part: ScenePart) => ({
     title: part.title,
     subtitle: part.subtitle,
     description: part.description,
@@ -338,24 +366,26 @@ export async function applySplit(auth: AuthContext, workspaceId: string, project
     mode: part.mode,
     lip_sync: part.lipSync,
     features_subject: part.characterIds.length > 0,
-    emotion: part.emotion,
-    intensity: part.intensity,
+    emotion: part.emotion ?? null,
+    intensity: part.intensity ?? null,
     transition_mode: 'AI',
   });
-  const last = proposal.parts.length - 1;
+  const last = parts.length - 1;
   // Intro stays on the first part, outro on the last; the parts between are story.
   const kindOf = (index: number): SceneRow['kind'] => (scene.kind === 'INTRO' && index === 0 ? 'INTRO' : scene.kind === 'OUTRO' && index === last ? 'OUTRO' : 'STORY');
-  const [first, ...rest] = proposal.parts;
-  let after = sceneId;
+  const [first, ...rest] = parts;
+  const ids = [scene.id];
   for (const [offset, part] of rest.entries()) {
-    const id = await copySceneRow(sceneId, { ...columnsOf(part), kind: kindOf(offset + 1), reference: null, edits: null, split: null, approved_at: scene.approvedAt });
-    await sql`UPDATE studio_scenes SET character_ids = ${part.characterIds}::uuid[] WHERE id = ${id}`;
-    await placeAfter(projectId, id, after);
-    after = id;
+    const id = await copySceneRow(scene.id, { ...columnsOf(part), kind: kindOf(offset + 1), reference: null, approved_at: scene.approvedAt });
+    const state = states[offset + 1];
+    // (edits is NOT NULL: a fresh part has none, '{}'. Setting it to null made every split fail.)
+    await sql`UPDATE studio_scenes SET character_ids = ${part.characterIds}::uuid[], edits = '{}'::jsonb, split = ${state ? json(state) : null} WHERE id = ${id}`;
+    await placeAfter(projectId, id, ids.at(-1)!);
+    ids.push(id);
   }
-  await sql`UPDATE studio_scenes SET ${sql({ ...columnsOf(first!), kind: kindOf(0) } as unknown as Record<string, never>)}, character_ids = ${first!.characterIds}::uuid[], split = NULL, updated_at = now() WHERE id = ${sceneId}`;
-  await touch(projectId);
-  return view(auth, workspaceId, projectId);
+  const state = states[0];
+  await sql`UPDATE studio_scenes SET ${sql({ ...columnsOf(first!), kind: kindOf(0) } as unknown as Record<string, never>)}, character_ids = ${first!.characterIds}::uuid[], split = ${state ? json(state) : null}, updated_at = now() WHERE id = ${scene.id}`;
+  return ids;
 }
 
 /** The artist keeps the scene as one shot: no more split advice for this script. Free. */

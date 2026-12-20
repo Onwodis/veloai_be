@@ -572,6 +572,9 @@ musicVideoRouter.post('/:projectId/scenes/:sceneId/content-fix', validate({ para
  * Before filming: the director checks the scene for what would make the engine film something else (free).
  *   POST /:projectId/scenes/:sceneId/preflight         → { risk, issues[{ problem, why, fix }], description, prompt }
  *   POST /:projectId/scenes/:sceneId/preflight/apply   { description, prompt } the fixed text onto the scene
+ *   POST /:projectId/scenes/:sceneId/preflight/keep    film these exact words (the artist's call)
+ *   POST /:projectId/scenes/:sceneId/preflight/restore the artist's words before the director corrected them
+ *   POST /:projectId/scripts/check                     every script still to be filmed: read, corrected, split (background)
  *   POST /:projectId/scenes/:sceneId/continue-from     { sourceSceneId } continue that scene's performance
  */
 musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight', validate({ params: sceneParams }), send(async (req, res) => {
@@ -582,6 +585,19 @@ const preflightApplyBody = z.strictObject({ description: text(1000).min(3), prom
 musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight/apply', validate({ params: sceneParams, body: preflightApplyBody }), send(async (req, res) => {
   const { workspaceId, projectId, sceneId } = p(res, sceneParams);
   return { project: await preflight.applyPreflight(requireAuth(req), workspaceId, projectId, sceneId, validBody(req, preflightApplyBody)) };
+}));
+musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight/keep', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await preflight.filmAsWritten(requireAuth(req), workspaceId, projectId, sceneId) };
+}));
+musicVideoRouter.post('/:projectId/scenes/:sceneId/preflight/restore', validate({ params: sceneParams }), send(async (req, res) => {
+  const { workspaceId, projectId, sceneId } = p(res, sceneParams);
+  return { project: await preflight.restoreScript(requireAuth(req), workspaceId, projectId, sceneId) };
+}));
+const scriptsCheckBody = z.strictObject({ sceneId: uuid.optional() });
+musicVideoRouter.post('/:projectId/scripts/check', validate({ params: projectParams, body: scriptsCheckBody }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { project: await director.checkScripts(requireAuth(req), workspaceId, projectId, validBody(req, scriptsCheckBody).sceneId) };
 }));
 const continueBody = z.strictObject({ sourceSceneId: uuid });
 musicVideoRouter.post('/:projectId/scenes/:sceneId/continue-from', validate({ params: sceneParams, body: continueBody }), send(async (req, res) => {

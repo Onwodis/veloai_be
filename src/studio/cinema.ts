@@ -150,8 +150,8 @@ export function productionDesign(input: Pick<PromptInput, 'scene' | 'place' | 'v
  * when the prompt is long): real people and real skin, polished by a top crew and a styling team.
  */
 export const REAL_POLISH =
-  'Real live-action footage from a high-budget shoot by a top crew: cinema camera and primes, tack-sharp eyes, deep blacks, motivated light (a key that sculpts the face, a rim that separates it), a rich, expensive grade; ' +
-  'real people groomed by a styling team (camera-ready hair and make-up, immaculate fitted wardrobe, polished jewellery) with real skin, pores and flyaway hairs, never airbrushed; an art-directed real location with depth.';
+  'Live-action footage by a top crew: cinema primes, tack-sharp eyes, deep blacks, motivated key and rim light, a rich grade; people groomed by a styling team (camera-ready hair and make-up, immaculate fitted wardrobe) ' +
+  'over real skin with pores and flyaway hairs, never airbrushed; a real location with depth.';
 
 /** Subtle head and body turns are where generated footage breaks: keep the anatomy solid through them. */
 export const STABILITY =
@@ -249,7 +249,7 @@ export function facingLine(scene: string | undefined, still = false): string {
   if (scene && FACES_AWAY.test(scene)) return '';
   return still
     ? 'Everyone in the frame is seen from the front or a three-quarter view with the face visible, turned toward the camera or toward what they are doing; nobody is seen from behind.'
-    : 'For the whole shot the people keep facing the camera or what they are doing (front or three-quarter view, faces visible); if they walk, they walk toward the camera or across the frame, never away from it, and the camera stays in front of them.';
+    : 'The people keep facing the camera or what they are doing (front or three-quarter view, faces visible); walking, they come toward the camera or cross the frame, never away from it.';
 }
 
 /**
@@ -260,8 +260,32 @@ export const MOVEMENT =
   'Movement at real-time speed, as a camera records a real person: feet planted and pushing off with each step, weight shifting, arms and hands following through, ' +
   'real momentum and real contact with what they touch; never gliding, floating, sliding, slow motion or robotic moves.';
 
+/**
+ * The line that decides whether a viewer thinks "real" or "AI": how people move, gesture and react, and
+ * what goes on behind them. Never trimmed: measured on real projects, the 2,400-character cap used to cut
+ * LIFE, STABILITY and the background from nearly every shot, so the video model never read them. One
+ * compact line, essential (keep 0), for story and singing shots, natural or Glossy.
+ */
+export function realLife(input: Pick<PromptInput, 'scene' | 'place' | 'lipSync' | 'shot' | 'featuresSubject'>): string {
+  // Asked for on purpose: the footage is still shot with real weight, only its pace is the scene's.
+  const slow = input.shot === 'slow-motion' || /\bslow[- ]?motion\b/i.test(input.scene);
+  const events = lifeEvents(input).split(', ').slice(0, input.lipSync ? 2 : 3).join(', ');
+  const behind = `Behind them life goes on in its own time: ${events}; nobody frozen, repeated or staring into the lens.`;
+  if (!input.featuresSubject || NO_PEOPLE.test(input.scene)) return `Real life caught by a camera${slow ? '' : ' at real-time speed'}: ${events}; everything has weight and moves in its own rhythm, nothing frozen, looping or gliding.`;
+  if (input.lipSync) {
+    return (
+      'A real person caught on camera: breath lifts the chest, weight shifts, shoulders and hands answer the words with small, uneven, unplanned gestures, they blink and glance; ' +
+      `never posed, gliding, looping or robotic. ${behind}`
+    );
+  }
+  return (
+    `A real person caught on camera${slow ? '' : ', at real-time speed'}: feet planted, weight shifting, arms following through, real contact with what they touch; they breathe, blink, hesitate and react with small, uneven, unplanned gestures, ` +
+    `the feeling in the eyes, brows and mouth; solid five-fingered hands; never posed, gliding, floating, ${slow ? '' : 'slow motion '}or robotic. ${behind}`
+  );
+}
+
 /** BLOCKING for a singing shot, whose lip-sync guidance already keeps the face to the camera. */
-export const BLOCKING_SINGING = 'Continuity: nobody appears or vanishes; the set, props, wardrobe, hair and anything held stay exactly the same for the whole shot.';
+export const BLOCKING_SINGING = 'Continuity: nobody appears or vanishes; set, props, wardrobe, hair and anything held stay exactly the same.';
 
 /** Extra negatives for a shot with a person in it whose scene doesn't ask them to face away. */
 export function facingNegative(scene: string | undefined): string {
@@ -495,17 +519,18 @@ export function performancePrompt(input: PromptInput): string {
  * still: the gloss is in the lighting, styling and art direction, not in the skin.
  */
 export const GLOSSY =
-  'Glossy, glamorous high-budget music-video look: luxury art direction (polished chrome, mirrors, marble, sports cars, champagne, fur and gold), saturated jewel-tone key and rim light with deep blacks, ' +
-  'coloured gels and practical neon, sparkling highlights on jewellery and wet surfaces, a little haze catching the light beams, slow-motion beauty moments and confident swagger; ' +
-  'styling and make-up camera-ready and immaculate, while skin keeps its real texture.';
+  'Glossy high-budget look, filmed for real: luxury art direction (chrome, marble, sports cars, gold), jewel-tone key and rim light from practical sources, deep blacks, real highlights on jewellery and wet surfaces, immaculate styling; ' +
+  'the gloss is in the set, the clothes and the light only: people still move, sweat, crease and react like people, skin keeps its pores.';
 
 /**
  * With the glossy look, the glamour must never cost the lead their face: models "glamourise" by
  * lightening skin, slimming and reshaping features. Never trimmed when the subject is in the shot.
  */
 export const GLAM_IDENTITY =
-  'The glamour is styling, never a new face: the lead is exactly the person in the references, with the same skin tone (never lightened, evened or filtered), face shape, eyes, nose, lips, jawline, hairline and body shape. ' +
-  'Make-up, hair styling, wardrobe, jewellery, light and set carry the glam; the face is never slimmed, reshaped, de-aged or retouched, and the lead stays the clear centre of the frame, never upstaged by props or extras.';
+  'The glamour is styling, never a new face: the lead is exactly the person in the references, with the same skin tone (never lightened, evened or filtered), face shape, features, hairline and body; ' +
+  'never slimmed, de-aged or retouched, the same from the first frame to the last, and always the clear centre of the frame.';
+
+export const GLAM_WITH_REFERENCES = 'The glamour is in the styling, light and set only: skin tone never lightened or filtered, the face never slimmed, de-aged or retouched.';
 
 /** The learned corrections, as one line (low priority: trimmed first when the prompt is long). */
 const lessonsLine = (lessons: string[] | undefined): string => (lessons?.length ? `Learned from earlier shots of this video, do not repeat: ${lessons.map((lesson) => lesson.replace(/\.$/, '')).join('; ')}.` : '');
@@ -543,6 +568,8 @@ const FACE_STILL =
  * happening in it (the frame never sits still and the eye always has somewhere to go).
  */
 const LIFE_BY_PLACE: { test: RegExp; events: string }[] = [
+  { test: /\b(cemetery|graveyard|grave|tomb|burial|funeral)\b/, events: 'dry grass and weeds bending in the wind, dust lifting off the earth, birds crossing the sky, long shadows shifting' },
+  { test: /\b(hospital|delivery room|maternity|ward|clinic|labou?r room)\b/, events: 'a nurse working at the bedside, someone passing the doorway, a curtain stirring, a drip swinging slightly' },
   { test: /\b(club|party|parties|lounge|bar|nightlife|dance ?floor|owambe|celebration|wedding|reception|birthday)\b/, events: 'friends talking and laughing, people dancing, a couple hugging, another couple kissing in a corner, glasses raised in a toast, lights sweeping over the crowd' },
   { test: /\b(concert|stage|show|arena|festival|crowd|gig)\b/, events: 'the crowd jumping and singing along, hands in the air, phone lights waving, friends on shoulders, light and haze drifting through the beams' },
   { test: /\b(church|chapel|mosque|congregation|choir|cathedral)\b/, events: 'the congregation swaying and clapping, candles flickering, someone in the pews lifting their hands, an usher walking down the aisle' },
@@ -555,7 +582,16 @@ const LIFE_BY_PLACE: { test: RegExp; events: string }[] = [
 ];
 const DEFAULT_LIFE = 'people in the background talking, laughing and moving about their business, leaves or fabric stirring in the air, light shifting';
 
+/** A scene written for someone alone: the place still moves, but nobody is added to it. */
+const NO_PEOPLE = /\bno (?:people|person|one in (?:shot|frame))\b/i;
+const ALONE = /\b(no (?:people|person)|alone|lonely|empty|deserted|abandoned|solitary|no ?one else|nobody else|by (?:him|her|them)self|on (?:his|her|their) own|private moment)\b/i;
+const QUIET_LIFE = 'cloth, hair and dust stirring in the air, light shifting across the place, small things moving in the draught';
+
 const lifeEvents = (input: Pick<PromptInput, 'scene' | 'place'>): string => {
+  if (ALONE.test(input.scene)) return QUIET_LIFE;
+  // The scene's own words say where it is; the video's general place only when they don't.
+  const own = LIFE_BY_PLACE.find((item) => item.test.test(input.scene.toLowerCase()))?.events;
+  if (own) return own;
   const text = `${input.place ?? ''} ${input.scene}`.toLowerCase();
   return LIFE_BY_PLACE.find((item) => item.test.test(text))?.events ?? DEFAULT_LIFE;
 };
@@ -586,10 +622,9 @@ export function backgroundStill(input: Pick<PromptInput, 'scene' | 'place'>): st
  */
 export const LIP_SYNC =
   'Real singing performance for lip sync: face large in frame (head and shoulders at least a third of the frame height), well lit, toward the camera (at most a three-quarter view), ' +
-  'mouth unobstructed (no microphone, hand or hair over the lips). The face is alive like a singer’s: brows lift and pinch with the phrasing, forehead lines and eye creases form and release, ' +
-  'cheeks lift, nostrils flare on the breaths, the throat moves. The mouth opens only as much as the voice does: small on soft or conversational lines, wider only on belted, held notes, ' +
-  'resting or closed between phrases; never gaping or held open for the camera; the voice’s tension shows in the jaw, lips and eyes. Head and shoulders move with the phrasing. ' +
-  'Real articulation, exactly with the voice (never ahead or behind it): lips press fully shut on m, b and p, the top teeth touch the lower lip on f and v, lips round on o and oo, the tongue shows on th and l.';
+  'mouth unobstructed. The face is alive like a singer’s: brows lift and pinch with the phrasing, forehead and eye creases form and release, cheeks lift, the throat moves. ' +
+  'The mouth opens only as much as the voice does: small on soft lines, wider only on belted, held notes, resting or closed between phrases, never gaping. ' +
+  'Real articulation, exactly with the voice: lips press fully shut on m, b and p, top teeth touch the lower lip on f and v, lips round on o and oo.';
 
 /**
  * Soft passages (humming, low choruses, "ooh"s, cool laid-back lines): a real
@@ -1015,17 +1050,20 @@ export function motionPrompt(input: PromptInput): string {
     { text: CAMERA_LANGUAGE[input.shot] ?? '', keep: KINETIC_SHOTS.has(input.shot) || input.energy === 'wild' ? 10 : 5 },
     { text: clampText(scene, 900), keep: 0, scene: true },
     { text: instrumentLine(input.scene, true), keep: 0 },
-    { text: heritageLine(input), keep: 0 },
-    { text: input.style ? `Mood and look: ${clampText(input.style, 200)}.` : '', keep: 0 },
+    // (The references line already holds the photographed cast: their half is not said twice.)
+    { text: input.references ? heritageLine(input).replace(/ The people in the reference photos keep exactly[^.]*\./, '') : heritageLine(input), keep: 0 },
+    { text: input.style ? `Mood and look: ${clampText(input.style, 160)}.` : '', keep: 8 },
     {
-      text: input.featuresSubject
+      // (With the glossy look, GLAM_IDENTITY below holds the face and body instead.)
+      text: input.featuresSubject && (input.references || input.look !== 'glossy' || animated(input.visual))
         ? input.references
-          ? 'Faces, bone structure, skin and hair come only from the references and never change; this prompt directs only the light, the place, the wardrobe movement and the camera.'
+          ? 'Faces, bone structure, skin and hair come only from the references and never change.'
           : 'The subject keeps exactly the same face, hair, body and wardrobe from the first frame to the last; natural, physically plausible movement.'
         : '',
       keep: 0,
     },
-    { text: input.look === 'glossy' && input.featuresSubject && !animated(input.visual) ? GLAM_IDENTITY : '', keep: 0 },
+    // (The references line already fixes the face: there the glossy half is one short sentence.)
+    { text: input.look === 'glossy' && input.featuresSubject && !animated(input.visual) ? (input.references ? GLAM_WITH_REFERENCES : GLAM_IDENTITY) : '', keep: 0 },
     { text: input.lipSync ? (soft ? LIP_SYNC_SOFT : grooveKind(input.scene) === 'dance' || grooveKind(input.scene) === 'vibe' ? LIP_SYNC_MOVING : LIP_SYNC) : '', keep: 0 },
     // The lip-sync pass copies the performer's style from this footage: it should be THEIR style.
     { text: input.lipSync ? singingLine(input.singing, 160) : '', keep: 10 },
@@ -1033,7 +1071,7 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.movement ? `Body movement: ${clampText(input.movement, input.lipSync ? 220 : 420)}` : '', keep: 8 },
     // Same outfit and same set as the first frame and as every other shot in this place (the first
     // frame carries them in full; here a compact reminder that outlasts the boilerplate).
-    { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 140 : 220).replace(/\.$/, '')}.` : '', keep: 10 },
+    { text: input.wardrobe ? `Same wardrobe as the first frame for the whole shot: ${clampText(input.wardrobe, input.lipSync ? 140 : 200).replace(/\.$/, '')}.` : '', keep: 12 },
     { text: venueLine(input.venue), keep: 7 },
     // People in shot: they face and move as written, and the set stays put (no turning to the door, no walking off).
     // (A singing shot's lip-sync guidance already holds the face to the camera: only the continuity half.)
@@ -1043,13 +1081,15 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.featuresSubject && !input.lipSync ? facingLine(input.scene) : '', keep: 0 },
     // How real people move: the first thing a viewer reads as "AI" when it is wrong (singing shots
     // have their own movement guidance in the lip-sync lines).
-    { text: input.featuresSubject && !input.lipSync ? MOVEMENT : '', keep: 0 },
+    // Live action: movement, gesture, faces, hands and the living background in one line that is never trimmed.
+    { text: animated(input.visual) ? (input.featuresSubject && !input.lipSync ? MOVEMENT : '') : realLife(input), keep: 0 },
     {
       // The emotion, as what the face does, plus how far to take it.
       text: input.lipSync
         ? [
             input.performance?.emotion ? `Delivery: ${input.performance.emotion}: ${PERFORMANCE_EMOTIONS[input.performance.emotion]}.` : '',
-            soft ? INTENSITY_LINE[1] : INTENSITY_LINE[(Math.min(3, Math.max(1, input.performance?.intensity ?? 2)) as 1 | 2 | 3)],
+            // (2 = natural is what LIP_SYNC already describes: only a held-back or full-out delivery is said.)
+            soft ? INTENSITY_LINE[1] : Math.round(input.performance?.intensity ?? 2) === 2 ? '' : INTENSITY_LINE[(Math.min(3, Math.max(1, Math.round(input.performance?.intensity ?? 2))) as 1 | 3)],
           ]
             .filter(Boolean)
             .join(' ')
@@ -1073,7 +1113,8 @@ export function motionPrompt(input: PromptInput): string {
           : '',
       keep: 9,
     },
-    { text: input.featuresSubject ? STABILITY : '', keep: 8 },
+    // (Said briefly in realLife for live action; the full line when there is room.)
+    { text: input.featuresSubject ? STABILITY : '', keep: animated(input.visual) ? 8 : 3 },
     // Animated looks: the style replaces the live-action realism (and must never be trimmed away).
     {
       text: animated(input.visual)
@@ -1082,7 +1123,7 @@ export function motionPrompt(input: PromptInput): string {
           ? REALISM_SINGING
           : REAL_POLISH,
       // Real people with real skin is the standard every shot is judged on: it outlasts the boilerplate.
-      keep: animated(input.visual) ? 0 : 10,
+      keep: animated(input.visual) ? 0 : 11,
     },
     { text: rhythmLine(input.rhythm, input.scene), keep: grooveKind(input.scene) ? 9 : 6 },
     // The song's emotion and its big moments: what makes the cut feel scored, not just timed.
@@ -1094,8 +1135,8 @@ export function motionPrompt(input: PromptInput): string {
     { text: input.musicVideo ? SHORT_FILM : '', keep: 4 },
     // Real faces and a living world outlast the boilerplate (a frozen background reads as generated).
     // (A lip-synced shot's own guidance already brings the face alive: its budget goes to the words and the place.)
-    { text: !animated(input.visual) && input.featuresSubject && !input.lipSync ? FACES_ALIVE : '', keep: 10 },
-    { text: LIFE, keep: 7 },
+    { text: !animated(input.visual) && input.featuresSubject && !input.lipSync ? FACES_ALIVE : '', keep: 3 },
+    { text: LIFE, keep: animated(input.visual) ? 7 : 3 },
     { text: input.creative && !input.energy ? CREATIVE_CAMERA : '', keep: 2 },
     // The camera's energy outranks the realism boilerplate: it is what makes the shot.
     // Lip-synced shots get the energy in a face-safe form: the mouth has to stay sharp for the sync.
@@ -1104,9 +1145,10 @@ export function motionPrompt(input: PromptInput): string {
     // Premium production value at every energy, natural included (live action only); the glossy look on top when chosen.
     // (A moving shot has it in REAL_POLISH; a singing shot has the realism line, so it gets this too.)
     { text: animated(input.visual) || !input.lipSync ? '' : PRODUCTION_VALUE, keep: 10 },
-    { text: input.look === 'glossy' && !animated(input.visual) ? GLOSSY : '', keep: 9 },
+    { text: input.look === 'glossy' && !animated(input.visual) ? GLOSSY : '', keep: 10 },
     // A living world: after the production value so, at the same priority, it is the last of them cut.
-    { text: backgroundLife(input), keep: 9 },
+    // (realLife already carries it, briefly, in live action: the long form only where there is room.)
+    { text: backgroundLife(input), keep: animated(input.visual) ? 9 : 2 },
     // The breathtaking set (the first frame builds it; this keeps it alive): last of the 9s to go.
     { text: !animated(input.visual) && !input.lipSync ? productionDesign(input, true) : '', keep: 9 },
     // What went wrong before in this video: corrections the reviewer distilled (never more than 3).
