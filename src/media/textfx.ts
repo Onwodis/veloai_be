@@ -298,6 +298,8 @@ export function assHeader(frame: TextFrame, styles: { name: string; style: TextS
 }
 
 const ms = (seconds: number): number => Math.round(seconds * 1000);
+/** Letters shown after being hidden (\alpha&HFF& hides every part): the fill solid, the outline and the shadow back to the style's own see-through, not solid black. */
+const shown = (style: TextStyle): string => `\\1a&H00&\\2a&H00&\\3a&H${style.glow > 0 ? '00' : '40'}&\\4a&H80&`;
 
 /**
  * One animated line (or block: \n breaks lines) from `start` for `seconds`, in the named style.
@@ -333,7 +335,7 @@ export function textEvent(input: {
       tags.push(`\\pos(${at.x},${at.y})`);
       break;
     case 'glow':
-      tags.push(`\\pos(${at.x},${at.y})`, `\\alpha&HFF&\\blur24\\t(0,${inMs},\\alpha&H00&${glowBlur || '\\blur0'})`);
+      tags.push(`\\pos(${at.x},${at.y})`, `\\alpha&HFF&\\blur24\\t(0,${inMs},${shown(style)}${glowBlur || '\\blur0'})`);
       break;
     case 'zoom-in':
       tags.push(`\\pos(${at.x},${at.y})`, `\\fscx45\\fscy45\\t(0,${inMs},0.7,\\fscx100\\fscy100)`);
@@ -367,13 +369,13 @@ export function textEvent(input: {
       tags.push(`\\pos(${at.x},${at.y})`);
       const letters = [...raw];
       const per = inMs / Math.max(1, letters.filter((char) => char.trim()).length);
-      let shown = 0;
+      let typed = 0;
       body = letters
         .map((char) => {
           if (char === '\n') return '\\N';
           if (!char.trim()) return char;
-          const t = Math.round(shown++ * per);
-          return `{\\alpha&HFF&\\t(${t},${t + 1},\\alpha&H00&)}${assEscape(char)}`;
+          const t = Math.round(typed++ * per);
+          return `{\\alpha&HFF&\\t(${t},${t + 1},${shown(style)})}${assEscape(char)}`;
         })
         .join('');
       break;
@@ -391,7 +393,7 @@ export function textEvent(input: {
             .filter(Boolean)
             .map((word) => {
               const t = Math.round(index++ * per);
-              return `{\\alpha&HFF&\\t(${t},${t + 280},\\alpha&H00&)}${assEscape(word)}`;
+              return `{\\alpha&HFF&\\t(${t},${t + 280},${shown(style)})}${assEscape(word)}`;
             })
             .join(' '),
         )

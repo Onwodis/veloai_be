@@ -42,8 +42,8 @@ import { downloadToFile, keys, uploadFile } from '../services/storage.service.js
 import { releaseSystem, reserveTokens, settleSystem, touchReservation } from '../services/token.service.js';
 import { assertStorage, SIZE_ESTIMATE } from '../storage/service.js';
 import { LOOKS, type Transition } from '../studio/cinema.js';
-import { clipFilters, overlayOf, parseEdits, writeTextOverlays, type ClipEdits } from '../studio/clipEdits.js';
-import { overlayGraph, overlayHasPicture, overlayInput, overlaysByTarget, withOverlayTexts, type OverlayClip } from '../studio/overlays.js';
+import { burnOnClock, clipFilters, overlayOf, parseEdits, writeTextOverlays, type ClipEdits } from '../studio/clipEdits.js';
+import { overlayGraph, overlayHasPicture, overlaysByTarget, prepareOverlays, type OverlayClip } from '../studio/overlays.js';
 import { cinematicSides, joinGraph, planCuts, segmentFrames } from '../studio/cutPlan.js';
 import { thumbnail } from '../studio/files.js';
 import { getStudioSettings } from '../studio/settings.js';
@@ -137,7 +137,7 @@ interface RangeShot {
   lyricLook: unknown;
   lyricPlace: unknown;
   take: { key: string } | null;
-  /** Scenes / text cards shown over this shot (their texts are already in `edits`), and the scene's full length. */
+  /** Scenes / text cards shown over this shot, and the scene's full length. */
   overlays: OverlayClip[];
   sceneLength: number;
 }
@@ -180,7 +180,7 @@ async function shotsInRange(project: ProjectRow, stage: ExportStage, range: { fr
   const toShot = (row: SceneRead, cut: { head: number; length: number; songFrom: number; timelineFrom: number }): RangeShot => {
     const on = overlays.get(row.id) ?? [];
     const sceneLength = Number(row.durationSec);
-    const edits = withOverlayTexts(parseEdits(row.edits), on, sceneLength);
+    const edits = parseEdits(row.edits);
     return {
       overlays: on,
       sceneLength,
@@ -230,11 +230,10 @@ async function shotsInRange(project: ProjectRow, stage: ExportStage, range: { fr
   return shots;
 }
 
-/** The edits as seen from the marker on: trim-in moved on, effects / texts moved earlier (camera: by its clock offset). */
+/** The take as seen from the marker on: its trim-in moved on (effects, texts and camera moves follow the scene's clock: their offset). */
 function fromHead(edits: ClipEdits, head: number): ClipEdits {
   if (head <= 0.001) return edits;
-  const shift = <T extends { start: number; end: number }>(items: readonly T[]): T[] => items.filter((item) => item.end > head + 0.05).map((item) => ({ ...item, start: Math.max(0, +(item.start - head).toFixed(3)), end: +(item.end - head).toFixed(3) }));
-  return { ...edits, trimIn: Math.min(9, +(edits.trimIn + head * edits.speed).toFixed(3)), effects: shift(edits.effects), texts: shift(edits.texts) };
+  return { ...edits, trimIn: +(edits.trimIn + head * edits.speed).toFixed(3) };
 }
 
 const sanitizeName = (value: string): string =>
@@ -540,7 +539,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
     await step('fetch', 4, `Fetching ${shots.filter((shot) => shot.take).length} take${shots.length === 1 ? '' : 's'}`);
     const files: (string | null)[] = new Array(shots.length).fill(null);
     /** Each shot's overlay takes (null: texts only, or not downloaded). */
-    const overlayFiles: (string | null)[][] = shots.map((shot) => shot.overlays.map(() => null));
+    const overlayFiles: ({ file: string; seconds: number } | null)[][] = shots.map((shot) => shot.overlays.map(() => null));
     const available: number[] = new Array(shots.length).fill(9999);
     const songFile = join(workDir, 'song');
     const songDownload = downloadToFile(song.key, songFile);
@@ -554,7 +553,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
         if (!overlayHasPicture(clip)) continue;
         const overlayFile = join(workDir, `overlay-${index}-${k}.mp4`);
         await downloadToFile(clip.takeKey!, overlayFile);
-        overlayFiles[index]![k] = overlayFile;
+        overlayFiles[index]![k] = { file: overlayFile, seconds: (await probe(overlayFile)).durationSec };
       }
       const edits = fromHead(shot.edits, shot.head);
       const media = await probe(file);
@@ -617,27 +616,23 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
       const edits = fromHead(shot.edits, shot.head);
       const hold = Math.max(0, length - available[index]! + 0.05);
       const cameraFile = join(workDir, `camera-${index}.cmd`);
-      // Camera moves on the scene's own clock: minus what the marker cut off, plus its lead-in handle.
-      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}`, offset: plan.head[index]! / FPS - shot.head });
+      // Camera moves, effects and texts on the scene's own clock: minus what the marker cut off, plus its lead-in handle.
+      const offset = plan.head[index]! / FPS - shot.head;
+      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}`, offset });
       if (pieces.camera) {
         await writeFile(cameraFile, pieces.camera.commands, 'utf8');
         cameraMoves += edits.camera.length;
       }
       const textFile = join(workDir, `texts-${index}.ass`);
-      const texts = (await writeTextOverlays(edits, textFile, { width, height, length: shot.length })) && (await canBurnSubtitles(textFile).catch(() => false));
+      const texts = (await writeTextOverlays(edits, textFile, { width, height, length: shot.sceneLength })) && (await canBurnSubtitles(textFile).catch(() => false));
       // Only what is used is decoded: seek to the trim-in, read just the seconds needed (plus a margin).
       inputs.push(...pieces.input, '-t', (length * edits.speed + 0.6).toFixed(3), '-i', files[index]!);
       const source = `[${inputIndex}:v]`;
       inputIndex += 1;
       // Scenes / text cards shown over this one: their takes as extra inputs.
-      const overlayLabels = shot.overlays.map((clip, k) => {
-        const overlayFile = overlayFiles[index]![k];
-        if (!overlayFile) return null;
-        inputs.push(...overlayInput(clip, overlayFile, shot.sceneLength));
-        inputIndex += 1;
-        return `[${inputIndex - 1}:v]`;
-      });
-      const layered = shot.overlays.length > 0;
+      const over = await prepareOverlays(shot.overlays, overlayFiles[index]!, { workDir, tag: `s${index}`, frame, sceneLength: shot.sceneLength, offset, chainLength: length, firstInput: inputIndex });
+      inputs.push(...over.inputs);
+      const layered = over.layers.length > 0;
       const fix = lighting[index]!;
       const early = pieces.early.length ? `${source}${pieces.early.join(',')}[e${index}]` : null;
       if (early) graph.push(early);
@@ -651,8 +646,8 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
             'setpts=PTS-STARTPTS',
             ...pieces.late,
             ...cinematicSides(plan, transitions, index, frame),
-            // With overlays the words go on after them (an overlay's blur must never smear its own words).
-            ...(texts && !layered ? [subtitlesFilter(textFile)] : []),
+            // The scene's own words; an overlay (and its blur) goes over them, as on the monitor.
+            ...(texts ? [burnOnClock(subtitlesFilter(textFile), offset)] : []),
             ...(fix.brightness !== 0 || fix.saturation !== 1 ? [`eq=brightness=${fix.brightness.toFixed(3)}:saturation=${fix.saturation.toFixed(3)}`] : []),
             'format=yuv420p',
             'setsar=1',
@@ -660,11 +655,7 @@ export async function runRangeExport(clipId: string, options: { dryRun?: boolean
           (layered ? `[p${index}]` : out),
       );
       // The overlays on top, on the scene's own clock (the chain starts at the lead-in, minus what the marker cut).
-      if (layered) {
-        graph.push(...overlayGraph(`[p${index}]`, texts ? `[c${index}]` : out, shot.overlays, overlayLabels, frame, shot.sceneLength, plan.head[index]! / FPS - shot.head, `s${index}`));
-        // The scene's texts and the overlays' words, sharp on top of everything.
-        if (texts) graph.push(`[c${index}]${subtitlesFilter(textFile)},format=yuv420p,setsar=1${out}`);
-      }
+      if (layered) graph.push(...overlayGraph(`[p${index}]`, out, over.layers, frame, `s${index}`));
       labels.push(out);
       segments.push({ inputs, graph, out, frames });
     }

@@ -4,6 +4,9 @@
  * no database query is made).
  */
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { absentCast, artistAbsent, impliedCast } from '../musicvideo/impliedCast.js';
 import { mentioned, withoutAt } from '../musicvideo/setPick.js';
@@ -12,8 +15,8 @@ import { expensiveLine, adornmentAsked, GLOSSY, keyframePrompt, motionPrompt, ne
 import { partsThatFit, passes, runScriptLoop, samePlace, shareSeconds, whatFits, type LoopScene, type Review } from '../musicvideo/scriptLoop.js';
 import { checkBasis, currentCheck, readyToFilm, splitAdvice, type ScriptCheck } from '../musicvideo/shotSplit.js';
 import type { DirectorContext } from '../musicvideo/director.js';
-import { clipEditsSchema, overlayOf, parseEdits, type OverlayStyle } from '../studio/clipEdits.js';
-import { overlayBox, overlayGraph, withOverlayTexts, type OverlayClip } from '../studio/overlays.js';
+import { clipEditsSchema, OVERLAY_STYLES, overlayOf, parseEdits, type OverlayStyle } from '../studio/clipEdits.js';
+import { overlayBox, overlayGraph, overlayTiming, prepareOverlays, type OverlayClip } from '../studio/overlays.js';
 import { ffmpeg } from '../media/ffmpeg.js';
 
 const ARTIST = { id: 'A', name: 'Tolu', isArtist: true };
@@ -241,6 +244,8 @@ describe('scene overlays', () => {
     edits: parseEdits({ texts: [{ id: 't1', text: 'Lagos, 1998', start: 0, end: 2 }] }),
     takeKey: 'x',
     card: false,
+    skip: 0,
+    total: (patch.until ?? overlay.until) - (patch.at ?? overlay.at),
     edges: { in: true, out: true },
   });
   it('places a dragged inset where it was let go, inside the frame', () => {
@@ -249,16 +254,33 @@ describe('scene overlays', () => {
     assert.ok(box.x >= 0 && box.x + box.width <= 1280);
     assert.ok(Math.abs(box.x + box.border + box.width / 2 - 320) <= 4);
   });
-  it('moves its texts to when it comes in, cut off when it goes', () => {
-    const edits = withOverlayTexts(parseEdits({}), [clip({ at: 1, until: 2.5 })], 6);
-    assert.deepEqual(
-      edits.texts.map((text) => [text.start, text.end]),
-      [[1, 2.5]],
-    );
+  it('runs on its own clock: over a lead-in, after a marker, and on across a cut', () => {
+    // 0.5 s of transition first: it comes in half a second later on the render.
+    assert.deepEqual(overlayTiming(clip({ at: 1, until: 2.5 }), 6, 0.5, 7), { from: 1.5, to: 3, local: 0 });
+    // A marker cut 2 s off the scene: it is already one second in.
+    assert.deepEqual(overlayTiming(clip({ at: 1, until: 2.5 }), 6, -2, 4), { from: 0, to: 0.5, local: 1 });
+    // The second scene of an overlay over a cut: it covers the transition too and carries on where it was.
+    const second = { ...clip({ at: 0, until: 2 }), skip: 1.5, total: 3.5, edges: { in: false, out: true } };
+    assert.deepEqual(overlayTiming(second, 6, 0.5, 7), { from: 0, to: 2.5, local: 1 });
   });
-  it('renders through ffmpeg', async () => {
-    const graph = ['[0:v]format=yuv420p[p]', ...overlayGraph('[p]', '[v]', [clip({ style: 'pip', blur: 0.4, opacity: 0.8 })], ['[1:v]'], { width: 320, height: 180, fps: 24 }, 4, 0, 'a')].join(';');
-    await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=320x180:r=24:d=4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=3', '-filter_complex', graph, '-map', '[v]', '-frames:v', '48', '-f', 'null', '-']);
+  it('renders every style, with its words, see-through, over a cut and longer than its take', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'overlay-test-'));
+    try {
+      const take = join(workDir, 'take.mp4');
+      await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=1', '-pix_fmt', 'yuv420p', take]);
+      const frame = { width: 320, height: 180, fps: 24 };
+      const clips = [...OVERLAY_STYLES.map((style) => clip({ style, blur: 0.4, opacity: 0.8 })), clip({ clear: true }), { ...clip({ at: 0, until: 2 }), skip: 1.5, total: 3.5, edges: { in: false, out: true } }];
+      const fx = parseEdits({ texts: clips[0]!.edits.texts, effects: [{ id: 'e', effect: 'glow', start: 0, end: 2, amount: 0.5, rate: 2 }], look: 'filmic' });
+      for (const [index, item] of clips.entries()) {
+        const { inputs, layers } = await prepareOverlays([{ ...item, edits: fx }], [{ file: take, seconds: 1 }], { workDir, tag: `t${index}`, frame, sceneLength: 4, offset: 0.5, chainLength: 4.5, firstInput: 1 });
+        assert.equal(layers.length, 1);
+        assert.ok(layers[0]!.texts, 'its words were dropped');
+        const graph = ['[0:v]format=yuv420p[p]', ...overlayGraph('[p]', '[v]', layers, frame, `t${index}`)].join(';');
+        await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=320x180:r=24:d=5', ...inputs, '-filter_complex', graph, '-map', '[v]', '-frames:v', '108', '-f', 'null', '-']);
+      }
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
   });
 });
 

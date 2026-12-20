@@ -3,21 +3,26 @@
  * place in the video (edits.overlay, studio/clipEdits.ts sceneOverlaySchema). The export
  * (musicvideo/rangeExport.ts) and the final cut (studio/assemble.ts) composite them onto their scene:
  *
- *   texts      the overlay scene's own texts (a text card's words) join the scene's texts, moved to when the
- *              overlay comes in and cut off when it goes, so they render with every other text
- *   picture    its selected take over the scene from `at` to `until`: opacity, fades in / out, and with
- *              `clear` its dark background drops out (a text card with `clear` shows only its words, so its
- *              background picture is not composited at all)
- *   blur       the scene underneath blurred while the overlay shows (`blur`, 0–1)
+ *   texts      the overlay scene's own texts (a text card's words) on their own transparent layer, inside the
+ *              overlay's box, with its opacity and fades, animated on the overlay's OWN clock: an overlay that
+ *              runs over a cut carries its animation on (it never starts again in the next scene)
+ *   picture    its selected take over the scene from `at` to `until`: opacity, fades in / out, its own look and
+ *              effects, held on its last frame when it is shorter than the overlay, and with `clear` screened
+ *              over the scene (a text card with `clear` shows only its words: no background at all)
+ *   blur       the scene underneath blurred while the overlay shows (`blur`, 0–1), fading with it
  *   style      where and how it sits (overlayBox): full frame; picture-in-picture (a framed inset in a
  *              corner); a centred framed window; one half of the screen; a cinematic band across the
  *              middle (hairlines above and below); a double exposure (its dark parts drop out, colour
  *              muted: a dreamy blend); a soft vignette (an oval that fades into the scene)
  *
+ * The same picture as the monitor draws (fe storyboard/SceneOverlays.tsx OverlayLayers): change both together.
+ *
  * An overlay that is switched off (`enabled: false`) or whose scene is gone is left out.
  */
-import { overlayLook, overlayOf, parseEdits, type ClipEdits, type SceneOverlay } from './clipEdits.js';
-import type { TextStyle } from '../media/textfx.js';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { canBurnSubtitles, filterPath, subtitlesFilter } from '../media/ffmpeg.js';
+import { burnOnClock, clipFilters, overlayOf, parseEdits, writeTextOverlays, type ClipEdits, type SceneOverlay } from './clipEdits.js';
 import { sql } from './sql.js';
 
 /** A text card's take engine (musicvideo/textCard.ts CARD_ENGINE; not imported: that module pulls in the studio service). */
@@ -33,6 +38,9 @@ export interface OverlayClip {
   takeKey: string | null;
   /** A text card (its picture is just a background). */
   card: boolean;
+  /** Seconds into the overlay where this piece starts (an overlay over a cut is one piece per scene), and how long the whole overlay runs. */
+  skip: number;
+  total: number;
   /** This piece starts / ends where the overlay itself comes in / goes (only there does it fade). */
   edges: { in: boolean; out: boolean };
 }
@@ -80,7 +88,9 @@ export async function overlaysByTarget(projectId: string): Promise<Map<string, O
         sceneId: row.id,
         position: row.position,
         overlay: { ...overlay, on: span.id, at: +at.toFixed(3), until: +until.toFixed(3) },
-        edits: skip > 0.001 ? { ...edits, trimIn: Math.min(60, +(edits.trimIn + skip * edits.speed).toFixed(3)), texts: edits.texts.map((text) => ({ ...text, start: Math.max(0, +(text.start - skip).toFixed(3)), end: +(text.end - skip).toFixed(3) })).filter((text) => text.end > 0.05) } : edits,
+        edits,
+        skip: +skip.toFixed(3),
+        total: +(to - from).toFixed(3),
         takeKey: row.takeStatus === 'READY' && row.videoKey ? row.videoKey : null,
         card: row.engine === CARD_ENGINE,
         edges: { in: Math.abs(span.start + at - from) < 0.01, out: Math.abs(span.start + until - to) < 0.01 },
@@ -96,41 +106,6 @@ export function overlayWindow(overlay: SceneOverlay, sceneLength: number): { at:
   const at = Math.max(0, Math.min(overlay.at, sceneLength));
   const until = Math.max(at, Math.min(overlay.until, sceneLength));
   return until - at >= 0.2 ? { at, until } : null;
-}
-
-/** Where a text's centre sits on the frame (0-1): its dragged spot, else its row. */
-function textCentre(look: TextStyle): { x: number; y: number } {
-  if (look.x !== undefined && look.y !== undefined) return { x: look.x, y: look.y };
-  return { x: 0.5, y: look.position === 'top' ? 0.12 : look.position === 'middle' ? 0.5 : look.position === 'lower-third' ? 0.76 : 0.9 };
-}
-
-/**
- * The scene's edits with its overlays' texts added (moved to when each comes in, cut off when it goes).
- * An overlay shown as an inset or a window keeps its words inside its box: each text's place and size
- * are mapped into the box (as the monitor draws them).
- */
-export function withOverlayTexts(edits: ClipEdits, overlays: readonly OverlayClip[], sceneLength: number): ClipEdits {
-  const added = overlays.flatMap((clip) => {
-    const window = overlayWindow(clip.overlay, sceneLength);
-    if (!window) return [];
-    const boxed = clip.overlay.style === 'pip' || clip.overlay.style === 'window';
-    const frame = { width: 1920, height: 1080 };
-    const box = boxed ? overlayBox(clip, frame) : null;
-    return clip.edits.texts
-      .map((text) => {
-        const moved = { ...text, id: `ov-${clip.sceneId.slice(0, 8)}-${text.id}`.slice(0, 40), start: +(text.start + window.at).toFixed(3), end: +Math.min(text.end + window.at, window.until).toFixed(3) };
-        if (!box) return moved;
-        const look = overlayLook(text);
-        const centre = textCentre(look);
-        const left = (box.x + box.border) / frame.width;
-        const top = (box.y + box.border) / frame.height;
-        const width = box.width / frame.width;
-        const height = box.height / frame.height;
-        return { ...moved, look: { ...look, x: +(left + centre.x * width).toFixed(4), y: +(top + centre.y * height).toFixed(4), size: Math.max(0.3, +(look.size * width).toFixed(3)) } };
-      })
-      .filter((text) => text.end - text.start >= 0.1);
-  });
-  return added.length ? { ...edits, texts: [...edits.texts, ...added] } : edits;
 }
 
 /** True when the overlay's picture is composited (a text card with a clear or fully transparent background only adds its words). */
@@ -175,81 +150,185 @@ export function overlayBox(clip: OverlayClip, frame: { width: number; height: nu
   }
 }
 
-/** Input options for an overlay's take: from its trim-in, just the seconds it shows. */
-export function overlayInput(clip: OverlayClip, file: string, sceneLength: number): string[] {
+/**
+ * When a piece shows on its scene's render, in the chain's time (`offset` turns scene time into it: the chain
+ * starts before the scene when a transition leads into it, or later when a marker cut its head off), and how
+ * far into the overlay it is there. Where the overlay runs on over the cut it covers the transition too, so it
+ * never blinks off between two scenes.
+ */
+export function overlayTiming(clip: OverlayClip, sceneLength: number, offset: number, chainLength: number): { from: number; to: number; local: number } | null {
   const window = overlayWindow(clip.overlay, sceneLength);
-  const seconds = window ? window.until - window.at : 0.5;
-  return ['-ss', clip.edits.trimIn.toFixed(3), '-t', (seconds * clip.edits.speed + 0.3).toFixed(3), '-i', file];
+  if (!window) return null;
+  let from = clip.edges.in ? window.at + offset : 0;
+  let local = clip.skip + (from - (window.at + offset));
+  if (local < 0) {
+    from -= local;
+    local = 0;
+  }
+  if (from < 0) {
+    local -= from;
+    from = 0;
+  }
+  const to = Math.min(chainLength, clip.edges.out ? window.until + offset : chainLength);
+  return to - from >= 0.05 ? { from, to, local } : null;
+}
+
+/** An overlay ready for the graph: when it shows, its take's input label and its words' .ass file (either can be missing). */
+export interface OverlayLayer {
+  clip: OverlayClip;
+  timing: { from: number; to: number; local: number };
+  input: string | null;
+  texts: string | null;
+  /** The picture's camera commands file (its camera moves), when it has any. */
+  camera?: string | undefined;
+}
+
+/** Input options for an overlay's take: from where the piece is into it, just the seconds it shows. */
+export function overlayInput(clip: OverlayClip, timing: OverlayLayer['timing'], file: string, available: number): string[] {
+  // Past its end it holds its last frame (as the monitor does): always at least a frame to hold.
+  const start = Math.max(0, Math.min(clip.edits.trimIn + timing.local * clip.edits.speed, available - 0.15));
+  return ['-ss', start.toFixed(3), '-t', ((timing.to - timing.from) * clip.edits.speed + 0.3).toFixed(3), '-i', file];
 }
 
 /**
- * Filter-graph lines that put the overlays over `base` and write `out`. `inputs[i]` is the overlay's input
- * label (e.g. "[3:v]") or null (texts only); `offset` turns scene time into the chain's time (the chain starts
- * before the scene when a transition leads into it, or later when a marker cut its head off).
+ * Prepares a scene's overlays: their words written for the text engine, their inputs listed. `takes[k]` is the
+ * downloaded take (with its length) or null; inputs are numbered from `firstInput`.
  */
-export function overlayGraph(
-  base: string,
-  out: string,
+export async function prepareOverlays(
   clips: readonly OverlayClip[],
-  inputs: readonly (string | null)[],
-  frame: { width: number; height: number; fps: number },
-  sceneLength: number,
-  offset: number,
-  tag: string,
-): string[] {
+  takes: readonly ({ file: string; seconds: number } | null)[],
+  at: { workDir: string; tag: string; frame: { width: number; height: number; fps: number }; sceneLength: number; offset: number; chainLength: number; firstInput: number },
+): Promise<{ inputs: string[]; layers: OverlayLayer[] }> {
+  const inputs: string[] = [];
+  const layers: OverlayLayer[] = [];
+  let next = at.firstInput;
+  for (const [k, clip] of clips.entries()) {
+    const timing = overlayTiming(clip, at.sceneLength, at.offset, at.chainLength);
+    if (!timing) continue;
+    const take = overlayHasPicture(clip) ? takes[k] : null;
+    const box = overlayBox(clip, at.frame);
+    const words = textFrame(clip, at.frame);
+    const file = join(at.workDir, `overlay-${at.tag}-${k}.ass`);
+    const written = (await writeTextOverlays(clip.edits, file, { width: words.width, height: words.height, length: clip.total })) && (await canBurnSubtitles(file).catch(() => false));
+    const layer: OverlayLayer = { clip, timing, input: take ? `[${next}:v]` : null, texts: written ? file : null };
+    if (take) {
+      inputs.push(...overlayInput(clip, timing, take.file, take.seconds));
+      next += 1;
+      const camera = join(at.workDir, `overlay-${at.tag}-${k}.cmd`);
+      const pieces = clipFilters(clip.edits, { ...pictureFrame(box, at.frame.fps, timing), tag: `${at.tag}x${k}` }, { file: camera, filterPath: filterPath(camera), tag: `cam${at.tag}x${k}`, offset: -timing.local });
+      if (pieces.camera) {
+        await writeFile(camera, pieces.camera.commands, 'utf8');
+        layer.camera = camera;
+      }
+    }
+    if (layer.input || layer.texts || clip.overlay.blur > 0.01) layers.push(layer);
+  }
+  return { inputs, layers };
+}
+
+const boxed = (clip: OverlayClip): boolean => clip.overlay.style === 'pip' || clip.overlay.style === 'window';
+const pictureFrame = (box: { width: number; height: number }, fps: number, timing: OverlayLayer['timing']): { width: number; height: number; fps: number; length: number } => ({ width: box.width, height: box.height, fps, length: timing.to - timing.from });
+/** The frame an overlay's words are laid out in: its box (inset, window), else the whole picture. */
+function textFrame(clip: OverlayClip, frame: { width: number; height: number }): { width: number; height: number; x: number; y: number } {
+  if (!boxed(clip)) return { width: frame.width, height: frame.height, x: 0, y: 0 };
+  const box = overlayBox(clip, frame);
+  return { width: box.width, height: box.height, x: box.x + box.border, y: box.y + box.border };
+}
+
+/** Filter-graph lines that put the overlays over `base` and write `out`. */
+export function overlayGraph(base: string, out: string, layers: readonly OverlayLayer[], frame: { width: number; height: number; fps: number }, tag: string): string[] {
   const graph: string[] = [];
   let current = base;
   let step = 0;
   const next = (): string => `[${tag}o${step++}]`;
-  clips.forEach((clip, index) => {
-    const window = overlayWindow(clip.overlay, sceneLength);
-    if (!window) return;
-    const at = Math.max(0, window.at + offset);
-    const until = Math.max(at + 0.1, window.until + offset);
-    const enable = `enable='between(t,${at.toFixed(3)},${until.toFixed(3)})'`;
-    // The scene underneath, blurred while the overlay shows.
+  layers.forEach(({ clip, timing, input, texts, camera }, index) => {
+    const { from, to, local } = timing;
+    const length = to - from;
+    const enable = `enable='between(t,${from.toFixed(3)},${to.toFixed(3)})'`;
+    const fade = Math.min(clip.overlay.fade, length / 2);
+    const fadeIn = fade > 0.02 && clip.edges.in && local < 0.01;
+    const fadeOut = fade > 0.02 && clip.edges.out;
+    /** Fades only where the overlay really comes in / goes (not where it crosses a cut); `start` = the layer's own time when it comes in. */
+    const fades = (start: number, alpha: boolean): string[] => [
+      ...(fadeIn ? [`fade=t=in:st=${start.toFixed(3)}:d=${fade.toFixed(3)}${alpha ? ':alpha=1' : ''}`] : []),
+      ...(fadeOut ? [`fade=t=out:st=${(start + length - fade).toFixed(3)}:d=${fade.toFixed(3)}${alpha ? ':alpha=1' : ''}`] : []),
+    ];
+    // The scene underneath, blurred while the overlay shows (softening in and out with it).
     if (clip.overlay.blur > 0.01) {
-      const sigma = (2 + clip.overlay.blur * 28).toFixed(1);
+      const sigma = ((2 + clip.overlay.blur * 28) * (Math.min(frame.width, frame.height) / 1080)).toFixed(1);
       const [a, b, blurred, merged] = [next(), next(), next(), next()];
-      graph.push(`${current}split${a}${b}`, `${b}gblur=sigma=${sigma}${blurred}`, `${a}${blurred}overlay=${enable}${merged}`);
+      graph.push(`${current}split${a}${b}`, `${b}gblur=sigma=${sigma},format=yuva420p${fades(from, true).map((item) => `,${item}`).join('')}${blurred}`, `${a}${blurred}overlay=${enable}${merged}`);
       current = merged;
     }
-    const input = inputs[index];
-    if (!input || !overlayHasPicture(clip)) return;
-    const length = until - at;
-    const fade = Math.min(clip.overlay.fade, length / 2);
-    const picture = next();
-    const box = overlayBox(clip, frame);
     const style = clip.overlay.style;
-    graph.push(
-      `${input}` +
-        [
-          ...(clip.edits.speed !== 1 ? [`setpts=PTS/${clip.edits.speed.toFixed(3)}`] : []),
-          `scale=${box.width}:${box.height}:force_original_aspect_ratio=increase:flags=lanczos`,
-          `crop=${box.width}:${box.height}`,
-          'setsar=1',
-          `fps=${frame.fps}`,
-          // Double exposure: colour muted, a little lifted; vignette: the edges fall to black (keyed out below).
-          ...(style === 'double' ? ['hue=s=0.55', 'eq=contrast=1.08'] : []),
-          ...(style === 'vignette' ? ['vignette=angle=PI/3.2'] : []),
-          'format=rgba',
-          // Transparent background: the dark ground drops out, what is lit stays (double exposure: much more of it).
-          ...(style === 'double' ? ['colorkey=0x000000:0.34:0.3'] : style === 'vignette' ? ['colorkey=0x000000:0.12:0.28'] : clip.overlay.clear ? ['colorkey=0x000000:0.16:0.12'] : []),
-          // A fine light frame round an inset / window, hairlines above and below a band.
-          ...(box.border ? [box.band ? `pad=${box.width}:${box.height + 2 * box.border}:0:${box.border}:color=white@0.82` : `pad=${box.width + 2 * box.border}:${box.height + 2 * box.border}:${box.border}:${box.border}:color=white@0.88`] : []),
-          // Its picture's own see-through (the background) times the overlay's opacity.
-          ...(clip.overlay.opacity * clip.overlay.backdrop < 0.999 ? [`colorchannelmixer=aa=${(clip.overlay.opacity * clip.overlay.backdrop).toFixed(3)}`] : []),
-          // Fades only where the overlay really comes in / goes (not where it crosses a cut).
-          ...(fade > 0.02 && clip.edges.in ? [`fade=t=in:st=0:d=${fade.toFixed(3)}:alpha=1`] : []),
-          ...(fade > 0.02 && clip.edges.out ? [`fade=t=out:st=${Math.max(0, length - fade).toFixed(3)}:d=${fade.toFixed(3)}:alpha=1`] : []),
-          `trim=duration=${length.toFixed(3)}`,
-          `setpts=PTS-STARTPTS+${at.toFixed(3)}/TB`,
-        ].join(',') +
-        picture,
-    );
-    const merged = next();
-    graph.push(`${current}${picture}overlay=x=${box.x}:y=${box.y}:eof_action=pass:format=auto:${enable}${merged}`);
-    current = merged;
+    if (input && overlayHasPicture(clip)) {
+      const box = overlayBox(clip, frame);
+      const look = clipFilters(clip.edits, { ...pictureFrame(box, frame.fps, timing), offset: -local, tag: `${tag}x${index}` }, camera ? { file: camera, filterPath: filterPath(camera), tag: `cam${tag}x${index}`, offset: -local } : undefined);
+      // Screened over the scene: what is lit stays, the dark drops out (a double exposure, or footage with a transparent background).
+      const screened = style === 'double' || clip.overlay.clear;
+      const opacity = clip.overlay.opacity * clip.overlay.backdrop;
+      const picture = next();
+      const prepared = [
+        ...look.early,
+        `scale=${box.width}:${box.height}:force_original_aspect_ratio=increase:flags=lanczos`,
+        `crop=${box.width}:${box.height}`,
+        'setsar=1',
+        `fps=${frame.fps}`,
+        // Shorter than the overlay: its last frame is held (a text card's background stays to the end).
+        `tpad=stop_mode=clone:stop_duration=${length.toFixed(3)}`,
+        `trim=duration=${length.toFixed(3)}`,
+        'setpts=PTS-STARTPTS',
+        ...look.late,
+        // Double exposure: colour muted, a little lifted.
+        ...(style === 'double' ? ['eq=saturation=0.55:contrast=1.08'] : []),
+      ];
+      // A fine light frame round an inset / window, hairlines above and below a band.
+      const border = box.border ? [box.band ? `pad=${box.width}:${box.height + 2 * box.border}:0:${box.border}:color=white@0.82` : `pad=${box.width + 2 * box.border}:${box.height + 2 * box.border}:${box.border}:${box.border}:color=white@0.88`] : [];
+      const merged = next();
+      if (screened) {
+        const under = next();
+        graph.push(
+          `${input}${[...prepared, 'format=gbrp', ...border, ...(opacity < 0.999 ? [`colorchannelmixer=rr=${opacity.toFixed(3)}:gg=${opacity.toFixed(3)}:bb=${opacity.toFixed(3)}`] : []), ...fades(0, false), `pad=${frame.width}:${frame.height}:${box.x}:${box.y}:color=black`, `setpts=PTS+${from.toFixed(3)}/TB`].join(',')}${picture}`,
+          `${current}format=gbrp${under}`,
+          `${under}${picture}blend=all_mode=screen:eof_action=pass:${enable}${merged}`,
+        );
+      } else {
+        const tail = [...border, ...(opacity < 0.999 ? [`colorchannelmixer=aa=${opacity.toFixed(3)}`] : []), ...fades(0, true), `setpts=PTS+${from.toFixed(3)}/TB`].join(',');
+        if (style === 'vignette') {
+          // An oval that melts into the scene (the monitor's mask: solid to 42 % of the way out, gone at 74 %), drawn once and held.
+          const [plain, mask] = [next(), next()];
+          const far = `hypot((X-W/2)/(W/sqrt(2)),(Y-H/2)/(H/sqrt(2)))`;
+          graph.push(
+            `${input}${prepared.join(',')},format=rgba${plain}`,
+            `color=c=black:s=${box.width}x${box.height}:r=${frame.fps}:d=${(1 / frame.fps).toFixed(5)},format=gray,geq=lum='255*clip((0.74-${far})/0.32,0,1)',loop=loop=-1:size=1:start=0,setpts=N/(${frame.fps}*TB),trim=duration=${length.toFixed(3)}${mask}`,
+            `${plain}${mask}alphamerge,${tail}${picture}`,
+          );
+        } else graph.push(`${input}${prepared.join(',')},format=rgba,${tail}${picture}`);
+        graph.push(`${current}${picture}overlay=x=${box.x}:y=${box.y}:eof_action=pass:format=auto:${enable}${merged}`);
+      }
+      current = merged;
+    }
+    if (texts) {
+      // Its words on a transparent layer the size of its box: sharp, with the overlay's opacity and fades, clipped to the box.
+      const words = textFrame(clip, frame);
+      const [layer, merged] = [next(), next()];
+      graph.push(
+        `color=c=black@0.0:s=${words.width}x${words.height}:r=${frame.fps}:d=${length.toFixed(3)},format=rgba,` +
+          [
+            burnOnClock(`${subtitlesFilter(texts)}:alpha=1`, -local),
+            // The text engine leaves colours multiplied by their own alpha: put back, or every edge would darken.
+            'format=gbrap',
+            'unpremultiply=inplace=1',
+            ...(clip.overlay.opacity < 0.999 ? [`colorchannelmixer=aa=${clip.overlay.opacity.toFixed(3)}`] : []),
+            ...fades(0, true),
+            'format=rgba',
+            `setpts=PTS+${from.toFixed(3)}/TB`,
+          ].join(',') +
+          layer,
+        `${current}${layer}overlay=x=${words.x}:y=${words.y}:eof_action=pass:format=auto:${enable}${merged}`,
+      );
+      current = merged;
+    }
   });
   graph.push(`${current}format=yuv420p,setsar=1${out}`);
   return graph;

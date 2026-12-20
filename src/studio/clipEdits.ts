@@ -147,7 +147,7 @@ function legacyZoom(edits: ClipEdits, length: number): CameraMove[] {
  */
 export function clipFilters(
   edits: ClipEdits,
-  frame: { width: number; height: number; fps: number; length: number },
+  frame: { width: number; height: number; fps: number; length: number; offset?: number; tag?: string },
   camera?: { file: string; filterPath: string; tag: string; offset?: number },
 ): { input: string[]; early: string[]; late: string[]; camera: (CameraRender & { file: string }) | null } {
   const input = edits.trimIn > 0 ? ['-ss', edits.trimIn.toFixed(3)] : [];
@@ -178,7 +178,7 @@ export function clipFilters(
     const cool = (-warmth * 0.08).toFixed(3);
     late.push(`colorbalance=rm=${amount}:rh=${amount}:bm=${cool}:bh=${cool}`);
   }
-  late.push(...effectFilters(edits.effects, frame));
+  late.push(...effectFilters(edits.effects, { ...frame, offset: frame.offset ?? camera?.offset ?? 0 }));
   return { input, early, late, camera: rendered };
 }
 
@@ -209,7 +209,8 @@ export function overlayLook(text: TextOverlay): TextStyle {
 
 /**
  * Writes the clip's texts as an .ass file for the text engine (bundled fonts, animated entrances and
- * exits; burn it with media/ffmpeg.ts subtitlesFilter). Returns false when there is nothing to draw.
+ * exits), timed on the clip's OWN clock: burn it with burnOnClock, so a lead-in or a marker never moves or
+ * restarts an animation. Returns false when there is nothing to draw.
  */
 export async function writeTextOverlays(edits: ClipEdits, file: string, frame: { width: number; height: number; length: number }): Promise<boolean> {
   const texts = edits.texts.filter((text) => text.end > text.start && text.start < frame.length);
@@ -221,3 +222,11 @@ export async function writeTextOverlays(edits: ClipEdits, file: string, frame: {
   await writeFile(file, [...assHeader(frame, looks.map((style, index) => ({ name: `T${index}`, style }))), ...events, ''].join('\n'), 'utf8');
   return true;
 }
+
+/**
+ * Draws an .ass file timed on a clip's own clock inside a chain that started elsewhere: `offset` is the chain
+ * time at which the clip's clock reads 0 (negative: the clip was already running). The text engine sees the
+ * clip's time, so an animation carries on exactly where it was; the picture's own timing is untouched.
+ */
+export const burnOnClock = (subtitles: string, offset: number): string =>
+  Math.abs(offset) < 0.0005 ? subtitles : `setpts=PTS${offset > 0 ? '-' : '+'}${Math.abs(offset).toFixed(4)}/TB,${subtitles},setpts=PTS${offset > 0 ? '+' : '-'}${Math.abs(offset).toFixed(4)}/TB`;

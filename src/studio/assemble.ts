@@ -32,8 +32,8 @@ import { logger } from '../utils/logger.js';
 import { reportError } from '../services/errorReport.js';
 import { ASPECTS, LOOKS, type Transition } from './cinema.js';
 import { cinematicSides, joinGraph, planCuts } from './cutPlan.js';
-import { clipFilters, overlayOf, parseEdits, writeTextOverlays } from './clipEdits.js';
-import { overlayGraph, overlayHasPicture, overlayInput, overlaysByTarget, withOverlayTexts, type OverlayClip } from './overlays.js';
+import { burnOnClock, clipFilters, overlayOf, parseEdits, writeTextOverlays } from './clipEdits.js';
+import { overlayGraph, overlayHasPicture, overlaysByTarget, prepareOverlays, type OverlayClip } from './overlays.js';
 import { parseTitles, writeOpeningAss, writeOverlayAss } from '../musicvideo/titles.js';
 import { cutToRange, songRuns, syncPlan, type SongRun, type SyncPlan } from '../musicvideo/sync.js';
 import * as fal from './fal.js';
@@ -200,15 +200,11 @@ export async function runAssembly(projectId: string): Promise<void> {
       ORDER BY s.position`;
     if (scenes.length === 0) throw new Error('Pick a take for at least one scene before assembling.');
     const takeKey = (scene: (typeof scenes)[number]): string => scene.takeVideoKey;
-    // Scenes / text cards shown over others (music video): their texts join the scene's texts here, their
-    // pictures are composited when each scene is conformed. `sceneClock`: each scene's full length and how
+    // Scenes / text cards shown over others (music video): composited, words and all, when each scene is
+    // conformed. `sceneClock`: each scene's full length and how
     // much the start marker cut off its head (an overlay is timed on the scene's own clock).
     const overlaysOn: Map<string, OverlayClip[]> = project.kind === 'MUSIC_VIDEO' ? await overlaysByTarget(projectId) : new Map();
     const sceneClock = new Map(scenes.map((scene) => [scene.id, { length: Number(scene.durationSec), head: 0 }]));
-    for (const scene of scenes) {
-      const on = overlaysOn.get(scene.id);
-      if (on?.length) scene.edits = withOverlayTexts(parseEdits(scene.edits), on, Number(scene.durationSec));
-    }
 
     let music: AssetRow | undefined;
     if (project.musicAssetId) [music] = await sql<AssetRow[]>`SELECT * FROM studio_assets WHERE id = ${project.musicAssetId} AND status = 'READY'`;
@@ -413,24 +409,27 @@ export async function runAssembly(projectId: string): Promise<void> {
       const length = frames / FPS;
       // CapCut-style clip edits (trim-in, speed, reverse, look, adjust, zoom, text).
       const edits = parseEdits(scene.edits);
-      // Camera moves run on the scene's own clock: its head handle (the blend lead-in) comes first.
+      // Camera moves, effects and texts run on the scene's own clock: its head handle (the blend lead-in)
+      // comes first, minus what the start marker cut off it.
+      const clock = sceneClock.get(scene.id) ?? { length: Number(scene.durationSec), head: 0 };
+      const offset = head[index]! / FPS - clock.head;
       const cameraFile = join(workDir, `camera-${index}.cmd`);
-      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}`, offset: head[index]! / FPS });
+      const pieces = clipFilters(edits, { width, height, fps: FPS, length }, { file: cameraFile, filterPath: filterPath(cameraFile), tag: `cam${index}`, offset });
       if (pieces.camera) await writeFile(cameraFile, pieces.camera.commands, 'utf8');
       const available = sources[index]!.available;
       const hold = Math.max(0, length - available + 0.05);
       const textFile = join(workDir, `texts-${index}.ass`);
-      const texts = (await writeTextOverlays(edits, textFile, { width, height, length: scene.durationSec })) && (await canBurnSubtitles(textFile).catch(() => false));
+      const texts = (await writeTextOverlays(edits, textFile, { width, height, length: clock.length })) && (await canBurnSubtitles(textFile).catch(() => false));
       const segment = join(workDir, `segment-${index}.mp4`);
-      // Overlays on this scene with a picture: their takes as extra inputs (composited after the scene's own filters).
-      const layers = (overlaysOn.get(scene.id) ?? []).filter(overlayHasPicture);
-      const clock = sceneClock.get(scene.id) ?? { length: Number(scene.durationSec), head: 0 };
-      const layerInputs: string[] = [];
-      for (const [k, clip] of layers.entries()) {
+      // Overlays on this scene: their takes as extra inputs (composited, with their words, after the scene's own filters).
+      const clips = overlaysOn.get(scene.id) ?? [];
+      const overlayTakes: ({ file: string; seconds: number } | null)[] = [];
+      for (const [k, clip] of clips.entries()) {
         const file = join(workDir, `overlay-${index}-${k}.mp4`);
-        await downloadToFile(clip.takeKey!, file);
-        layerInputs.push(...overlayInput(clip, file, clock.length));
+        if (overlayHasPicture(clip)) await downloadToFile(clip.takeKey!, file);
+        overlayTakes.push(overlayHasPicture(clip) ? { file, seconds: (await probe(file)).durationSec } : null);
       }
+      const { inputs: layerInputs, layers } = await prepareOverlays(clips, overlayTakes, { workDir, tag: `a${index}`, frame: { width, height, fps: FPS }, sceneLength: clock.length, offset, chainLength: length, firstInput: 1 });
       const filters = [
         ...pieces.early,
         `scale=${width}:${height}:force_original_aspect_ratio=increase:flags=lanczos`,
@@ -443,9 +442,8 @@ export async function runAssembly(projectId: string): Promise<void> {
         // The cinematic library's moves on this shot: its head (the transition into it) and its tail
         // (the transition out of it), on its own clock; the xfade and any light plate join them below.
         ...cinematicSides(cut, transitionsOut, index, { width, height, fps: FPS }),
-        // Bundled fonts (fontsdir), the same ones the browser previews. With overlays they go on after them
-        // (an overlay's blur must never smear the words).
-        ...(texts && !layers.length ? [subtitlesFilter(textFile)] : []),
+        // Bundled fonts (fontsdir), the same ones the browser previews. An overlay goes over them, as on the monitor.
+        ...(texts ? [burnOnClock(subtitlesFilter(textFile), offset)] : []),
         'format=yuv420p',
       ];
       // With overlays: one graph, the scene's filters then the overlays on its own clock (its head handle first).
@@ -455,8 +453,7 @@ export async function runAssembly(projectId: string): Promise<void> {
             '-filter_complex',
             [
               `[0:v]${filters.join(',')}[p]`,
-              ...overlayGraph('[p]', texts ? '[q]' : '[v]', layers, layers.map((_, k) => `[${k + 1}:v]`), { width, height, fps: FPS }, clock.length, head[index]! / FPS - clock.head, 'a'),
-              ...(texts ? [`[q]${subtitlesFilter(textFile)},format=yuv420p[v]`] : []),
+              ...overlayGraph('[p]', '[v]', layers, { width, height, fps: FPS }, `a${index}`),
             ].join(';'),
             '-map',
             '[v]',

@@ -221,13 +221,21 @@ const n = (value: number): string => value.toFixed(3);
  * time into the shot as seen (the conform pass starts its clock at the trim-in). Every filter is
  * limited to its window. Labels are local to the per-shot -vf graph, so `;` segments are safe there.
  */
-export function effectFilters(effects: readonly ShotEffect[], frame: { width: number; height: number; fps: number; length: number }): string[] {
+export function effectFilters(
+  effects: readonly ShotEffect[],
+  /** `offset` turns effect time into the chain's time (a transition's lead-in comes first; a marker cut the head off); `tag` keeps labels apart when one graph holds several clips. */
+  frame: { width: number; height: number; fps: number; length: number; offset?: number; tag?: string },
+): string[] {
+  const offset = frame.offset ?? 0;
   const out: string[] = [];
   effects.forEach((fx, index) => {
-    const start = Math.max(0, fx.start);
-    const end = Math.min(frame.length, Math.max(start + 0.05, fx.end));
+    const begin = fx.start + offset;
+    const start = Math.max(0, begin);
+    const end = Math.min(frame.length, Math.max(begin + 0.05, fx.end + offset));
     if (end <= start) return;
     const on = `between(t,${n(start)},${n(end)})`;
+    // Beats are counted from where the effect really begins, also when that is before this chain starts.
+    const since = begin < 0 ? `+${n(-begin)}` : `-${n(begin)}`;
     const a = fx.amount;
     const period = 1 / fx.rate;
     switch (fx.effect) {
@@ -242,7 +250,7 @@ export function effectFilters(effects: readonly ShotEffect[], frame: { width: nu
       }
       case 'glitch': {
         // Digital glitch bursts on the beat: colour channels tear apart, the picture breaks up briefly.
-        const burst = `${on}*lt(mod(t-${n(start)},${n(period)}),${n(Math.min(period * 0.5, 0.14))})`;
+        const burst = `${on}*lt(mod(t${since},${n(period)}),${n(Math.min(period * 0.5, 0.14))})`;
         const shift = Math.round(6 + 18 * a);
         out.push(`rgbashift=rh=-${shift}:bh=${shift}:gv=${Math.round(shift / 3)}:enable='${burst}'`, `noise=alls=${Math.round(20 + 40 * a)}:allf=t:enable='${burst}'`);
         break;
@@ -253,21 +261,21 @@ export function effectFilters(effects: readonly ShotEffect[], frame: { width: nu
         break;
       }
       case 'strobe': {
-        const hit = `${on}*lt(mod(t-${n(start)},${n(period)}),0.06)`;
+        const hit = `${on}*lt(mod(t${since},${n(period)}),0.06)`;
         out.push(`eq=brightness=${n(0.15 + 0.35 * a)}:enable='${hit}'`);
         break;
       }
       case 'beat-pulse': {
         // The picture punches in on every beat and settles (a few % at most: still real footage).
         const depth = 0.02 + 0.05 * a;
-        const z = `if(between(on/${frame.fps},${n(start)},${n(end)}),1+${n(depth)}*exp(-mod(on/${frame.fps}-${n(start)},${n(period)})*9),1)`;
+        const z = `if(between(on/${frame.fps},${n(start)},${n(end)}),1+${n(depth)}*exp(-mod(on/${frame.fps}${since},${n(period)})*9),1)`;
         out.push(`zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${frame.width}x${frame.height}:fps=${frame.fps}`);
         break;
       }
       case 'bounce': {
         // An elastic punch on each hit: the picture jumps in and settles with a damped bounce (a few %).
         const depth = 0.025 + 0.06 * a;
-        const m = `mod(on/${frame.fps}-${n(start)},${n(period)})`;
+        const m = `mod(on/${frame.fps}${since},${n(period)})`;
         const z = `if(between(on/${frame.fps},${n(start)},${n(end)}),1+${n(depth)}*exp(-${m}*6)*abs(cos(${m}*PI*2.5/${n(period)})),1)`;
         out.push(`zoompan=z='${z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${frame.width}x${frame.height}:fps=${frame.fps}`);
         break;
@@ -289,12 +297,12 @@ export function effectFilters(effects: readonly ShotEffect[], frame: { width: nu
       }
       case 'glow': {
         // Soft bloom: a blurred copy screened over the picture (glamour, not haze).
-        const label = `fxg${index}`;
+        const label = `fxg${frame.tag ?? ''}${index}`;
         out.push(`split[${label}a][${label}b];[${label}b]gblur=sigma=${n(8 + 10 * a)}[${label}c];[${label}a][${label}c]blend=all_mode=screen:all_opacity=${n(0.12 + 0.25 * a)}:enable='${on}'`);
         break;
       }
       case 'mono-flash': {
-        const hit = `${on}*lt(mod(t-${n(start)},${n(period)}),${n(Math.min(period * 0.5, 0.2))})`;
+        const hit = `${on}*lt(mod(t${since},${n(period)}),${n(Math.min(period * 0.5, 0.2))})`;
         out.push(`hue=s=0:enable='${hit}'`);
         break;
       }
