@@ -159,7 +159,8 @@ interface IdentityRow {
 
 export const identityStartSchema = z.strictObject({
   personName: z.string().trim().min(2).max(120),
-  personEmail: z.email().max(200),
+  /** Optional: without one the link is only shown to copy and share (WhatsApp, a text). */
+  personEmail: z.union([z.email().max(200), z.literal('')]).default(''),
   message: z.string().trim().max(600).default(''),
 });
 export const identityConsentSchema = z.strictObject({ name: z.string().trim().min(2).max(120) });
@@ -222,6 +223,8 @@ async function setShot(id: string, shot: string, state: ShotState): Promise<void
 }
 
 async function invite(row: IdentityRow, token: string): Promise<void> {
+  // No email given: the creator copies or shares the link themselves.
+  if (!row.personEmail) return;
   const [project] = await sql<{ title: string }[]>`SELECT title FROM studio_projects WHERE id = ${row.projectId}`;
   const owner = await prisma.user.findUnique({ where: { id: row.createdBy }, select: { displayName: true } });
   await sendMail(
