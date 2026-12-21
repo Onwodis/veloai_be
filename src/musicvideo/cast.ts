@@ -15,6 +15,7 @@ import type { SceneRow } from '../studio/types.js';
 import { captureFor, lineMatch, type CharacterCapture } from './capturePlan.js';
 import { absentCast, impliedCast } from './impliedCast.js';
 import { bodyLine, movementLine, vibeAt, type CharacterVibe } from './vibe.js';
+import { isIdentityKey, type CharacterIdentity } from './identityKeys.js';
 
 export interface CharacterAttributes {
   gender?: string;
@@ -67,6 +68,8 @@ export interface CharacterRow {
   expressionKeys?: string[];
   /** Their approved vibe recording: how they move, their body (vibe.ts, mig 071). */
   vibe?: CharacterVibe | null;
+  /** Their approved face photos (identityCapture.ts, mig 082): first in referenceKeys. */
+  identity?: CharacterIdentity | null;
   castEngine: string | null;
   consentAt: Date | null;
   consentBy: string | null;
@@ -279,7 +282,9 @@ export async function sceneCasts(
       .flatMap((character, index) => {
         const face = faces.get(character.id) ?? [];
         const share = shares[index]!;
-        return [...new Set([...face.slice(0, Math.max(1, Math.ceil(share / 2))), ...character.referenceKeys])].slice(0, share);
+        // Their straight-on face photo (identityCapture.ts) leads: a sharp, real photo taken for exactly this.
+        const lead = character.referenceKeys.slice(0, 1).filter(isIdentityKey);
+        return [...new Set([...lead, ...face.slice(0, Math.max(1, Math.ceil(share / 2))), ...character.referenceKeys])].slice(0, share);
       })
       .slice(0, MAX_REFERENCES);
     // One singer on the shot: their measured mouth on these lines drives how much the lip sync moves the face.
@@ -310,6 +315,12 @@ export async function sceneCasts(
       })
       // Measured from their own full-length video: height and frame hold in every shot.
       .concat(cast.flatMap((character) => (character.vibe ? [bodyLine(character.name, character.vibe)].filter(Boolean) : [])))
+      // Their face photos are who they are; captured faces show how that face moves.
+      .concat(
+        cast
+          .filter((character) => character.identity?.stills.length)
+          .map((character) => `${character.name}'s face photos (straight on, each side, waist up: real, unedited camera photos) are exactly who they are: face shape, features, skin, hairline, height, build and body proportions as in those photos, in every frame.`),
+      )
       // Captured faces lead: their real face and expressions outrank the uploaded photos.
       .concat(
         cast
@@ -336,8 +347,9 @@ export async function sceneCasts(
       .filter((character) => character.referenceKeys.length > 0 || faces.get(character.id)?.length)
       .map((character) => {
         const face = faces.get(character.id) ?? [];
-        // Capture face first (the frontal image), then the casting photos.
-        const keys = [...face.slice(0, 2), ...character.referenceKeys].slice(0, 4);
+        // Their straight-on face photo first when they took one (the frontal image), then the capture face, then the rest.
+        const lead = character.referenceKeys.slice(0, 1).filter(isIdentityKey);
+        const keys = [...new Set([...lead, ...face.slice(0, lead.length ? 1 : 2), ...character.referenceKeys])].slice(0, 4);
         // This scene's own captured lines first (the expression for exactly these words), then their best stills.
         const expressions = [...new Set([...face, ...(character.expressionKeys ?? [])])].slice(0, 3);
         return { name: character.name, keys, ...(face.length ? { captured: true } : {}), ...(expressions.length ? { expressions } : {}) };

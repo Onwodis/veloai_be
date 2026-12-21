@@ -16,7 +16,8 @@ import { footageFor } from '../studio/service.js';
 import { conformImage } from '../studio/files.js';
 import { HEADS, shapeFields, wrongShape } from '../studio/pictureShape.js';
 import { bestFrame, filmFault, frameFilmable, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
-import { realFilm } from '../studio/takes.js';
+import { identityImages, realFilm } from '../studio/takes.js';
+import { isIdentityKey, withIdentity, withIdentityExpressions, type CharacterIdentity } from '../musicvideo/identityKeys.js';
 import type { StudioSettings } from '../studio/settings.js';
 import { lightKeyOf, lightState } from '../studio/lightTakes.js';
 import { frameReferences } from '../studio/frameReferences.js';
@@ -654,5 +655,25 @@ describe('venue, look and costume ideas', () => {
     assert.notEqual(checkBasis(base), checkBasis({ ...base, setting: { light: 'one bulb' } }));
     assert.equal(staleIdeas({ about: 'Tolu kneels at the grave and sets down the plaque' }, { description: 'Tolu kneels by the grave, sets the plaque down slowly' }), false);
     assert.equal(staleIdeas({ about: 'Tolu kneels at the grave and sets down the plaque' }, { description: 'A crowded market wakes before sunrise' }), true);
+  });
+});
+
+describe('face photo links', () => {
+  const at = (shot: string) => `w/p/characters/c/identity/x-${shot}.jpg`;
+  const identity: CharacterIdentity = { captureId: 'x', at: '', stills: ['front', 'left', 'right', 'waist', 'smile', 'belt', 'up'].map((shot) => ({ shot, label: shot, key: at(shot) })) };
+  it('puts straight on, each side and waist up first, dropping older face photos', () => {
+    const keys = withIdentity(identity, ['w/p/characters/c/old/identity/y-front.jpg', 'photo1.jpg', 'video-p0.jpg', 'photo2.jpg']);
+    assert.deepEqual(keys, [at('front'), at('left'), at('right'), at('waist'), 'photo1.jpg', 'video-p0.jpg']);
+    assert.deepEqual(withIdentity(null, [at('front'), 'photo1.jpg']), ['photo1.jpg']);
+    assert.equal(isIdentityKey(at('front')), true);
+    assert.equal(isIdentityKey('w/p/captures/1/part-0/a.jpg'), false);
+  });
+  it('adds the emotions after the singing stills, big note first', () => {
+    assert.deepEqual(withIdentityExpressions(identity, ['w/p/captures/1/still.jpg']), ['w/p/captures/1/still.jpg', at('belt'), at('smile')]);
+  });
+  it('makes the straight-on photo the frontal image, then the singing still', () => {
+    const keys = withIdentity(identity, ['photo1.jpg']);
+    assert.deepEqual(identityImages({ name: 'A', keys, expressions: ['still.jpg'], captured: true }, 4, true), [at('front'), 'still.jpg', at('left'), at('right')]);
+    assert.deepEqual(identityImages({ name: 'A', keys: ['photo1.jpg', 'photo2.jpg'], expressions: ['still.jpg'] }, 2, true), ['photo1.jpg', 'still.jpg']);
   });
 });

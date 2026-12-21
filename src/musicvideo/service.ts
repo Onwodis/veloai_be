@@ -37,6 +37,7 @@ import { titleCase } from '../utils/names.js';
 import { publishProgress } from '../realtime/events.js';
 import { arrange, fxFilters, isIdentityArrangement, mixDuration, renderMix, transcribeSong, transcriptionPrompt, videoFrames, type AudioEdits, type AudioTrack, type Clip, type Lyrics, type Region, type TrackFx } from './audio.js';
 import type { CharacterAttributes, CharacterRow, Costume } from './cast.js';
+import { withIdentity } from './identityKeys.js';
 import { meContext } from '../likeness/service.js';
 import { castCharacter, correctLyrics, detectPeople, discuss, expandScene, polishLyrics, profileVoice, proofreadLyrics, rewriteScenes, storyboard, suggestSceneTexts, fixSceneContent, type DirectorContext } from './director.js';
 import { polishProject, type PolishReport } from './polish.js';
@@ -1077,7 +1078,7 @@ export async function updateCharacter(auth: AuthContext, workspaceId: string, pr
     UPDATE mv_characters SET role = ${input.role ?? current.role}, name = ${input.name ?? current.name}, is_artist = ${input.isArtist ?? current.isArtist},
       attributes = ${json(input.attributes ?? current.attributes)}, costumes = ${json(input.costumes ? withIds(input.costumes) : current.costumes)},
       media_asset_ids = ${media}::uuid[], profile = ${input.profile ?? current.profile}, prompt = ${input.prompt ?? current.prompt},
-      reference_keys = ${mediaChanged ? [] : current.referenceKeys}::text[], approved_at = NULL, updated_at = now()
+      reference_keys = ${mediaChanged ? withIdentity(current.identity, []) : current.referenceKeys}::text[], approved_at = NULL, updated_at = now()
     WHERE id = ${characterId}`;
   // Scenes pick a look as "Name: Look" (wardrobe, scripts with @): a renamed look or person keeps its picks.
   const name = input.name ?? current.name;
@@ -1253,9 +1254,9 @@ export async function setCharacterMe(auth: AuthContext, workspaceId: string, pro
     const me = await meContext(auth.userId);
     if (!me || me.referenceKeys.length === 0) throw AppError.badRequest('Build your likeness first on the My likeness page (a few photos + the analysis), then come back and press "This is me".');
     await sql`
-      UPDATE mv_characters SET likeness_user_id = NULL, reference_keys = '{}'::text[], approved_at = NULL, updated_at = now()
+      UPDATE mv_characters SET likeness_user_id = NULL, reference_keys = COALESCE(ARRAY(SELECT key FROM unnest(reference_keys) AS key WHERE key LIKE '%/identity/%'), '{}'::text[]), approved_at = NULL, updated_at = now()
       WHERE project_id = ${projectId} AND likeness_user_id = ${auth.userId} AND id <> ${characterId}`;
-    const referenceKeys = [...me.referenceKeys, ...character.referenceKeys.filter((key) => !me.referenceKeys.includes(key))].slice(0, 6);
+    const referenceKeys = withIdentity(character.identity, [...me.referenceKeys, ...character.referenceKeys.filter((key) => !me.referenceKeys.includes(key))]);
     await sql`
       UPDATE mv_characters SET likeness_user_id = ${auth.userId}, is_artist = true, reference_keys = ${referenceKeys}::text[],
         profile = COALESCE(profile, ${me.description.slice(0, PROFILE_MAX)}), consent_at = now(), consent_by = ${auth.userId}, consent_ip = ${ip}, approved_at = NULL, updated_at = now()
@@ -1301,7 +1302,8 @@ export async function castOne(auth: AuthContext, workspaceId: string, projectId:
   const best = result.bestReferences.map((index) => images[index]!.key);
   // Identity pool: photos only when there are any; video frames only stand in when there are none.
   const identity = images.filter((image) => /photo/.test(image.label)).length ? images.filter((image) => /photo/.test(image.label)) : images;
-  const referenceKeys = [...best, ...identity.map((image) => image.key).filter((key) => !best.includes(key))].slice(0, 6);
+  // Their face photos (identityCapture.ts) stay first: real camera photos taken for exactly this.
+  const referenceKeys = withIdentity(character.identity, [...best, ...identity.map((image) => image.key).filter((key) => !best.includes(key))]);
   const expressionKeys = result.expressionFrames.map((index) => images[index]!.key);
   await sql`
     UPDATE mv_characters SET profile = ${(result.profile + (result.notes ? `\n\nNote: ${result.notes}` : '')).slice(0, PROFILE_MAX)}, prompt = ${result.prompt.slice(0, PROMPT_MAX)}, reference_keys = ${referenceKeys}::text[],

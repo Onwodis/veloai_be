@@ -62,6 +62,7 @@ import { finishSchema } from '../studio/schemas.js';
 import { titleCase } from '../utils/names.js';
 import * as characterLook from './characterLook.js';
 import * as characterShare from './characterShare.js';
+import * as identityCapture from './identityCapture.js';
 import * as photos from './photos.js';
 import * as quickClip from './quickClip.js';
 import * as rangeExport from './rangeExport.js';
@@ -525,6 +526,29 @@ const fixParams = captureParams.extend({ fixId: uuid });
 musicVideoRouter.post('/:projectId/captures/:captureId/fixes/:fixId', validate({ params: fixParams, body: capture.fixDecisionSchema }), send(async (req, res) => {
   const { workspaceId, projectId, captureId, fixId } = p(res, fixParams);
   return { captures: await capture.decideLyricFix(requireAuth(req), workspaceId, projectId, captureId, fixId, validBody(req, capture.fixDecisionSchema).action) };
+}));
+
+// Face photo links (musicvideo/identityCapture.ts): a cast member takes guided face photos that become their identity references.
+const identityParams = projectParams.extend({ identityId: uuid });
+musicVideoRouter.get('/:projectId/identity-captures', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { identities: await identityCapture.listIdentityCaptures(requireAuth(req), workspaceId, projectId) };
+}));
+musicVideoRouter.post('/:projectId/characters/:characterId/identity-capture', validate({ params: characterParams, body: identityCapture.identityStartSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return { identities: await identityCapture.startIdentityCapture(requireAuth(req), workspaceId, projectId, characterId, validBody(req, identityCapture.identityStartSchema)) };
+}));
+musicVideoRouter.post('/:projectId/identity-captures/:identityId/resend', validate({ params: identityParams }), send(async (req, res) => {
+  const { workspaceId, projectId, identityId } = p(res, identityParams);
+  return { identities: await identityCapture.resendIdentityCapture(requireAuth(req), workspaceId, projectId, identityId) };
+}));
+musicVideoRouter.post('/:projectId/identity-captures/:identityId/decide', validate({ params: identityParams, body: identityCapture.identityDecideSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, identityId } = p(res, identityParams);
+  return { identities: await identityCapture.decideIdentityCapture(requireAuth(req), workspaceId, projectId, identityId, validBody(req, identityCapture.identityDecideSchema).action) };
+}));
+musicVideoRouter.delete('/:projectId/identity-captures/:identityId', validate({ params: identityParams }), send(async (req, res) => {
+  const { workspaceId, projectId, identityId } = p(res, identityParams);
+  return { identities: await identityCapture.cancelIdentityCapture(requireAuth(req), workspaceId, projectId, identityId) };
 }));
 
 // Artist upload link (musicvideo/intake.ts): the public link the artist fills in once.

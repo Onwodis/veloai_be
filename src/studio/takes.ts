@@ -39,6 +39,7 @@ import { ACTIVE_TAKE, type TakeRow, type TakeSpec, type TakeStatus } from './typ
 import { animationRequest, getVideoModelSettings, kineticModel, seedanceReferenceRequest, videoFamily, withAvoid, withModelPicks, type PricedModel } from './videoModels.js';
 import { publishProgress } from '../realtime/events.js';
 import { cutMotionClip, MOTION_CLIP_MAX } from '../musicvideo/vibe.js';
+import { isIdentityKey } from '../musicvideo/identityKeys.js';
 
 class Canceled extends Error {}
 
@@ -77,6 +78,9 @@ type IdentityElement = NonNullable<TakeSpec['identityElements']>[number];
  */
 export function identityImages(person: IdentityElement, count: number, singing: boolean): string[] {
   const still = singing ? person.expressions?.[0] : undefined;
+  // Their straight-on face photo (identityCapture.ts) is always the frontal image: sharp, real, taken for this.
+  const lead = person.keys.slice(0, 1).filter(isIdentityKey);
+  if (lead.length) return [...new Set([...lead, ...(still ? [still] : []), ...person.keys])].slice(0, count);
   // A performance capture leads: their real face singing these words is the frontal image, then the rest.
   if (person.captured) {
     const ordered = [...new Set([...(still ? [still] : []), ...person.keys])].slice(0, count);

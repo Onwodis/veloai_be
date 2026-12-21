@@ -277,6 +277,36 @@ ${params.url}`,
   };
 }
 
+/** To a cast member: a link where they take face photos (angles, emotions, waist up), one shot at a time. */
+export function identityInviteMail(params: { person: string; from: string; project: string; minutes: number; shots: number; message?: string | undefined; url: string }): RenderedMail {
+  const note = params.message ? ` Note from ${params.from}: ${params.message}` : '';
+  const intro =
+    `For the music video “${params.project}”, take ${params.shots} quick photos of yourself on this link: your face straight on and from each side, a few real expressions and you from the waist up. ` +
+    `${env.BOT_NAME} guides every shot and the page takes the photo when you are in place. They show the video exactly who you are, so use your phone’s front camera with no filter or beauty mode, face a window or a lamp, and keep hair off your face. ` +
+    `It takes about 5 minutes; the link stays open for ${windowText(params.minutes)}.${note}`;
+  return {
+    template: 'identity_invite',
+    subject: `${env.APP_NAME}: your face photos for “${params.project}”`,
+    html: layout({ heading: `${params.from} asks for your face photos`, intro, cta: { label: 'Take the photos', url: params.url }, outro: `If the link runs out, ask ${params.from} for a new one: the photos that passed are kept.` }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
+/** To whoever sent it: every face photo passed and the character uses them. */
+export function identityDoneMail(params: { person: string; character: string; project: string; photos: number; url: string }): RenderedMail {
+  const intro = `${params.person} took all ${params.photos} face photos for “${params.project}” and ${env.BOT_NAME} checked each one. ${params.character}'s identity now comes from them first (straight on, each side, waist up), with their real expressions, and the casting sheet is rewritten from them.`;
+  return {
+    template: 'identity_done',
+    subject: `${env.APP_NAME}: face photos complete for “${params.project}”`,
+    html: layout({ heading: `${params.person} finished the face photos`, intro, cta: { label: 'Open the project', url: params.url } }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
 /** To whoever started it: the singer's capture is approved and in use. */
 export function captureDoneMail(params: { singer: string; character: string; project: string; summary: string; kind?: 'SING' | 'VIBE' | undefined; url: string }): RenderedMail {
   const vibe = params.kind === 'VIBE';
