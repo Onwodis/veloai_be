@@ -63,6 +63,7 @@ import { titleCase } from '../utils/names.js';
 import * as characterLook from './characterLook.js';
 import * as characterShare from './characterShare.js';
 import * as identityCapture from './identityCapture.js';
+import * as release from './release.js';
 import * as photos from './photos.js';
 import * as quickClip from './quickClip.js';
 import * as rangeExport from './rangeExport.js';
@@ -528,6 +529,33 @@ musicVideoRouter.post('/:projectId/captures/:captureId/fixes/:fixId', validate({
   return { captures: await capture.decideLyricFix(requireAuth(req), workspaceId, projectId, captureId, fixId, validBody(req, capture.fixDecisionSchema).action) };
 }));
 
+// Release forms (musicvideo/release.ts): optional signed permission from a cast member, saved as a signed PDF.
+const releaseParams = projectParams.extend({ releaseId: uuid });
+musicVideoRouter.get('/:projectId/releases', validate({ params: projectParams }), send(async (req, res) => {
+  const { workspaceId, projectId } = p(res, projectParams);
+  return { releases: await release.listReleases(requireAuth(req), workspaceId, projectId) };
+}));
+musicVideoRouter.post('/:projectId/characters/:characterId/release', validate({ params: characterParams, body: release.releaseStartSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, characterId } = p(res, characterParams);
+  return { releases: await release.startRelease(requireAuth(req), workspaceId, projectId, characterId, validBody(req, release.releaseStartSchema)) };
+}));
+musicVideoRouter.post('/:projectId/releases/:releaseId/email', validate({ params: releaseParams, body: release.releaseEmailSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, releaseId } = p(res, releaseParams);
+  return { releases: await release.emailRelease(requireAuth(req), workspaceId, projectId, releaseId, validBody(req, release.releaseEmailSchema).email) };
+}));
+musicVideoRouter.post('/:projectId/releases/:releaseId/renew', validate({ params: releaseParams }), send(async (req, res) => {
+  const { workspaceId, projectId, releaseId } = p(res, releaseParams);
+  return { releases: await release.renewRelease(requireAuth(req), workspaceId, projectId, releaseId) };
+}));
+musicVideoRouter.get('/:projectId/releases/:releaseId/download', validate({ params: releaseParams }), send(async (req, res) => {
+  const { workspaceId, projectId, releaseId } = p(res, releaseParams);
+  return release.releaseDownload(requireAuth(req), workspaceId, projectId, releaseId);
+}));
+musicVideoRouter.delete('/:projectId/releases/:releaseId', validate({ params: releaseParams }), send(async (req, res) => {
+  const { workspaceId, projectId, releaseId } = p(res, releaseParams);
+  return { releases: await release.cancelRelease(requireAuth(req), workspaceId, projectId, releaseId) };
+}));
+
 // Face photo links (musicvideo/identityCapture.ts): a cast member takes guided face photos that become their identity references.
 const identityParams = projectParams.extend({ identityId: uuid });
 musicVideoRouter.get('/:projectId/identity-captures', validate({ params: projectParams }), send(async (req, res) => {
@@ -541,6 +569,10 @@ musicVideoRouter.post('/:projectId/characters/:characterId/identity-capture', va
 musicVideoRouter.post('/:projectId/identity-captures/:identityId/resend', validate({ params: identityParams }), send(async (req, res) => {
   const { workspaceId, projectId, identityId } = p(res, identityParams);
   return { identities: await identityCapture.resendIdentityCapture(requireAuth(req), workspaceId, projectId, identityId) };
+}));
+musicVideoRouter.post('/:projectId/identity-captures/:identityId/email', validate({ params: identityParams, body: identityCapture.identityEmailSchema }), send(async (req, res) => {
+  const { workspaceId, projectId, identityId } = p(res, identityParams);
+  return { identities: await identityCapture.emailIdentityCapture(requireAuth(req), workspaceId, projectId, identityId, validBody(req, identityCapture.identityEmailSchema).email) };
 }));
 musicVideoRouter.post('/:projectId/identity-captures/:identityId/decide', validate({ params: identityParams, body: identityCapture.identityDecideSchema }), send(async (req, res) => {
   const { workspaceId, projectId, identityId } = p(res, identityParams);

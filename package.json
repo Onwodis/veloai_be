@@ -57,6 +57,7 @@
     "jsonwebtoken": "^9.0.3",
     "meyda": "5.6.3",
     "nodemailer": "^10.4.0",
+    "pdf-lib": "^1.17.1",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
     "postgres": "^3.4.9",

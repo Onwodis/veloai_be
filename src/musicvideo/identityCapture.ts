@@ -167,6 +167,7 @@ export const identityConsentSchema = z.strictObject({ name: z.string().trim().mi
 export const identityUploadSchema = z.strictObject({ contentType: z.string().trim().min(1).max(100), size: z.number().int().positive() });
 export const identityDoneSchema = z.strictObject({ key: z.string().min(1).max(600), measures: measuresSchema });
 export const identityDecideSchema = z.strictObject({ action: z.enum(['approve', 'unapprove']) });
+export const identityEmailSchema = z.strictObject({ email: z.email().max(200) });
 export const shotIdSchema = z.enum(SHOT_IDS);
 
 const CheckSchema = z.object({
@@ -325,6 +326,23 @@ export async function resendIdentityCapture(auth: AuthContext, workspaceId: stri
     WHERE id = ${id}`;
   await invite(await byId(id), token);
   return listIdentityCaptures(auth, workspaceId, projectId);
+}
+
+/**
+ * Share by email: the link goes to their email (kept on the link). A live link is sent as it is;
+ * an expired one gets a fresh link first (the old one stops working, passed photos are kept).
+ */
+export async function emailIdentityCapture(auth: AuthContext, workspaceId: string, projectId: string, id: string, email: string) {
+  await access(auth, workspaceId, true);
+  await load(workspaceId, projectId);
+  const row = await owned(projectId, id);
+  if (row.status === 'APPROVED' || row.status === 'CANCELED') throw AppError.badRequest('This link is finished. Start a new set to take the photos again.');
+  await sql`UPDATE mv_identity_captures SET person_email = ${email.trim().toLowerCase()}, updated_at = now() WHERE id = ${id}`;
+  if (isOpen(row) && row.token) {
+    await invite(await byId(id), row.token);
+    return listIdentityCaptures(auth, workspaceId, projectId);
+  }
+  return resendIdentityCapture(auth, workspaceId, projectId, id);
 }
 
 /** Closes the link and deletes its photos (taken off the character first when it uses them). */

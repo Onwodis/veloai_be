@@ -307,6 +307,39 @@ ${params.url}`,
   };
 }
 
+/** To the cast member: a release form to read, download and sign for the music video. */
+export function releaseInviteMail(params: { person: string; from: string; project: string; days: number; message?: string | undefined; url: string }): RenderedMail {
+  const note = params.message ? ` Note from ${params.from}: ${params.message}` : '';
+  const intro =
+    `${params.from} asks for your permission to use your likeness, voice and performance in the music video “${params.project}”. ` +
+    `Read the release on this link, download the PDF if you like, and sign it on your phone or computer: your name, signature, date and time are added to the document and you get a signed copy. ` +
+    `The link stays open for ${params.days} days.${note}`;
+  return {
+    template: 'release_invite',
+    subject: `${env.APP_NAME}: please review and sign your release for “${params.project}”`,
+    html: layout({ heading: `${params.from} sent you a release to sign`, intro, cta: { label: 'Read and sign', url: params.url }, outro: `Questions about the terms? Ask ${params.from} before signing. If the link runs out, ask for a new one.` }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
+/** Release signed: to the creator (open the project) and to the performer (their signed copy). */
+export function releaseSignedMail(params: { person: string; project: string; at: Date; documentId: string; url: string; forPerformer: boolean }): RenderedMail {
+  const when = params.at.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  const intro = params.forPerformer
+    ? `Thank you. You signed the release for “${params.project}” on ${when} (document ${params.documentId}). Your signed copy is on the same link to download at any time.`
+    : `${params.person} signed the release for “${params.project}” on ${when} (document ${params.documentId}). The signed PDF, with the signing record, is saved with the project: download it from the character's card.`;
+  return {
+    template: params.forPerformer ? 'release_signed_copy' : 'release_signed',
+    subject: `${env.APP_NAME}: release signed for “${params.project}”`,
+    html: layout({ heading: params.forPerformer ? 'Your signed release' : `${params.person} signed the release`, intro, cta: { label: params.forPerformer ? 'Download your copy' : 'Open the project', url: params.url } }),
+    text: `${intro}
+
+${params.url}`,
+  };
+}
+
 /** To whoever started it: the singer's capture is approved and in use. */
 export function captureDoneMail(params: { singer: string; character: string; project: string; summary: string; kind?: 'SING' | 'VIBE' | undefined; url: string }): RenderedMail {
   const vibe = params.kind === 'VIBE';

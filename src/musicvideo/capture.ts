@@ -46,7 +46,7 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import type { AuthContext } from '../middleware/authenticate.js';
 import { sendMail } from '../services/mail/mail.service.js';
 import { captureDoneMail, captureInviteMail, captureLyricFixMail } from '../services/mail/templates.js';
-import { completeFromStorage, copyObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, startRelayMultipart, uploadBuffer, uploadFile } from '../services/storage.service.js';
+import { completeFromStorage, copyObject, deleteObject, deletePrefix, downloadToFile, getObjectStream, headObject, keys, presignPut, readUrl, startRelayMultipart, uploadBuffer, uploadFile } from '../services/storage.service.js';
 import { notify } from '../notices/service.js';
 import { parse, photoBlock } from '../studio/director.js';
 import { getStudioSettings } from '../studio/settings.js';
@@ -683,9 +683,20 @@ export async function cancelCapture(auth: AuthContext, workspaceId: string, proj
   await load(workspaceId, projectId);
   const row = await byId(captureId);
   if (row.projectId !== projectId) throw AppError.notFound('Performance capture');
-  await sql`UPDATE mv_captures SET status = 'CANCELED', previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END, token = NULL, updated_at = now() WHERE id = ${captureId}`;
-  // An approved capture's stills were copied to the character: only the raw recordings go.
-  await deletePrefix(folder(row)).catch((error: unknown) => logger.warn({ err: error, captureId }, 'capture files not deleted'));
+  if (row.status === 'REVIEWING') throw AppError.badRequest(`${env.BOT_NAME} is reviewing it right now: delete it once the review is in (a minute or two).`);
+  // In use (approved): taken off the character first, so its shots go back to what they had.
+  const snapshot = row.status === 'APPROVED' ? await takeOff(row) : null;
+  await sql`UPDATE mv_captures SET status = 'CANCELED', applied = NULL, previous_tokens = CASE WHEN token IS NULL THEN previous_tokens ELSE array_append(previous_tokens, token) END, token = NULL, updated_at = now() WHERE id = ${captureId}`;
+  // Every file it made goes: the raw recordings, and the stills / clips copied onto the character.
+  const given = [snapshot, row.applied].filter((item): item is AppliedSnapshot => Boolean(item));
+  const stills = [...new Set(given.flatMap((item) => [...(item.capture?.lines.map((line) => line.still) ?? []), ...(item.expressionKeys ?? [])]))].filter((key) => key.includes(`/characters/${row.characterId}/capture/`));
+  const characterVibe = `${keys.studio(row.workspaceId, row.projectId)}/characters/${row.characterId}/vibe/${row.id.slice(0, 8)}/`;
+  await Promise.all([
+    deletePrefix(folder(row)),
+    ...(row.kind === 'VIBE' ? [deletePrefix(characterVibe)] : []),
+    ...stills.map((key) => deleteObject(key)),
+  ]).catch((error: unknown) => logger.warn({ err: error, captureId }, 'capture files not all deleted'));
+  logger.info({ captureId, kind: row.kind, approved: row.status === 'APPROVED', stills: stills.length }, 'capture and its files deleted by the creator');
   return listCaptures(auth, workspaceId, projectId);
 }
 

@@ -35,6 +35,7 @@ import { myShareLinksRouter, publicShareRouter, shareLinksRouter } from '../shar
 import { publicIntakeRouter } from '../musicvideo/intakeRoutes.js';
 import { publicCaptureRouter } from '../musicvideo/captureRoutes.js';
 import { publicIdentityRouter } from '../musicvideo/identityRoutes.js';
+import { publicReleaseRouter } from '../musicvideo/releaseRoutes.js';
 import { adminYoutubeRouter, youtubeOauthRouter, youtubeRouter } from '../youtube/routes.js';
 import { pushesRouter, pushPrefsRouter } from '../contributions/routes.js';
 import { backupRouter, deviceRouter } from '../backup/routes.js';
@@ -92,6 +93,7 @@ apiRouter.use('/public/share', publicShareRouter);
 apiRouter.use('/public/artist-upload', publicIntakeRouter);
 apiRouter.use('/public/capture', publicCaptureRouter);
 apiRouter.use('/public/identity', publicIdentityRouter);
+apiRouter.use('/public/release', publicReleaseRouter);
 apiRouter.use('/workspaces/:workspaceId/youtube', youtubeRouter);
 apiRouter.use('/youtube/oauth', youtubeOauthRouter);
 apiRouter.use('/admin/youtube', adminYoutubeRouter);
