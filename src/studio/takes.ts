@@ -24,10 +24,11 @@ import { ffmpeg, probe } from '../media/ffmpeg.js';
 import { deletePrefix, downloadToFile, headObject, keys, readUrl, uploadFile } from '../services/storage.service.js';
 import { releaseSystem, settleSystem, touchReservation } from '../services/token.service.js';
 import { logger } from '../utils/logger.js';
+import { scriptTurnsAway } from './cinema.js';
 import { ASPECTS, KINETIC_SHOTS, PERFORMANCE_SHOTS, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, performancePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
 import { beatAlign } from './beatAlign.js';
 import * as fal from './fal.js';
-import { bestFrame, checkFrame, FRAME_REFUSED, frameFilmable } from './frameCheck.js';
+import { bestFrame, checkFilmed, checkFrame, filmFault, FILM_REFUSED, FRAME_REFUSED, frameFilmable } from './frameCheck.js';
 import { frameReferences, frameRoom } from './frameReferences.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
 import { HEADS, shapeFields, wrongShape } from './pictureShape.js';
@@ -53,6 +54,19 @@ function usesReferences(settings: StudioSettings, spec: Pick<TakeSpec, 'identity
   return Boolean(spec.identityElements?.length && settings.models.referenceVideo.enabled);
 }
 
+/**
+ * Shots with the cast on Kling O1's reference model are filmed straight from the people's real pictures, with
+ * no first frame redrawn by the image model: an edited picture in front of the video model is where faces,
+ * bodies and skin drifted (the video copies it). A drawn first frame stays only as the fallback when the
+ * engine refuses a request without one.
+ */
+export function realFilm(settings: StudioSettings, spec: Pick<TakeSpec, 'identityElements' | 'musicVideo' | 'featuresSubject' | 'edit'>): boolean {
+  return Boolean(spec.featuresSubject && !spec.edit && usesReferences(settings, spec) && /kling-video\/o1\//.test(settings.models.referenceVideo.endpoint));
+}
+
+/** The engine turned the request itself down (not overloaded, not out of credit). */
+const requestRefused = (error: unknown): boolean => error instanceof fal.FalError && error.status !== undefined && error.status >= 400 && error.status < 500 && error.kind !== 'balance';
+
 type IdentityElement = NonNullable<TakeSpec['identityElements']>[number];
 
 /**
@@ -75,7 +89,7 @@ export function identityImages(person: IdentityElement, count: number, singing: 
 }
 
 function animationModel(settings: StudioSettings, spec: CostSpec, hasFrame: boolean): StudioModel {
-  if (!hasFrame) return settings.models.textToVideo;
+  if (!hasFrame && !realFilm(settings, spec)) return settings.models.textToVideo;
   return usesReferences(settings, spec) ? settings.models.referenceVideo : settings.models.imageToVideo;
 }
 
@@ -132,9 +146,10 @@ const REFERENCE_IMAGE_LIMIT = 7;
  */
 async function referenceRequest(
   model: StudioModel,
-  input: { frameKey: string; elements: NonNullable<TakeSpec['identityElements']>; prompt: PromptInput; duration: string | null; aspect: Aspect; singing?: boolean },
+  input: { frameKey: string | null; elements: NonNullable<TakeSpec['identityElements']>; prompt: PromptInput; duration: string | null; aspect: Aspect; singing?: boolean },
 ): Promise<Record<string, unknown>> {
-  const frameUrl = await readUrl(input.frameKey);
+  /** null: filmed from the real pictures alone (realFilm). */
+  const frameUrl = input.frameKey ? await readUrl(input.frameKey) : null;
   const aspectRatio = ASPECTS[input.aspect].model;
   const singing = Boolean(input.singing);
   if (/grok-imagine/.test(model.endpoint)) {
@@ -142,13 +157,13 @@ async function referenceRequest(
     const people = input.elements.slice(0, 3);
     const perPerson = Math.max(1, Math.floor((REFERENCE_IMAGE_LIMIT - 1) / people.length));
     const groups = people.map((person) => identityImages(person, perPerson, singing));
-    const urls = [frameUrl, ...(await Promise.all(groups.flat().map((key) => referenceUrl(key))))];
-    let index = 1;
+    const urls = [...(frameUrl ? [frameUrl] : []), ...(await Promise.all(groups.flat().map((key) => referenceUrl(key))))];
+    let index = frameUrl ? 1 : 0;
     const named = people.map((person, i) => {
       const tags = groups[i]!.map(() => `<IMAGE_${index++}>`).join(' ');
       return `${person.name} is the person in ${tags}`;
     });
-    const references = `<IMAGE_0> is the opening frame: match its framing, place, light and wardrobe. ${named.join('; ')}; their face, bone structure, skin tone and hair stay exactly as in those images in every frame.`;
+    const references = `${frameUrl ? '<IMAGE_0> is the opening frame: match its framing, place, light and wardrobe. ' : ''}${named.join('; ')}; their face, bone structure, skin tone and hair stay exactly as in those images in every frame.`;
     return {
       ...model.extra,
       // No negative prompt on Grok: the most important "avoid" items join the prompt.
@@ -171,7 +186,8 @@ async function referenceRequest(
     }),
   );
   const named = people.map((person, i) => `@Element${i + 1} is ${person.name}`).join('; ');
-  const references = `Take @Image1 as the start frame: same framing, place, light and wardrobe. ${named}; each keeps exactly the face, bone structure, skin tone and hair of their element in every frame: same age, beard and fullness, never younger or slimmer${
+  const opening = frameUrl ? 'Take @Image1 as the start frame: same framing, place, light and wardrobe.' : 'Real camera footage of these real people: the place, light and wardrobe exactly as written below.';
+  const references = `${opening} ${named}; each keeps exactly the face, bone structure, skin tone, hair, height, build and body proportions of their element in every frame: same age, beard and fullness, never younger, slimmer or taller${
     people.some((person) => person.captured)
       ? '. Their faces and expressions follow the frames of their real face first (the performance capture: the frontal image of their element), the photos only add styling and angles' +
           (singing ? ', and their face moves while singing exactly the way it does in those frames' : '')
@@ -182,7 +198,7 @@ async function referenceRequest(
   return {
     ...model.extra,
     prompt: motionPrompt({ ...input.prompt, references }),
-    image_urls: [frameUrl],
+    ...(frameUrl ? { image_urls: [frameUrl] } : {}),
     elements,
     aspect_ratio: aspectRatio,
     ...(input.duration ? { duration: input.duration } : {}),
@@ -233,9 +249,10 @@ export function takeCost(settings: StudioSettings, spec: CostSpec): number {
     const seconds = Math.ceil(spec.edit.seconds);
     return seconds * costs.videoEditPerSecond + (spec.lipSync && spec.music && models.lipSync.enabled ? seconds * costs.lipSyncPerSecond : 0);
   }
-  const usesKeyframe = spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
+  const real = realFilm(settings, spec);
+  const usesKeyframe = !real && spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
   // Every clip of the shot is priced, extensions included (the hold caps the charge, so it must cover them).
-  return (usesKeyframe ? costs.keyframe : 0) + videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey)) + lipSyncTokens(settings, spec);
+  return (usesKeyframe ? costs.keyframe : 0) + videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey || real)) + lipSyncTokens(settings, spec);
 }
 
 /** A model's price against the standard rate (a project's own model choice can cost more or less). */
@@ -266,7 +283,7 @@ export function paidStagesCost(settings: StudioSettings, spec: TakeRow['spec'], 
   const usesKeyframe = Boolean(outputs['KEYFRAME']);
   let total = usesKeyframe ? costs.keyframe : 0;
   // Only the clips fal.ai already rendered (first clip = ANIMATING, extensions = EXTEND_n), each at its model's price.
-  total += videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey), (index) => Boolean(index === 0 ? outputs['ANIMATING'] : outputs[`EXTEND_${index}`]));
+  total += videoTokens(settings, spec, Boolean(usesKeyframe || spec.sceneKey || realFilm(settings, spec)), (index) => Boolean(index === 0 ? outputs['ANIMATING'] : outputs[`EXTEND_${index}`]));
   if (outputs['LIPSYNC']) total += Math.ceil(spec.durationSec) * costs.lipSyncPerSecond;
   // A performance sung from the vocal is priced like a filmed + lip-synced shot.
   if (outputs['PERFORMANCE']) total += Math.ceil(spec.durationSec) * (costs.videoPerSecond + costs.lipSyncPerSecond);
@@ -392,10 +409,15 @@ export async function runTake(takeId: string): Promise<void> {
       await set({ outputs: json(take.outputs), keyframeKey: null });
       frameKey = null;
     }
+    // Cast shots filmed from the real pictures alone: no drawn first frame (unless an earlier attempt already fell back to one).
+    const filmReal = realFilm(settings, spec) && !take.outputs?.['KEYFRAME'];
+    if (filmReal) frameKey = null;
     // A first frame made by the keyframe model on an earlier (failed, never charged) attempt is
     // reused, not made again: it is charged once, when this take finishes.
     let usedKeyframeModel = Boolean(frameKey && take.outputs?.['KEYFRAME']);
-    if (!frameKey && !spec.edit) {
+    const drawFrame = async (): Promise<void> => {
+    const current = take;
+    if (current && !frameKey && !spec.edit) {
       const useIdentity = spec.featuresSubject && spec.identityKeys.length > 0 && models.keyframe.enabled;
       if (useIdentity || spec.sceneKey) {
         await enter('KEYFRAME');
@@ -458,12 +480,14 @@ export async function runTake(takeId: string): Promise<void> {
         const framed = made ?? join(workDir, 'frame.png');
         // (A photo the artist gave for a scene with people in it keeps their heads too.)
         if (!made) await conformImage(raw, framed, size.width, size.height, spec.featuresSubject ? HEADS : 0.5);
-        frameKey = keys.studioTake(take.workspaceId, take.projectId, takeId, usedKeyframeModel ? 'keyframe.png' : 'frame.png');
+        frameKey = keys.studioTake(current.workspaceId, current.projectId, takeId, usedKeyframeModel ? 'keyframe.png' : 'frame.png');
         await uploadFile(frameKey, framed, 'image/png');
         await set({ keyframeKey: frameKey });
         if (refused) throw new Error(refused);
       }
     }
+    };
+    if (!filmReal) await drawFrame();
 
     /**
      * The shot's isolated vocal, `seconds` long (silent between sung lines), uploaded for an engine:
@@ -624,6 +648,9 @@ export async function runTake(takeId: string): Promise<void> {
         });
         nativeVocal = Boolean(vocal);
         engines.push(`identity: ${elements.length} reference(s)${vocal ? ' + the vocal as @Audio1 (native lip sync)' : ''}`);
+      } else if (!frameKey && filmReal && model === models.referenceVideo && spec.identityElements?.length) {
+        input = await referenceRequest(model, { frameKey: null, elements: spec.identityElements, prompt: promptInput, duration: duration.param, aspect: spec.aspect, singing: syncing });
+        engines.push(`identity: filmed from ${spec.identityElements.length === 1 ? 'their' : 'the cast’s'} real pictures only (no redrawn first frame)`);
       } else if (frameKey && model === models.referenceVideo && spec.identityElements?.length) {
         input = await referenceRequest(model, { frameKey, elements: spec.identityElements, prompt: promptInput, duration: duration.param, aspect: spec.aspect, singing: syncing });
         engines.push(`identity: ${spec.identityElements.length} reference element(s)${syncing && spec.identityElements.some((person) => person.expressions?.length) ? ' + singing stills from their own videos' : ''}`);
@@ -639,6 +666,17 @@ export async function runTake(takeId: string): Promise<void> {
       const animate = input;
       videoUrl = fal.outputUrl(
         await run('ANIMATING', model.endpoint, animate).catch(async (error: unknown) => {
+          // The engine wants a start frame after all: one is drawn from the real photos (and checked), then filmed.
+          if (!frameKey && filmReal && spec.identityElements?.length && requestRefused(error)) {
+            logger.warn({ err: error, takeId }, 'reference model refused a shot without a start frame; drawing one');
+            engines.push('the engine needs a start frame: one was drawn from the real photos and checked');
+            if (take) take.falRequest = null;
+            await set({ falRequest: null });
+            await drawFrame();
+            if (!frameKey) throw error;
+            await enter('ANIMATING');
+            return run('ANIMATING', model.endpoint, await referenceRequest(model, { frameKey, elements: spec.identityElements, prompt: promptInput, duration: duration.param, aspect: spec.aspect, singing: syncing }));
+          }
           // The engine refused the motion reference: filmed without it (the written movement stays).
           if (error instanceof Canceled || !('video_urls' in animate)) throw error;
           logger.warn({ err: error, takeId }, 'motion reference refused; filming without it');
@@ -701,6 +739,28 @@ export async function runTake(takeId: string): Promise<void> {
         duration = { param: null, seconds: covered };
         extended = true;
         engines.push(`extended to ${covered.toFixed(1)} s in ${segments.length} continuous parts`);
+      }
+    }
+
+    /* CHECKED: the filmed clip against their real photos, before lip sync and before any charge ---- */
+    if (!performed && !spec.edit && spec.featuresSubject && spec.identityElements?.length && videoUrl) {
+      const clip = join(workDir, 'filmed.mp4');
+      await downloadUrl(videoUrl, clip);
+      const people = spec.identityElements.slice(0, 3).map((person) => ({ name: person.name, keys: identityImages(person, 3, false) }));
+      const filmed = await checkFilmed(clip, spec, people, workDir);
+      if (filmed) {
+        engines.push(`video checked: face ${filmed.person}/10, body ${filmed.build}/10, real ${filmed.real}/10${filmed.facesAway ? ', turns away' : ''}`);
+        // A singer always faces the camera; anyone else unless the script itself turns them away.
+        const mustFace = Boolean(spec.lipSync) || !scriptTurnsAway(spec.prompt || spec.description);
+        const fault = filmFault(filmed, { mustFace, drawn: Boolean(spec.visual && spec.visual !== 'human') });
+        if (fault) {
+          // Not kept for a retry: generating again films a new clip.
+          if (take) {
+            take.outputs = Object.fromEntries(Object.entries(take.outputs ?? {}).filter(([stage]) => !/^(ANIMATING|EXTEND)/.test(stage)));
+            await set({ outputs: json(take.outputs) });
+          }
+          throw new Error(`${FILM_REFUSED} ${fault}${filmed.problems.length ? ` (${filmed.problems.slice(0, 2).join('; ')})` : ''}. It was not lip-synced and nothing was charged. Generate again; if it keeps happening, make the script one simple action facing the camera or add sharper front photos.`);
+        }
       }
     }
 

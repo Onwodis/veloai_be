@@ -35,6 +35,8 @@ export interface Preflight {
   passed: boolean;
   /** The AI did not answer: nothing is known about this script, and it is not filmed until the artist decides. */
   unavailable: boolean;
+  /** It held several moments and is now this many scenes (nothing filmed). */
+  splitInto?: number;
 }
 
 /**
@@ -43,7 +45,7 @@ export interface Preflight {
  */
 export async function preflightScene(auth: AuthContext, workspaceId: string, projectId: string, sceneId: string): Promise<Preflight & { cached: boolean }> {
   await access(auth, workspaceId, false);
-  const { scene, ready, unavailable, check, cached } = await readScript(workspaceId, projectId, sceneId);
+  const { scene, ready, unavailable, check, cached, splitInto } = await readScript(workspaceId, projectId, sceneId);
   const worst = check?.scores ? Math.min(check.scores.filmable, check.scores.onStory) : 10;
   return {
     risk: ready ? 'clear' : (check?.moments.length ?? 0) >= 2 || worst < 6 || !check?.suggestion?.passed ? 'likely-wrong' : 'minor',
@@ -56,6 +58,7 @@ export async function preflightScene(auth: AuthContext, workspaceId: string, pro
     passed: ready || Boolean(check?.suggestion?.passed),
     unavailable,
     cached,
+    ...(splitInto ? { splitInto } : {}),
   };
 }
 

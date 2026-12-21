@@ -15,7 +15,9 @@ import { gapsText } from '../musicvideo/covers.js';
 import { footageFor } from '../studio/service.js';
 import { conformImage } from '../studio/files.js';
 import { HEADS, shapeFields, wrongShape } from '../studio/pictureShape.js';
-import { bestFrame, frameFilmable, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
+import { bestFrame, filmFault, frameFilmable, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
+import { realFilm } from '../studio/takes.js';
+import type { StudioSettings } from '../studio/settings.js';
 import { lightKeyOf, lightState } from '../studio/lightTakes.js';
 import { frameReferences } from '../studio/frameReferences.js';
 import { GLOSSY_STILL } from '../studio/cinema.js';
@@ -28,7 +30,7 @@ import { absentCast, artistAbsent, impliedCast } from '../musicvideo/impliedCast
 import { mentioned, withoutAt } from '../musicvideo/setPick.js';
 import { sceneStarts } from '../studio/assemble.js';
 import { expensiveLine, adornmentAsked, GLOSSY, productionDesign, keyframePrompt, motionPrompt, negativePrompt, PROMPT_BUDGET, realLife, heritageLine, skinToneLine, type PromptInput } from '../studio/cinema.js';
-import { partsThatFit, passes, runScriptLoop, samePlace, shareSeconds, whatFits, type LoopScene, type Review } from '../musicvideo/scriptLoop.js';
+import { partsFromMoments, partsThatFit, passes, runScriptLoop, samePlace, shareSeconds, whatFits, type LoopScene, type Review } from '../musicvideo/scriptLoop.js';
 import { checkBasis, currentCheck, readyToFilm, splitAdvice, type ScriptCheck } from '../musicvideo/shotSplit.js';
 import type { DirectorContext } from '../musicvideo/director.js';
 import { clipEditsSchema, OVERLAY_STYLES, overlayOf, parseEdits, type OverlayStyle } from '../studio/clipEdits.js';
@@ -153,6 +155,17 @@ describe('realism always reaches the video model', () => {
 
 describe('the script loop', () => {
   const context = { title: 'Enemies', artist: 'Streamz', genre: 'Afrobeats', vision: 'v', mood: '', leadAct: 'SOLO', aspect: '16:9', songSeconds: 60, lyrics: null, characters: [{ id: 'A', name: 'Streamz', role: 'LEAD', isArtist: true, profile: null, prompt: null, costumes: [] }], scenes: [] } as unknown as DirectorContext;
+  it('splits by the moments found when the director would not', () => {
+    const scene = script('three things', { durationSec: 9, location: 'rooftop', timeOfDay: 'night', costume: 'white agbada' });
+    const parts = partsFromMoments(scene, ['She opens the door', 'He turns to her', 'They dance'], 3);
+    assert.equal(parts.length, 3);
+    assert.ok(Math.abs(parts.reduce((sum, part) => sum + part.durationSec, 0) - 9) < 0.01);
+    assert.ok(parts.every((part) => part.location === 'rooftop' && part.costume === 'white agbada' && part.characterIds === scene.characterIds));
+    assert.match(parts[1]!.prompt, /He turns to her\. At rooftop, night\. Wardrobe: white agbada\./);
+    // Less room than moments: the last part holds the rest; one moment is not a split.
+    assert.match(partsFromMoments(scene, ['a', 'b', 'c'], 2)[1]!.description, /b, then c/);
+    assert.equal(partsFromMoments(scene, ['a'], 3).length, 0);
+  });
   const script = (description: string, patch: Partial<LoopScene> = {}): LoopScene => ({
     kind: 'STORY', title: 't', subtitle: '', description, prompt: `${description} prompt`, shot: 'medium', transition: 'cut', durationSec: 9, characterIds: ['A'], costume: 'cream leather jacket', location: 'compound', timeOfDay: 'dusk', lyric: '', lipSync: false, mode: 'NARRATIVE', set: 'The old compound', ...patch,
   });
@@ -337,6 +350,20 @@ describe('the first frame is right before the video is paid for', () => {
   it('is strict about faces, and only refuses somebody else', () => {
     assert.deepEqual([frameHolds(verdict({ person: 6 })), frameHolds(verdict({ real: 5 })), frameHolds(verdict({ real: 5 }), true)], [false, false, true]);
     assert.deepEqual([strangerInFrame(verdict({ person: 3 })), strangerInFrame(verdict({ person: 5 }))], [true, false]);
+    // A filmed clip is refused when the singer turns away, the face or body is not theirs, or it looks generated.
+    const film = (patch: Partial<Parameters<typeof filmFault>[0]> = {}) => ({ person: 8, build: 8, real: 8, facesAway: false, problems: [], ...patch });
+    assert.equal(filmFault(film(), { mustFace: true }), null);
+    assert.match(filmFault(film({ facesAway: true }), { mustFace: true }) ?? '', /turns away/);
+    assert.equal(filmFault(film({ facesAway: true }), { mustFace: false }), null);
+    assert.match(filmFault(film({ person: 5 }), { mustFace: true }) ?? '', /face/);
+    assert.match(filmFault(film({ build: 4 }), { mustFace: true }) ?? '', /body/);
+    assert.equal(filmFault(film({ real: 3 }), { mustFace: true, drawn: true }), null);
+    // Cast shots on Kling O1's reference model are filmed from the real pictures alone.
+    const settingsWith = (endpoint: string) => ({ models: { referenceVideo: { enabled: true, endpoint } } }) as unknown as StudioSettings;
+    const castShot = { featuresSubject: true, musicVideo: true, identityElements: [{ name: 'A', keys: ['a.jpg'] }] };
+    assert.equal(realFilm(settingsWith('fal-ai/kling-video/o1/reference-to-video'), castShot), true);
+    assert.equal(realFilm(settingsWith('bytedance/seedance-2.0/reference-to-video'), castShot), false);
+    assert.equal(realFilm(settingsWith('fal-ai/kling-video/o1/reference-to-video'), { ...castShot, featuresSubject: false }), false);
     // Only a frame that is clearly them, and not generated-looking, is filmed on the artist's tokens.
     assert.deepEqual([frameFilmable(verdict({ person: 6 })), frameFilmable(verdict({ person: 7, real: 5 })), frameFilmable(verdict({ person: 7, real: 5 }), true), frameFilmable(verdict({ person: 8 }))], [false, false, true, true]);
   });

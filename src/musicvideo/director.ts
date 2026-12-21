@@ -469,6 +469,8 @@ export interface SceneToSplit {
   maxParts?: number | undefined;
   /** What one part has time for (scriptLoop.ts whatFits). */
   fits?: string | undefined;
+  /** The separate moments the script reader already found (2+: it is split, one part per moment). */
+  moments?: string[] | undefined;
 }
 
 export interface SplitResult {
@@ -498,9 +500,14 @@ export async function splitScene(context: DirectorContext, scene: SceneToSplit):
     `<wardrobe>${scene.costume ?? ''}</wardrobe>\n<place>${scene.location ?? ''}</place>\n<time_of_day>${scene.timeOfDay ?? ''}</time_of_day>\n${scene.set ? `<venue_and_props>${scene.set} (keep this venue, its background and these props in every part they belong to)</venue_and_props>\n` : ''}<lyric>${scene.lyric ?? ''}</lyric>\n</scene>`;
   const ask = async (feedback?: string) =>
     parse('music-video', SplitSchema, `${SPLIT_ROLE} ${RULES} ${shotGuide}`, [
-      { type: 'text', text: `${contextText(context)}\n\n${block}${scene.maxParts ? `\nThere is room for at most ${scene.maxParts} parts: when the script holds more moments, join the closest ones into one continuous action, or let the weaker one go.` : ''}${scene.fits ? `\nThe parts share the scene's ${scene.durationSec} seconds, so each part holds only: ${scene.fits}.` : ''}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
+      { type: 'text', text: `${contextText(context)}\n\n${block}${scene.maxParts ? `\nThere is room for at most ${scene.maxParts} parts: when the script holds more moments, join the closest ones into one continuous action, or let the weaker one go.` : ''}${scene.fits ? `\nThe parts share the scene's ${scene.durationSec} seconds, so each part holds only: ${scene.fits}.` : ''}${(scene.moments?.length ?? 0) >= 2 ? `\n<moments>${scene.moments!.join(' | ')}</moments>\nThe script reader found these separate moments: one shot cannot film them, so this is a SPLIT, one part per moment.` : ''}${feedback ? `\n<fix>${feedback}</fix>` : ''}` },
     ], { cache: true });
   let { data, engine } = await ask();
+  // The reader already found several moments: a "one shot" answer is asked once more, plainly.
+  if (data.verdict !== 'SPLIT' && (scene.moments?.length ?? 0) >= 2) {
+    const again = await ask(`It holds ${scene.moments!.length} separate moments (${scene.moments!.join('; ')}). Answer SPLIT, one part per moment.`).catch(() => null);
+    if (again?.data.verdict === 'SPLIT') ({ data, engine } = again);
+  }
   const lost = (result: typeof data): number[] => {
     const shown = new Set(result.parts.flatMap((part) => part.beats));
     return result.beats.map((_, index) => index).filter((index) => !shown.has(index));

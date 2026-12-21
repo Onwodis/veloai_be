@@ -198,12 +198,14 @@ export function settleLater(workspaceId: string, projectId: string, sceneIds: re
 
 export interface ScriptReading {
   ready: boolean;
+  /** It held several moments and is now this many scenes (the first keeps this scene's id). */
+  splitInto?: number;
   /** The AI did not answer: nothing is known about this script. */
   unavailable: boolean;
   check: ScriptCheck | null;
 }
 
-/** Reads one script through the loop and keeps the verdict on the scene. The artist's words are not touched. */
+/** Reads one script through the loop and keeps the verdict on the scene. The artist's words are not touched, except that a script holding several moments becomes one scene per moment. */
 export async function readScript(workspaceId: string, projectId: string, sceneId: string): Promise<ScriptReading & { scene: SceneRow; cached: boolean }> {
   // Being read right now (it was just written): wait for that result instead of paying for a second one.
   await reading.wait(sceneId);
@@ -218,8 +220,20 @@ export async function readScript(workspaceId: string, projectId: string, sceneId
   const done = reading.start([sceneId]);
   try {
     const [context, sets, things] = await Promise.all([directorContext(project, mv), setRows(projectId).catch(() => [] as SetRow[]), store(project.createdById)]);
-    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things, context.characters)), { only: [index], room: 0 });
-    const item = items.find((entry) => entry.from === index)!;
+    // Several moments are split right here, before anything is filmed (one scene per moment, the same cast,
+    // wardrobe, place, light, venue and props); the parts are read like any other script.
+    const settings = await getStudioSettings();
+    const items = await runScriptLoop(context, rows.map((row) => toLoop(row, sets, things, context.characters)), { only: [index], room: Math.max(0, settings.limits.maxScenes - rows.length) });
+    const mine = items.filter((entry) => entry.from === index);
+    if (mine.length > 1) {
+      const saved = await saveItems(projectId, scene, mine, false);
+      if (saved === 'SAVED') {
+        await touch(projectId);
+        const [first] = await sql<SceneRow[]>`SELECT * FROM studio_scenes WHERE id = ${sceneId}`;
+        return { scene: first ?? scene, ready: false, unavailable: false, check: (first && currentCheck(first)) || null, cached: false, splitInto: mine.length };
+      }
+    }
+    const item = mine[0]!;
     if (item.result.verdict === 'UNREAD') return { scene, ready: false, unavailable: true, check: null, cached: false };
     const passed = item.result.verdict === 'READY';
     const check: ScriptCheck = item.result.rewritten
@@ -239,16 +253,17 @@ export async function readScript(workspaceId: string, projectId: string, sceneId
 
 /** What the front end needs to open the script window on a refusal. */
 export class ScriptNotReady extends AppError {
-  constructor(message: string, details: { sceneId: string; unavailable: boolean }) {
+  constructor(message: string, details: { sceneId: string; unavailable: boolean; splitInto?: number }) {
     super(409, 'SCRIPT_NOT_READY', message, details);
   }
 }
 
 /** The gate: throws (nothing filmed, nothing charged) unless this scene's script is ready. */
 export async function assertReady(workspaceId: string, projectId: string, sceneId: string): Promise<void> {
-  const { ready, unavailable, check, scene } = await readScript(workspaceId, projectId, sceneId);
+  const { ready, unavailable, check, scene, splitInto } = await readScript(workspaceId, projectId, sceneId);
   if (ready) return;
   const [{ number } = { number: scene.position + 1 }] = await sql<{ number: number }[]>`SELECT count(*)::int AS number FROM studio_scenes WHERE project_id = ${projectId} AND position <= ${scene.position}`;
+  if (splitInto) throw new ScriptNotReady(`Scene ${number} held several moments, so it is now ${splitInto} scenes (${number} to ${number + splitInto - 1}) with the same people, wardrobe, place and props. Nothing was filmed and no video tokens were used: check the new cards and press Generate on them.`, { sceneId, unavailable: false, splitInto });
   if (unavailable) throw new ScriptNotReady(`${env.BOT_NAME} could not read scene ${number}'s script just now, so it was not filmed and no video tokens were used. Try again in a moment, or choose “Generate as written”.`, { sceneId, unavailable: true });
   const why = check && check.moments.length >= 2 ? `it holds ${check.moments.length} moments and one shot can only film one` : (check?.issues[0]?.problem ?? 'it would probably be filmed wrong');
   throw new ScriptNotReady(`Scene ${number} was not filmed and no video tokens were used: ${why.replace(/\.$/, '')}. Press Generate on the scene to fix it in one click.`, { sceneId, unavailable: false });

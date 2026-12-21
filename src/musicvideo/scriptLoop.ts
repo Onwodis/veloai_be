@@ -351,7 +351,7 @@ export async function runScriptLoop<T extends LoopScene>(context: DirectorContex
         };
         if (claim < 1) return alone();
         room -= claim;
-        const parts = await ai.split(context, item.scene, claim + 1).catch((error: unknown) => {
+        const parts = await ai.split(context, item.scene, claim + 1, moments).catch((error: unknown) => {
           logger.warn({ err: error }, 'script loop: a split failed');
           return [] as T[];
         });
@@ -373,7 +373,31 @@ export async function runScriptLoop<T extends LoopScene>(context: DirectorContex
 }
 
 /** One scene per moment, every part keeping the scene's cast, wardrobe, place, light, venue and props. */
-export async function splitParts<T extends LoopScene>(context: DirectorContext, scene: T, max: number): Promise<T[]> {
+/**
+ * Pure: one part per moment, straight from the reader's moments, when the director would not split it. Each part
+ * keeps the scene's cast, wardrobe, place, light, venue and props; its words are read and corrected by the loop
+ * like any other script (never filmed unread). More moments than room: the last part holds the rest.
+ */
+export function partsFromMoments<T extends LoopScene>(scene: T, moments: readonly string[], max: number): T[] {
+  const count = Math.min(Math.max(0, max), moments.length);
+  if (count < 2) return [];
+  const chosen = moments.slice(0, count).map((moment) => moment.trim().replace(/\.$/, ''));
+  if (moments.length > count) chosen[count - 1] = moments.slice(count - 1).map((moment) => moment.trim().replace(/\.$/, '')).join(', then ');
+  const seconds = shareSeconds(scene.durationSec, chosen.map(() => scene.durationSec / count));
+  const last = count - 1;
+  const place = [scene.location, scene.timeOfDay].map((value) => value?.trim()).filter(Boolean).join(', ');
+  return chosen.map((moment, index) => ({
+    ...scene,
+    kind: scene.kind === 'INTRO' ? (index === 0 ? 'INTRO' : 'STORY') : scene.kind === 'OUTRO' ? (index === last ? 'OUTRO' : 'STORY') : 'STORY',
+    title: `${scene.title || 'Scene'} · ${index + 1}`.slice(0, 80),
+    description: moment.slice(0, 1000),
+    prompt: `${moment}.${place ? ` At ${place}.` : ''}${scene.costume?.trim() ? ` Wardrobe: ${scene.costume.trim()}.` : ''}`.slice(0, 2000),
+    durationSec: seconds[index]!,
+    transition: scene.transition,
+  }));
+}
+
+export async function splitParts<T extends LoopScene>(context: DirectorContext, scene: T, max: number, moments: readonly string[] = []): Promise<T[]> {
   const result = await splitScene(context, {
     kind: scene.kind,
     description: scene.description,
@@ -389,8 +413,13 @@ export async function splitParts<T extends LoopScene>(context: DirectorContext, 
     set: scene.set ?? null,
     maxParts: max,
     fits: whatFits(Math.max(MIN_PART_SECONDS, scene.durationSec / max)),
+    moments: [...moments],
+  }).catch((error: unknown) => {
+    logger.warn({ err: error }, 'scene split: the director did not answer; split by the moments found');
+    return null;
   });
-  if (result.verdict !== 'SPLIT' || result.parts.length < 2) return [];
+  // The reader found the moments: the scene is split whatever the second opinion says.
+  if (!result || result.verdict !== 'SPLIT' || result.parts.length < 2) return partsFromMoments(scene, moments, max);
   const parts = result.parts;
   const seconds = shareSeconds(scene.durationSec, parts.map((part) => part.durationSec));
   const last = parts.length - 1;

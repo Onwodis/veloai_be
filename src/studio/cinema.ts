@@ -254,6 +254,8 @@ export const NEGATIVE_LIP_SYNC =
   'back to camera, facing away from the camera, rear view, turned away, head turned away, side profile, looking down, face hidden, frozen face, expressionless face, botox face, static mouth, clenched jaw, exaggerated mouth shapes, shouting, mouth covered, ';
 
 /** Scene text that asks for the subject to face away (then turning away is allowed). */
+/** Pure: the script itself turns the person away (a walk off, a back shot, a silhouette). */
+export const scriptTurnsAway = (scene: string | undefined): boolean => Boolean(scene && FACES_AWAY.test(scene));
 const FACES_AWAY = /\b(back to (?:the )?camera|from behind|walks? away|walking away|turns? (?:his|her|their)? ?back|turns? away|over (?:his|her|their) shoulder|rear view|facing away|(?:he|she|they) leaves?|exits? the|walks? (?:out|off)|towards? the (?:door|window|horizon)|silhouette)\b/i;
 
 /**

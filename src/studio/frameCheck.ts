@@ -14,9 +14,10 @@
  * The checking and the extra frames are on the platform. If the AI does not answer, filming goes on.
  */
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type Anthropic from '@anthropic-ai/sdk';
 import { z } from 'zod';
-import { ffmpeg } from '../media/ffmpeg.js';
+import { ffmpeg, probe } from '../media/ffmpeg.js';
 import { logger } from '../utils/logger.js';
 import { parse, photoBlock } from './director.js';
 import type { TakeSpec } from './types.js';
@@ -120,4 +121,65 @@ export async function bestFrame(options: { draw: (attempt: number, corrections: 
     if (verdict.correction.trim()) corrections.push(verdict.correction.trim().slice(0, 400));
   }
   return { ...best!, made };
+}
+
+/* ------------------------------------------------------------------------------------------------
+ * The filmed clip, before it is lip-synced and before anything is charged. Shots of the cast are filmed
+ * straight from their real pictures, so there is no first frame to check: the video itself is checked.
+ * A refused clip is not used, not lip-synced and not charged (failed takes are free), and is not kept
+ * for a retry: generating again films a new one.
+ * ---------------------------------------------------------------------------------------------- */
+
+export const FILM_REFUSED = 'The filmed video was not used:';
+
+export const FilmSchema = z.object({
+  person: score.describe('0-10 for the WORST frame: would their own family say this is them? Face shape and fullness, age, nose, lips, eyes, skin tone, hairline, haircut, beard. With several people, the worst match. 10 when nobody from the cast is in the photos; when the script keeps the face out, judge only what shows.'),
+  build: score.describe('0-10 for the WORST frame: their real body as in the photos: weight, shoulders, height, head size against the body, limb and neck length. 3 = clearly another body or wrong proportions.'),
+  real: score.describe('0-10: passes for real camera footage of real people: skin with pores, correct hands and limbs, natural movement. 3 = cartoonish, waxy, doll-like, rendered.'),
+  facesAway: z.boolean().describe('true when in ANY frame the main performer has their back to the camera, is seen from behind, faces away, or turns their face beyond a side profile.'),
+  problems: z.array(z.string()).max(4).describe('What is wrong, a few plain words each, for the artist. Empty when nothing is.'),
+});
+export type FilmVerdict = z.infer<typeof FilmSchema>;
+
+const FILM_ROLE =
+  'You check a finished music-video clip before it is lip-synced and delivered. Compare the people in the frames with their real photos, strictly: video models make people younger, slimmer and smoother, change the body and drift the face as they move. ' +
+  'Do not judge expression, pose, light or camera angle as a different person.';
+
+/** Pure: why the clip is not used (null: it is used). */
+export function filmFault(verdict: FilmVerdict, options: { mustFace: boolean; drawn?: boolean }): string | null {
+  if (options.mustFace && verdict.facesAway) return 'the artist turns away from the camera';
+  if (verdict.person <= 5) return `the face does not look like them (${verdict.person}/10)`;
+  if (verdict.build <= 4) return `the body does not match theirs (${verdict.build}/10)`;
+  if (!options.drawn && verdict.real <= 4) return `it looks generated (${verdict.real}/10)`;
+  return null;
+}
+
+/** Looks at four frames of the clip. Null when the AI does not answer (the take then goes on). */
+export async function checkFilmed(video: string, spec: TakeSpec, people: { name: string; keys: string[] }[], dir: string): Promise<FilmVerdict | null> {
+  try {
+    const { durationSec } = await probe(video);
+    const content: Anthropic.Beta.BetaContentBlockParam[] = [{ type: 'text', text: 'Frames from the filmed clip, in time order:' }];
+    for (const [index, at] of [0.12, 0.38, 0.64, 0.9].entries()) {
+      const file = join(dir, `filmed-${index}.jpg`);
+      await ffmpeg(['-y', '-ss', (Math.max(0, durationSec) * at).toFixed(2), '-i', video, '-frames:v', '1', '-vf', "scale='min(1024,iw)':'min(1024,ih)':force_original_aspect_ratio=decrease", '-q:v', '3', file]);
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: (await readFile(file)).toString('base64') } });
+    }
+    for (const person of people.slice(0, 3)) {
+      const photos = (await Promise.all(person.keys.slice(0, people.length > 1 ? 2 : 3).map((key) => photoBlock(key).catch(() => null)))).filter((block): block is NonNullable<typeof block> => Boolean(block));
+      if (photos.length) content.push({ type: 'text', text: `Real photos of ${person.name}:` }, ...photos);
+    }
+    content.push({
+      type: 'text',
+      text: [
+        `<script>${(spec.prompt || spec.description).slice(0, 1400)}</script>`,
+        spec.lipSync ? '<note>The person sings to the camera the whole shot: the face must stay turned to it.</note>' : '',
+        spec.visual && spec.visual !== 'human' ? `<note>The video is drawn (${spec.visual}): judge "person" by whether the character is recognisably them, and give "real" 10.</note>` : '',
+      ].filter(Boolean).join('\n'),
+    });
+    const { data } = await parse('music-video', FilmSchema, FILM_ROLE, content, { effort: 'low' });
+    return data;
+  } catch (error) {
+    logger.warn({ err: error }, 'filmed clip not checked; the take goes on');
+    return null;
+  }
 }
