@@ -41,3 +41,15 @@ describe('release forms', () => {
     assert.match(signed.getTitle() ?? '', /Ada Test/);
   });
 });
+
+describe('saved model options', () => {
+  it('go back to the snake_case names fal expects', async () => {
+    const { snakeExtras } = await import('../studio/settings.js');
+    const out = snakeExtras({
+      keyframe: { endpoint: 'x', durations: [], enabled: true, extra: { numImages: 1, outputFormat: 'png', resolution: '2K' } },
+      lipSyncExpressive: { endpoint: 'y', durations: [], enabled: true, extra: { model_mode: 'face' } },
+    });
+    assert.deepEqual(out.keyframe.extra, { num_images: 1, output_format: 'png', resolution: '2K' });
+    assert.deepEqual(out.lipSyncExpressive.extra, { model_mode: 'face' });
+  });
+});

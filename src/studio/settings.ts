@@ -171,12 +171,24 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
 
 let cache: { value: StudioSettings; at: number } | null = null;
 
+/**
+ * The database layer turns JSON keys camelCase on the way out (postgres.camel), so a saved model's
+ * options came back as `numImages`, `cfgScale`, `modelMode`, `keepAudio`… which fal does not know and
+ * silently ignores. Every fal option is snake_case: the saved options are put back to it here.
+ */
+export function snakeExtras<T extends Record<string, StudioModel>>(models: T): T {
+  const snake = (key: string): string => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  return Object.fromEntries(
+    Object.entries(models).map(([job, model]) => [job, model && typeof model === 'object' ? { ...model, extra: Object.fromEntries(Object.entries(model.extra ?? {}).map(([key, value]) => [snake(key), value])) } : model]),
+  ) as T;
+}
+
 export async function getStudioSettings(): Promise<StudioSettings> {
   if (cache && Date.now() - cache.at < 30_000) return cache.value;
   const [row] = await sql<{ value: unknown }[]>`SELECT value FROM platform_settings WHERE key = ${SETTINGS_KEY}`;
   // Merge over defaults so settings saved before a field existed still parse.
   const stored = (row?.value ?? {}) as Partial<StudioSettings>;
-  const models = { ...DEFAULT_STUDIO_SETTINGS.models, ...stored.models };
+  const models = snakeExtras({ ...DEFAULT_STUDIO_SETTINGS.models, ...stored.models });
   // The old default (sync v2 standard) is upgraded to v2 pro; a model the admin picked themselves is kept.
   if (models.lipSync.endpoint === 'fal-ai/sync-lipsync/v2') models.lipSync = { ...DEFAULT_STUDIO_SETTINGS.models.lipSync, enabled: models.lipSync.enabled };
   const merged = {
