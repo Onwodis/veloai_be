@@ -27,7 +27,7 @@ import { logger } from '../utils/logger.js';
 import { ASPECTS, KINETIC_SHOTS, PERFORMANCE_SHOTS, keyframePrompt, lipSafeShot, motionPrompt, negativePrompt, performancePrompt, softDelivery, type Aspect, type PromptInput } from './cinema.js';
 import { beatAlign } from './beatAlign.js';
 import * as fal from './fal.js';
-import { bestFrame, checkFrame, FRAME_REFUSED, strangerInFrame } from './frameCheck.js';
+import { bestFrame, checkFrame, FRAME_REFUSED, frameFilmable } from './frameCheck.js';
 import { frameReferences, frameRoom } from './frameReferences.js';
 import { conformImage, downloadUrl, thumbnail } from './files.js';
 import { HEADS, shapeFields, wrongShape } from './pictureShape.js';
@@ -446,7 +446,10 @@ export async function runTake(takeId: string): Promise<void> {
           if (frame.verdict) {
             engines.push(`first frame checked: face ${frame.verdict.person}/10, outfit ${frame.verdict.wardrobe}/10, real ${frame.verdict.real}/10${frame.made > 1 ? ` (best of ${frame.made})` : ''}`);
             // Everything after this frame costs the whole take: somebody else's face is never filmed on the artist's tokens.
-            if (strangerInFrame(frame.verdict)) refused = `${FRAME_REFUSED} ${references.people.map((person) => person.name).join(' and ')} after ${frame.made} tries (${frame.verdict.problems.slice(0, 2).join('; ') || 'a different face'}), so it was not filmed and nothing was charged. Add a clear, front-facing photo in Characters and generate again, or press Resume to film it from this frame anyway.`;
+            if (!frameFilmable(frame.verdict, Boolean(spec.visual && spec.visual !== 'human'))) {
+              const why = frame.verdict.person < 7 ? `face ${frame.verdict.person}/10` : `it looks generated (${frame.verdict.real}/10)`;
+              refused = `${FRAME_REFUSED} ${references.people.map((person) => person.name).join(' and ')} closely enough after ${frame.made} tries (${why}${frame.verdict.problems.length ? `: ${frame.verdict.problems.slice(0, 2).join('; ')}` : ''}), so it was not filmed and nothing was charged. Add 3 or more clear, sharp, front-facing photos in Characters (stills from a video blur the face) and generate again, or press Resume to film it from this frame anyway.`;
+            }
           }
           usedKeyframeModel = true;
         } else {

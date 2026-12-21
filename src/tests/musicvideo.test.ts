@@ -15,7 +15,7 @@ import { gapsText } from '../musicvideo/covers.js';
 import { footageFor } from '../studio/service.js';
 import { conformImage } from '../studio/files.js';
 import { HEADS, shapeFields, wrongShape } from '../studio/pictureShape.js';
-import { bestFrame, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
+import { bestFrame, frameFilmable, frameHolds, strangerInFrame, type FrameVerdict } from '../studio/frameCheck.js';
 import { lightKeyOf, lightState } from '../studio/lightTakes.js';
 import { frameReferences } from '../studio/frameReferences.js';
 import { GLOSSY_STILL } from '../studio/cinema.js';
@@ -337,6 +337,8 @@ describe('the first frame is right before the video is paid for', () => {
   it('is strict about faces, and only refuses somebody else', () => {
     assert.deepEqual([frameHolds(verdict({ person: 6 })), frameHolds(verdict({ real: 5 })), frameHolds(verdict({ real: 5 }), true)], [false, false, true]);
     assert.deepEqual([strangerInFrame(verdict({ person: 3 })), strangerInFrame(verdict({ person: 5 }))], [true, false]);
+    // Only a frame that is clearly them, and not generated-looking, is filmed on the artist's tokens.
+    assert.deepEqual([frameFilmable(verdict({ person: 6 })), frameFilmable(verdict({ person: 7, real: 5 })), frameFilmable(verdict({ person: 7, real: 5 }), true), frameFilmable(verdict({ person: 8 }))], [false, false, true, true]);
   });
   it('tells the image model whose pictures are whose', () => {
     const two = frameReferences({ sceneKey: 'place', sceneIsVenue: true, identityKeys: ['a1', 'b1'], identityElements: [{ name: 'Ada', keys: ['a1', 'a2', 'a3'] }, { name: 'Tolu', keys: ['b1'], captured: true }], propKeys: [{ name: 'the Phantom', key: 'car' }] }, { singing: false, room: 10 });

@@ -8,7 +8,8 @@
  *
  *   checked   against the person's own real photos, the wardrobe, the script, and whether it passes for a photograph
  *   remade    from the same real photos with what was wrong said plainly (never from the faulty frame)
- *   refused   when every try shows somebody else: the take stops there and nothing is charged
+ *   refused   when even the best try is not clearly them, or looks generated: the take stops there and nothing
+ *             is charged (a face that is only "close" in the frame comes out worse once it moves and sings)
  *
  * The checking and the extra frames are on the platform. If the AI does not answer, filming goes on.
  */
@@ -27,9 +28,9 @@ export const FRAME_REFUSED = 'The first frame does not look like';
 
 const score = z.number().describe('0-10. 8 = right, 6 = small differences, 3 = clearly wrong.');
 export const FrameSchema = z.object({
-  person: score.describe('0-10: would their own family say this is them? Judge face shape and fullness, age, nose, lips, eyes, skin tone, hairline, haircut and hair height, beard. With several people, the WORST match. When the script itself keeps the face out (hands, a back, a silhouette, a far figure), judge only what shows: build, skin tone, hair; never mark it down for the hidden face. But when the script shows the person and their head or face is cut off by the edge of the picture, or missing: 0. 10 when nobody from the cast is in the photos.'),
+  person: score.describe('0-10: would their own family say this is them? Judge face shape and fullness, age, nose, lips, eyes, skin tone, hairline, haircut and hair height, beard, and their build (weight, shoulders, height against others). With several people, the WORST match. When the script itself keeps the face out (hands, a back, a silhouette, a far figure), judge only what shows: build, skin tone, hair; never mark it down for the hidden face. But when the script shows the person and their head or face is cut off by the edge of the picture, or missing: 0. 10 when nobody from the cast is in the photos.'),
   wardrobe: score.describe('0-10: garments, colours, materials and accessories as written, nothing missing, nothing added (earrings, earpieces, hats). 10 when no wardrobe is written.'),
-  real: score.describe('0-10: passes for a photograph of real people in a real place: skin with pores, correct hands and limbs, physically possible objects and light. 3 = looks generated, waxy or rendered.'),
+  real: score.describe('0-10: passes for a photograph of real people in a real place: skin with pores, correct hands and limbs, natural body proportions (head size against the body, limb length, neck), physically possible objects and light. 3 = looks generated, waxy, cartoonish or rendered.'),
   scene: score.describe('0-10: shows the place, the people and the start of the action in the script; the right number of people; nothing important missing or invented.'),
   problems: z.array(z.string()).max(5).describe('What is wrong, a few plain words each, for the artist. Empty when nothing is.'),
   correction: z.string().describe('For the next attempt: what to show instead, positive and concrete ("fuller rounder face, short even low cut, full short beard, age about 45; no earring"). At most 60 words. Empty when every score is 7 or more.'),
@@ -47,6 +48,11 @@ export const frameHolds = (verdict: FrameVerdict, drawn = false): boolean => ver
 export const frameRank = (verdict: FrameVerdict): number => verdict.person * 3 + verdict.wardrobe * 2 + verdict.real * 2 + verdict.scene;
 /** Pure: plainly somebody else. */
 export const strangerInFrame = (verdict: FrameVerdict): boolean => verdict.person <= 4;
+/**
+ * Pure: worth filming on the artist's tokens. Clearly them (7+: a 6 is "close", and close gets worse once the face
+ * moves and sings) and not looking generated (a drawn video is meant to look drawn).
+ */
+export const frameFilmable = (verdict: FrameVerdict, drawn = false): boolean => verdict.person >= 7 && (drawn || verdict.real >= 6);
 
 /** Looks at one frame. Null when the AI does not answer (the take then goes on as before). */
 export async function checkFrame(file: string, spec: TakeSpec, people: { name: string; keys: string[] }[]): Promise<FrameVerdict | null> {
